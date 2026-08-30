@@ -1,0 +1,9 @@
+Name,Parent,Description,Status,Meta Title,Meta Description,URL Slug,Position
+Electronics,,All electronic products and accessories,A,Electronics - Shop Now,Browse our full range of electronics,electronics,10
+Audio,Electronics,Headphones speakers and audio equipment,A,Audio Equipment,Shop headphones and speakers,audio,20
+Keyboards,Electronics,Mechanical and ergonomic keyboards,A,Keyboards,Browse our keyboard collection,keyboards,30
+Cameras,Electronics,Webcams and digital cameras,A,Cameras,Shop webcams and cameras,cameras,40
+Accessories,Electronics,Cables adapters and accessories,A,Accessories,Computer accessories and adapters,accessories,50
+Clothing,,Apparel and fashion,A,Clothing,Shop the latest fashion,clothing,60
+Men,Clothing,Menswear,A,Men's Clothing,Shop men's clothing,mens-clothing,70
+Women,Clothing,Womenswear,A,Women's Clothing,Shop women's clothing,womens-clothing,80
