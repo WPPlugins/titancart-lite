@@ -256,6 +256,16 @@ class ProductsController {
                 'permission_callback' => [ $this, 'admin_permission' ],
             ],
         ] );
+        // S478: inline edit of a group member's shelf fields from the Product
+        // Group tab (price / list price / qty / code / status) — no need to open
+        // each variation's own editor to price the sizes differently.
+        register_rest_route( self::NS, '/' . self::BASE . '/(?P<id>[\d]+)/group/member/(?P<member_product_id>[\d]+)', [
+            [
+                'methods'             => WP_REST_Server::EDITABLE,
+                'callback'            => [ $this, 'update_group_member' ],
+                'permission_callback' => [ $this, 'admin_permission' ],
+            ],
+        ] );
 
         // ── Bulk update ─────────────────────────────────────────────────────
         register_rest_route( self::NS, '/' . self::BASE . '/bulk', [
@@ -815,7 +825,7 @@ class ProductsController {
         }
 
         $features = $db->getArray(
-            "SELECT f.id, f.type AS feature_type, f.filter_type, f.purpose, f.parent_id,
+            "SELECT f.id, f.type AS feature_type, f.filter_type, f.purpose, f.parent_id, f.global_prices,
                     ft.name, ft.description AS feature_description
              FROM {$t_f} f
              LEFT JOIN {$t_ft} ft ON ft.feature_id = f.id AND ft.language_code = ?s
@@ -830,6 +840,7 @@ class ProductsController {
         $value_map    = [];  // single-value features: keyed by feature_id
         $multi_map    = [];  // variation_shared features: keyed by feature_id → array of variant_ids
         $image_map    = [];  // variation_shared features: keyed by feature_id → { variant_id => image_id }
+        $price_map    = [];  // S478: variation_shared features: feature_id → { variant_id => price modifier }
         foreach ( $current_values as $cv ) {
             $fid = (int) $cv['feature_id'];
             // Does this feature allow MULTIPLE values per product? True for
@@ -857,6 +868,9 @@ class ProductsController {
                 if ( ! empty( $cv['image_id'] ) ) {
                     $image_map[ $fid ][ $vid ] = (int) $cv['image_id'];
                 }
+                if ( isset( $cv['value_float'] ) && $cv['value_float'] !== null && $cv['value_float'] !== '' ) {
+                    $price_map[ $fid ][ $vid ] = round( (float) $cv['value_float'], 4 );
+                }
             } else {
                 $value_map[ $fid ] = $cv;
             }
@@ -870,7 +884,7 @@ class ProductsController {
             // (T/N types can have variants when used as variation attributes).
             // Roadmap #11: choice order honours the attribute's sort_mode.
             $feat['choices'] = $db->getArray(
-                "SELECT v.id, vt.name
+                "SELECT v.id, vt.name, v.price_modifier
                  FROM {$t_fv} v
                  INNER JOIN {$t_f} f2 ON f2.id = v.feature_id
                  LEFT JOIN {$t_fvt} vt ON vt.variant_id = v.id AND vt.language_code = ?s
@@ -879,12 +893,21 @@ class ProductsController {
                 $lang,
                 $fid
             );
+            // S478: site-wide amount per choice, only meaningful when the attribute has it on.
+            foreach ( $feat['choices'] as &$_c ) {
+                $_c['price_modifier'] = ( ! empty( $feat['global_prices'] ) && $_c['price_modifier'] !== null && $_c['price_modifier'] !== '' ) ? (float) $_c['price_modifier'] : null;
+            }
+            unset( $_c );
+            $feat['global_prices'] = (int) ( $feat['global_prices'] ?? 0 );
 
             // Current value — for variation_shared, return variant_ids + image mapping.
             if ( isset( $multi_map[ $fid ] ) ) {
                 $val = [ 'variant_ids' => $multi_map[ $fid ] ];
                 if ( ! empty( $image_map[ $fid ] ) ) {
                     $val['variant_images'] = $image_map[ $fid ]; // { variant_id: image_id }
+                }
+                if ( ! empty( $price_map[ $fid ] ) ) {
+                    $val['variant_prices'] = $price_map[ $fid ]; // S478: { variant_id: modifier }
                 }
                 $feat['value'] = $val;
             } elseif ( isset( $value_map[ $fid ] ) ) {
@@ -937,6 +960,7 @@ class ProductsController {
             // Expand variant_ids array into separate rows (variation_shared attributes).
             if ( ! empty( $v['variant_ids'] ) && is_array( $v['variant_ids'] ) ) {
                 $img_map = $v['variant_images'] ?? [];
+                $prc_map = is_array( $v['variant_prices'] ?? null ) ? $v['variant_prices'] : []; // S478
                 foreach ( $v['variant_ids'] as $vid ) {
                     $row = [
                         'feature_id' => (int) $v['feature_id'],
@@ -944,6 +968,13 @@ class ProductsController {
                     ];
                     if ( ! empty( $img_map[ (string) $vid ] ) ) {
                         $row['image_id'] = (int) $img_map[ (string) $vid ];
+                    }
+                    // S478: per-variant price modifier → value_float. A number
+                    // (including 0 — "no change for this product even though the
+                    // attribute has a site-wide amount") is stored; blank = inherit.
+                    $prc = $prc_map[ (string) $vid ] ?? ( $prc_map[ (int) $vid ] ?? null );
+                    if ( $prc !== null && $prc !== '' && is_numeric( $prc ) ) {
+                        $row['value_float'] = round( (float) $prc, 4 );
                     }
                     $clean[] = $row;
                 }
@@ -1064,7 +1095,7 @@ class ProductsController {
                 "SELECT name FROM {$t_ft} WHERE feature_id = ?i AND language_code = 'en'",
                 $fid
             );
-            $features[] = [ 'id' => (int) $fid, 'name' => $fname ?: 'Attr #' . $fid ];
+            $features[] = [ 'id' => (int) $fid, 'name' => $fname ?: __( '(deleted attribute)', 'titancart-lite' ) ];
         }
 
         // For each member, resolve variant names in the combination.
@@ -1075,7 +1106,7 @@ class ProductsController {
                     "SELECT name FROM {$t_fvt} WHERE variant_id = ?i AND language_code = 'en'",
                     (int) $vid
                 );
-                $combo_labels[] = $vname ?: 'Variant #' . $vid;
+                $combo_labels[] = $vname ?: __( '(deleted choice)', 'titancart-lite' );
             }
             $member['combination_label'] = implode( ' / ', $combo_labels );
         }
@@ -1161,6 +1192,20 @@ class ProductsController {
      *
      * Generates cartesian product: Color(Red,Blue) × Size(S,M) = Red/S, Red/M, Blue/S, Blue/M
      * Parent's own combination automatically excluded.
+     *
+     * S478 — attribute pricing. Each feature entry may carry
+     *   prices: { "<variant_id>": <number> }      (blank / missing = no change)
+     * and the body may carry
+     *   price_mode: 'add' | 'set'                   (default 'add')
+     * 'add'  → child price = parent price + Σ of the selected variants' amounts
+     *          (negative amounts allowed; a parent list price > 0 shifts by the
+     *          same delta so the compare-at stays consistent).
+     * 'set'  → child price = the amount entered for the FIRST feature (in the
+     *          order sent) whose selected variant has one; parent price when none.
+     * Child prices never go below 0.
+     *
+     * S478 (Sean) — copy_description / copy_images (bool): clone the parent's
+     * description + short description and/or its image gallery onto every child.
      */
     public function create_variations( WP_REST_Request $request ): WP_REST_Response {
       try {
@@ -1179,6 +1224,16 @@ class ProductsController {
             return new WP_REST_Response( [ 'error' => 'features array required.' ], 400 );
         }
 
+        // S478: attribute price amounts, keyed feature_id => variant_id => float.
+        $price_mode = ( isset( $body['price_mode'] ) && 'set' === $body['price_mode'] ) ? 'set' : 'add';
+        $price_map  = [];
+
+        // S478 (Sean): optionally clone the parent's description / short
+        // description and its image gallery onto every new variation, so a
+        // family of sizes that shares copy and photos needs no per-child edits.
+        $copy_description = ! empty( $body['copy_description'] );
+        $copy_images      = ! empty( $body['copy_images'] );
+
         $t_g   = $db->table( 'product_groups' );
         $t_gp  = $db->table( 'product_group_products' );
         $t_fvt = $db->table( 'product_feature_variant_translations' );
@@ -1193,6 +1248,17 @@ class ProductsController {
             $fid  = (int) ( $fi['feature_id'] ?? 0 );
             $vids = array_map( 'intval', $fi['variant_ids'] ?? [] );
             if ( ! $fid || empty( $vids ) ) continue;
+
+            // S478: per-variant amounts for this feature (blank strings = none).
+            $amounts = $fi['prices'] ?? ( $fi['price_adjust'] ?? [] );
+            if ( is_array( $amounts ) ) {
+                foreach ( $amounts as $vid_key => $amt ) {
+                    if ( $amt === '' || $amt === null || ! is_numeric( $amt ) ) {
+                        continue;
+                    }
+                    $price_map[ $fid ][ (int) $vid_key ] = (float) $amt;
+                }
+            }
 
             $parent_vid = null;
             foreach ( $parent_values as $pv ) {
@@ -1331,18 +1397,80 @@ class ProductsController {
             $child_base = ( $dp !== false && $dp > 0 ) ? substr( $raw_pname, 0, $dp ) : $raw_pname;
             $child_name = trim( $child_base ) . ' - ' . implode( ' / ', $name_parts );
 
-            $child_id = $this->repo->save( [
+            // S478: attribute pricing — derive this combination's price from the
+            // amounts entered per attribute value (see the docblock).
+            $parent_price = (float) ( $parent['price'] ?? 0 );
+            $parent_list  = (float) ( $parent['list_price'] ?? 0 );
+            $child_price  = $parent_price;
+            $child_list   = $parent_list;
+            if ( ! empty( $price_map ) ) {
+                if ( 'set' === $price_mode ) {
+                    foreach ( $all_feature_ids as $pf ) {
+                        $pv = $combo[ $pf ] ?? null;
+                        if ( $pv !== null && isset( $price_map[ $pf ][ (int) $pv ] ) ) {
+                            $child_price = (float) $price_map[ $pf ][ (int) $pv ];
+                            break;
+                        }
+                    }
+                } else {
+                    $delta = 0.0;
+                    foreach ( $combo as $pf => $pv ) {
+                        $delta += (float) ( $price_map[ (int) $pf ][ (int) $pv ] ?? 0 );
+                    }
+                    $child_price = $parent_price + $delta;
+                    if ( $parent_list > 0 ) {
+                        $child_list = $parent_list + $delta;
+                    }
+                }
+            }
+            $child_price = round( max( 0.0, $child_price ), 4 );
+            $child_list  = round( max( 0.0, $child_list ), 4 );
+
+            // S478: optional copies of the parent's copy + gallery.
+            $child_translation = [ 'name' => $child_name ];
+            if ( $copy_description ) {
+                foreach ( [ 'description', 'short_desc' ] as $tk ) {
+                    if ( isset( $parent[ $tk ] ) && '' !== (string) $parent[ $tk ] ) {
+                        $child_translation[ $tk ] = (string) $parent[ $tk ];
+                    }
+                }
+            }
+            $child_images = null;
+            if ( $copy_images && ! empty( $parent['images'] ) && is_array( $parent['images'] ) ) {
+                $child_images = [];
+                foreach ( $parent['images'] as $pi => $img ) {
+                    $att = (int) ( $img['wp_attachment_id'] ?? 0 );
+                    if ( $att <= 0 ) {
+                        continue;
+                    }
+                    $child_images[] = [
+                        'wp_attachment_id' => $att,
+                        'position'         => (int) ( $img['position'] ?? $pi ),
+                        'is_main'          => (int) ( $img['is_main'] ?? 0 ),
+                        'alt_text'         => (string) ( $img['alt_text'] ?? '' ),
+                    ];
+                }
+                if ( empty( $child_images ) ) {
+                    $child_images = null;
+                }
+            }
+
+            $child_data = [
                 'status'            => $parent['status'] ?? 'active',
-                'price'             => (float) ( $parent['price'] ?? 0 ),
-                'list_price'        => (float) ( $parent['list_price'] ?? 0 ),
+                'price'             => $child_price,
+                'list_price'        => $child_list,
                 'stock_quantity'    => (int) ( $parent['stock_quantity'] ?? 1 ),
                 'sku'               => $child_sku,
                 'weight'            => (float) ( $parent['weight'] ?? 0 ),
                 'track_inventory'   => (int) ( $parent['track_inventory'] ?? 1 ),
                 'requires_shipping' => (int) ( $parent['requires_shipping'] ?? 1 ),
-                'translation'       => [ 'name' => $child_name ],
+                'translation'       => $child_translation,
                 'categories'        => $parent['categories'] ?? [],
-            ], 0, $lang );
+            ];
+            if ( null !== $child_images ) {
+                $child_data['images'] = $child_images;
+            }
+            $child_id = $this->repo->save( $child_data, 0, $lang );
 
             if ( $child_id ) {
                 $this->repo->save_feature_values( $child_id, $feature_vals );
@@ -1604,6 +1732,80 @@ class ProductsController {
             ];
         }
         $this->repo->save_feature_values( $product_id, array_values( $by_fid ) );
+    }
+
+    /**
+     * PUT /products/{id}/group/member/{member_product_id}  (S478)
+     *
+     * Inline edit of a group member's shelf fields from the Product Group tab.
+     * Body (any subset): { price, list_price, stock_quantity, sku, status }
+     *
+     * The member must be in the same group as {id}. Writes go through
+     * ProductRepository::save() (partial update — only the sent columns change,
+     * stock_status auto-syncs, percent Bulk-Buys rows recompute). Base price is
+     * tc_products.price alone as of KI-122 (no shadow row to keep in step).
+     */
+    public function update_group_member( WP_REST_Request $request ): WP_REST_Response {
+        $product_id = (int) $request->get_param( 'id' );
+        $member_id  = (int) $request->get_param( 'member_product_id' );
+        $lang       = sanitize_text_field( $request->get_param( 'lang' ) ?? 'en' );
+        $body       = (array) $request->get_json_params();
+        $db         = \titancart_db();
+
+        $t_gp = $db->table( 'product_group_products' );
+        $t_p  = $db->table( 'products' );
+
+        $anchor = $db->getRow( "SELECT group_id FROM {$t_gp} WHERE product_id = ?i", $product_id );
+        $member = $db->getRow( "SELECT group_id FROM {$t_gp} WHERE product_id = ?i", $member_id );
+        if ( ! $anchor || ! $member || (int) $anchor['group_id'] !== (int) $member['group_id'] ) {
+            return new WP_REST_Response( [ 'error' => 'That product is not in this group.' ], 400 );
+        }
+
+        $row = [];
+        if ( array_key_exists( 'price', $body ) && is_numeric( $body['price'] ) ) {
+            $row['price'] = round( max( 0.0, (float) $body['price'] ), 4 );
+        }
+        if ( array_key_exists( 'list_price', $body ) ) {
+            $row['list_price'] = is_numeric( $body['list_price'] ) ? round( max( 0.0, (float) $body['list_price'] ), 4 ) : 0.0;
+        }
+        if ( array_key_exists( 'stock_quantity', $body ) && is_numeric( $body['stock_quantity'] ) ) {
+            $row['stock_quantity'] = max( 0, (int) $body['stock_quantity'] );
+        }
+        if ( array_key_exists( 'status', $body ) && in_array( $body['status'], [ 'active', 'disabled', 'hidden' ], true ) ) {
+            $row['status'] = (string) $body['status'];
+        }
+        if ( array_key_exists( 'sku', $body ) ) {
+            $sku = sanitize_text_field( (string) $body['sku'] );
+            if ( '' === $sku ) {
+                return new WP_REST_Response( [ 'error' => 'Product code cannot be empty.' ], 400 );
+            }
+            $taken = $db->getField( "SELECT id FROM {$t_p} WHERE sku = ?s AND id != ?i AND deleted_at IS NULL", $sku, $member_id );
+            if ( $taken ) {
+                return new WP_REST_Response( [ 'error' => 'Product code "' . $sku . '" is already in use.' ], 400 );
+            }
+            $row['sku'] = $sku;
+        }
+
+        if ( empty( $row ) ) {
+            return new WP_REST_Response( [ 'error' => 'Nothing to update.' ], 400 );
+        }
+
+        $saved = $this->repo->save( $row, $member_id, $lang );
+        if ( ! $saved ) {
+            return new WP_REST_Response( [ 'error' => 'Update failed.' ], 500 );
+        }
+
+        $fresh = $db->getRow( "SELECT price, list_price, stock_quantity, stock_status, sku, status FROM {$t_p} WHERE id = ?i", $member_id );
+        return new WP_REST_Response( [
+            'success'        => true,
+            'product_id'     => $member_id,
+            'price'          => (float) ( $fresh['price'] ?? 0 ),
+            'list_price'     => (float) ( $fresh['list_price'] ?? 0 ),
+            'stock_quantity' => (int) ( $fresh['stock_quantity'] ?? 0 ),
+            'stock_status'   => (string) ( $fresh['stock_status'] ?? '' ),
+            'sku'            => (string) ( $fresh['sku'] ?? '' ),
+            'status'         => (string) ( $fresh['status'] ?? '' ),
+        ] );
     }
 
     /** DELETE /products/{id}/group/remove/{member_product_id} */

@@ -1708,7 +1708,11 @@ body.admin-bar .sticky-top {
     background: linear-gradient(to bottom, #ffffff, #f5f5f5);
     color: var(--tc-text);
     cursor: pointer;
-    transition: all .15s ease;
+    /* S478 (Sean): only border + shadow animate. Background is a gradient (it
+       jumps) while `color` used to fade over 150ms — and because clicking a
+       separate-product variation navigates at once, the browser froze on the
+       mid-fade frame: a white pill with still-white text. */
+    transition: border-color .15s ease, box-shadow .15s ease;
     font-family: var(--tc-font);
     box-shadow: 0 1px 2px rgba(0,0,0,0.08), 0 2px 4px rgba(0,0,0,0.04), inset 0 1px 0 rgba(255,255,255,0.9);
 }
@@ -1769,6 +1773,8 @@ body.admin-bar .sticky-top {
 
 /* Dropdown variation */
 .tc-pdp__var-select { max-width: 280px; }
+/* S478: shared variation shown as a dropdown (attribute display type "Dropdown"). */
+.tc-pdp__shared-select { display: block; max-width: 280px; margin-top: 6px; }
 
 /* ────────────────────────────────────────
    Static attribute indicators (single-value color swatches / size pills)
@@ -1934,6 +1940,85 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
     transition: border-color .15s;
 }
 .tc-pdp__qty-select:focus { border-color: var(--tc-accent, #2563eb); outline: none; }
+/* KI-123: "Only N available" under the quantity control when stock is the ceiling. */
+.tc-pdp__qty-hint {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--tc-warning, #D97706);
+}
+/* S478: shared-variation pill carrying a price modifier — "Large +$5.00". */
+.tc-pdp__pill-mod {
+    margin-left: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    opacity: .75;
+}
+
+/* ────────────────────────────────────────
+   FAQ accordion — [titancart_faq] (S478)
+   Native <details>/<summary>; themes retint via the --tc-* tokens.
+   ──────────────────────────────────────── */
+.tc-faq { max-width: 860px; margin: 0 auto; font-family: var(--tc-font); }
+.tc-faq__group { margin: 0 0 36px; }
+.tc-faq__group-title { font-size: 22px; font-weight: 600; margin: 0 0 14px; color: var(--tc-text); }
+.tc-faq__item {
+    border: 1px solid var(--tc-border);
+    border-radius: var(--tc-radius, 8px);
+    background: var(--tc-bg, #fff);
+    margin: 0 0 10px;
+    overflow: hidden;
+}
+.tc-faq__item[open] { border-color: var(--tc-accent); }
+.tc-faq__q {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 16px 20px;
+    font-size: 16px;
+    font-weight: 500;
+    color: var(--tc-text);
+    cursor: pointer;
+    list-style: none;
+}
+.tc-faq__q::-webkit-details-marker { display: none; }
+.tc-faq__q:hover { color: var(--tc-accent); }
+.tc-faq__icon {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    position: relative;
+    border-radius: 50%;
+    border: 1px solid var(--tc-border);
+    transition: transform .2s ease, background .2s ease, border-color .2s ease;
+}
+.tc-faq__icon::before,
+.tc-faq__icon::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 10px;
+    height: 2px;
+    background: currentColor;
+    transform: translate(-50%, -50%);
+}
+.tc-faq__icon::after { transform: translate(-50%, -50%) rotate(90deg); transition: transform .2s ease; }
+.tc-faq__item[open] .tc-faq__icon { background: var(--tc-accent); border-color: var(--tc-accent); color: #fff; }
+.tc-faq__item[open] .tc-faq__icon::after { transform: translate(-50%, -50%) rotate(0deg); }
+.tc-faq__a {
+    padding: 0 20px 18px;
+    font-size: 15px;
+    line-height: 1.7;
+    color: var(--tc-text-muted);
+}
+.tc-faq__a p:last-child { margin-bottom: 0; }
+.tc-faq__a a { color: var(--tc-accent); }
+.tc-faq--empty { text-align: center; color: var(--tc-text-muted); padding: 40px 0; }
+@media (max-width: 600px) {
+    .tc-faq__q { padding: 14px 16px; font-size: 15px; }
+    .tc-faq__a { padding: 0 16px 16px; font-size: 14px; }
+}
 
 /* ────────────────────────────────────────
    Cart + Wishlist — ShopNest: full-width dark pill, outlined wishlist pill
@@ -1943,22 +2028,14 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
     gap: 12px;
     margin-top: 24px;
     flex-wrap: wrap;
-}
-@media (max-width: 600px) {
-    .tc-pdp__cart-row {
-        flex-direction: column;
-        align-items: stretch;
-    }
-    .tc-pdp__add-btn,
-    .tc-pdp__wish-btn,
-    .tc-pdp__compare-btn {
-        flex: none;
-        width: 100%;
-    }
+    /* S478 (Sean): the row is a size container so the secondary buttons can
+       collapse to icons when the column narrows — see @container below. */
+    container-type: inline-size;
+    container-name: pdp-actions;
 }
 .tc-pdp__add-btn {
-    flex: 1;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: 200px;   /* S478: Add to Cart never squishes — Wishlist / Compare give way instead */
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1980,6 +2057,7 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
 .tc-pdp__add-btn svg { flex-shrink: 0; }
 
 .tc-pdp__wish-btn {
+    flex: 0 0 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -2003,6 +2081,7 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
 
 /* ── Compare button (sibling of add/wish in .tc-pdp__cart-row) ── */
 .tc-pdp__compare-btn {
+    flex: 0 0 auto;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -2030,6 +2109,41 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
     color: #fff;
 }
 .tc-pdp__compare-btn svg { flex-shrink: 0; }
+
+/* S478 (Sean): when the action row is narrower than ~600px (a squeezed
+   two-column layout, a narrow browser window) Wishlist and Compare drop their
+   labels and become 50px icon circles so Add to Cart keeps its full size.
+   The label's text is kept in aria-label / title (see single.php). */
+@container pdp-actions (max-width: 600px) {
+    .tc-pdp__wish-btn,
+    .tc-pdp__compare-btn {
+        width: 50px;
+        height: 50px;
+        padding: 0;
+        gap: 0;
+    }
+    .tc-pdp__wish-btn .tc-pdp__btn-label,
+    .tc-pdp__compare-btn .tc-pdp__btn-label { display: none; }
+}
+/* Stacked phone layout (≤600px viewport): full-width buttons WITH labels again. */
+@media (max-width: 600px) {
+    .tc-pdp__cart-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .tc-pdp__add-btn,
+    .tc-pdp__wish-btn,
+    .tc-pdp__compare-btn {
+        flex: none;
+        width: 100%;
+        height: auto;
+        min-width: 0;
+        padding: 12px 24px;
+        gap: 8px;
+    }
+    .tc-pdp__wish-btn .tc-pdp__btn-label,
+    .tc-pdp__compare-btn .tc-pdp__btn-label { display: inline; }
+}
 
 /* ────────────────────────────────────────
    Delivery info — font-14, gap-2 items

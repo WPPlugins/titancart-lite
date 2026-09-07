@@ -23,6 +23,35 @@
 
     const { createElement: h, useState, useEffect, useRef, Fragment } = wp.element;
 
+    /* ── REST method-override shim (S473) ─────────────────────────────────────
+       Every SPA write goes out as PUT/PATCH/DELETE + JSON. WordPress Playground
+       (the WP.org reviewer's environment, #674) drops the BODY of non-POST
+       requests — WP core's own `PUT /wp/v2/users/me` ignores its JSON there —
+       so every TitanCart Save answered `invalid_body` 400 on Playground while
+       the identical POST + `_method=PUT` went through. Some hosts' WAFs block
+       PUT/DELETE outright too. WP_REST_Server maps `X-HTTP-Method-Override`
+       back onto the request before routing, so a POST carrying the header is
+       indistinguishable server-side (same trick @wordpress/api-fetch ships).
+       Scoped to REST URLs on string/URL inputs; Request objects pass through. */
+    (function () {
+        if (typeof window.fetch !== 'function') { return; }
+        var nativeFetch = window.fetch;
+        window.fetch = function (input, init) {
+            try {
+                var m = (init && init.method) ? String(init.method).toUpperCase() : 'GET';
+                if ((m === 'PUT' || m === 'PATCH' || m === 'DELETE') && (typeof input === 'string' || input instanceof URL)) {
+                    var url = String(input);
+                    if (url.indexOf('/wp-json/') !== -1 || url.indexOf('rest_route=') !== -1) {
+                        var headers = new Headers(init.headers || {});
+                        headers.set('X-HTTP-Method-Override', m);
+                        init = Object.assign({}, init, { method: 'POST', headers: headers });
+                    }
+                }
+            } catch (e) { /* fall through with the original request */ }
+            return nativeFetch.call(window, input, init);
+        };
+    })();
+
     const S = { xs: 4, sm: 8, md: 12, base: 16, lg: 20, xl: 24, xxl: 32 };
 
     const TC = {
@@ -309,6 +338,7 @@
                 { label:'Tags',     slug:'tags' },
                 { label:'SEO',      slug:'seo', ext:'seo' },
                 { label:'Testimonials', slug:'testimonials' },
+                { label:'FAQ',      slug:'faq' },
                 { label:'Sitemap',  slug:'sitemap' },
             ]},
             { icon:'extensions', label:'Extensions', slug:'extensions', collapsedSlug:'installed-extensions', children:[
@@ -4667,6 +4697,16 @@
         const [pgDisplaySingle, setPgDisplaySingle] = useState(false);
         const [pgDisplayName,   setPgDisplayName]   = useState('');
         const [pgDisplaySaving, setPgDisplaySaving] = useState(false);
+        // S478: attribute pricing in the Create tab — { featureId: { variantId: 'amount' } }
+        // and the mode: 'add' (amount is added to this product's price) or 'set'
+        // (amount IS the variation's price). Blank = no change.
+        const [pgPrices,    setPgPrices]    = useState({});
+        const [pgPriceMode, setPgPriceMode] = useState('add');
+        // S478 (Sean): clone the parent's description / image gallery onto every new variation.
+        const [pgCopyDesc,   setPgCopyDesc]   = useState(true);
+        const [pgCopyImages, setPgCopyImages] = useState(true);
+        // S478: inline member edits (price / qty / code) — pid currently saving.
+        const [pgMemberSaving, setPgMemberSaving] = useState(null);
 
         function pgLoad() {
             if (!numId) return;
@@ -4717,6 +4757,7 @@
         function pgOpenModal() {
             setPgShowModal(true); setPgModalTab('create'); setPgError('');
             setPgSelections({}); setPgAddPid(null); setPgAddCombo({}); setPgAddNeed([]);
+            setPgPrices({}); setPgPriceMode('add');
             // Load variation features where product has a saved value + their choices
             setPgFeatLoad(true);
             Promise.all([
@@ -4825,6 +4866,69 @@
             }
             return 'V' + vid;
         }
+        // S478: attribute pricing helpers.
+        function pgSetPrice(fid, vid, val) {
+            fid = Number(fid); vid = Number(vid);
+            setPgPrices(function(prev) {
+                var n = Object.assign({}, prev);
+                var f = Object.assign({}, n[fid] || {});
+                if (val === '' || val == null) delete f[vid]; else f[vid] = val;
+                if (Object.keys(f).length) n[fid] = f; else delete n[fid];
+                return n;
+            });
+        }
+        function pgPriceAmount(fid, vid) {
+            var f = pgPrices[Number(fid)];
+            if (!f) return null;
+            var v = f[Number(vid)];
+            if (v === '' || v == null || isNaN(parseFloat(v))) return null;
+            return parseFloat(v);
+        }
+        // Mirrors ProductsController::create_variations(): 'add' sums the selected
+        // variants' amounts onto this product's price; 'set' takes the first
+        // feature (in pgFeatures order) whose selected variant has an amount.
+        function pgPreviewPrice(combo) {
+            var base = parseFloat(form.price) || 0;
+            var fids = pgFeatures.map(function(f){ return String(f.id || f.feature_id); });
+            if (pgPriceMode === 'set') {
+                for (var i = 0; i < fids.length; i++) {
+                    if (combo[fids[i]] == null) continue;
+                    var amt = pgPriceAmount(fids[i], combo[fids[i]]);
+                    if (amt !== null) return Math.max(0, amt);
+                }
+                return base;
+            }
+            var delta = 0;
+            Object.keys(combo).forEach(function(fid) {
+                var a = pgPriceAmount(fid, combo[fid]);
+                if (a !== null) delta += a;
+            });
+            return Math.max(0, base + delta);
+        }
+        // S478: inline edit of a member's price / qty / code from the table.
+        function pgSaveMember(pid, field, value) {
+            if (!numId || !pid) return;
+            var body = {};
+            body[field] = value;
+            setPgMemberSaving(pid);
+            apiFetch('/products/' + numId + '/group/member/' + pid, { method:'PUT', body: body }).then(function(d) {
+                setPgMemberSaving(null);
+                if (d && d.error) { alert(d.error); pgLoad(); return; }
+                setPgMembers(function(prev) {
+                    return prev.map(function(m) {
+                        if (Number(m.id || m.product_id) !== pid) return m;
+                        return Object.assign({}, m, {
+                            price: d.price, list_price: d.list_price, stock_quantity: d.stock_quantity,
+                            stock_status: d.stock_status, sku: d.sku, status: d.status
+                        });
+                    });
+                });
+            }).catch(function(err) {
+                setPgMemberSaving(null);
+                alert((err && err.message) || 'Failed to update the variation.');
+                pgLoad();
+            });
+        }
         function pgCreateVariations() {
             var features = [];
             Object.keys(pgSelections).forEach(function(fid) {
@@ -4836,12 +4940,21 @@
                 if (feat && feat._parentVariantId && allVids.indexOf(feat._parentVariantId) < 0) {
                     allVids.push(feat._parentVariantId);
                 }
-                features.push({ feature_id: Number(fid), variant_ids: allVids });
+                // S478: per-variant amounts for this feature (only the filled ones).
+                var prices = {};
+                allVids.forEach(function(vid) {
+                    var a = pgPriceAmount(fid, vid);
+                    if (a !== null) prices[vid] = a;
+                });
+                features.push({ feature_id: Number(fid), variant_ids: allVids, prices: prices });
             });
             if (features.length === 0) return;
+            // Keep pgFeatures order so 'set' mode's "first feature wins" matches the preview.
+            var order = pgFeatures.map(function(f){ return Number(f.id || f.feature_id); });
+            features.sort(function(a, b){ return order.indexOf(a.feature_id) - order.indexOf(b.feature_id); });
             setPgCreating(true); setPgError('');
             apiFetch('/products/' + numId + '/group/create-variations', {
-                method:'POST', body:{ features: features }
+                method:'POST', body:{ features: features, price_mode: pgPriceMode, copy_description: pgCopyDesc ? 1 : 0, copy_images: pgCopyImages ? 1 : 0 }
             }).then(function(d) {
                 setPgCreating(false);
                 if (d && d.error) { setPgError(d.error); }
@@ -6822,13 +6935,21 @@
                             var selected = val.variant_ids || (val.variant_id ? [val.variant_id] : []);
                             var varImages = val.variant_images || {};
                             var isImageType = (type === 'I');
+                            // S478: per-variant price modifier for shared variations (Large +5.00).
+                            var isSharedVar = (attr.purpose === 'variation_shared');
+                            var varPrices = val.variant_prices || {};
                             return h('div', { style:{ display:'flex', flexDirection:'column', gap:S.sm, paddingTop:4 } },
+                                isSharedVar && h('div', { style:{ fontSize:11, color:mutedColor, lineHeight:1.5 } },
+                                    Number(attr.global_prices)
+                                        ? 'Tick the choices this product comes in. This attribute has site-wide price changes (set in Attributes → Choices); leave a box blank to use them, or enter a number (even 0) to override for this product.'
+                                        : 'Tick the choices this product comes in. A ticked choice can change the price: enter how much it adds to (or, with a minus, takes off) the product price of '+(Config.currency_symbol||'$')+(parseFloat(form.price)||0).toFixed(2)+'. Blank = same price.'),
                                 (attr.choices||[]).map(function(c) {
                                     var cid = Number(c.id);
                                     var checked = selected.indexOf(cid) >= 0;
                                     var imgId = varImages[cid] || null;
                                     var imgObj = imgId ? images.find(function(im){ return Number(im.image_id||im.id) === imgId; }) : null;
                                     var imgThumb = imgObj ? (imgObj.thumbnail||imgObj.thumb||imgObj.url) : null;
+                                    var priceVal = (varPrices[cid] != null && varPrices[cid] !== '') ? varPrices[cid] : '';
 
                                     return h('div', { key:c.id, style:{ display:'flex', alignItems:'center', gap:S.sm } },
                                         h('label', { style:{ display:'flex', alignItems:'center', gap:S.xs, fontSize:13, cursor:'pointer',
@@ -6846,9 +6967,30 @@
                                                         delete vi[cid];
                                                         attrSetValue(fid, 'variant_images', vi);
                                                     }
+                                                    // S478: and its price modifier
+                                                    if (checked && varPrices[cid] != null) {
+                                                        var vp = Object.assign({}, varPrices);
+                                                        delete vp[cid];
+                                                        attrSetValue(fid, 'variant_prices', vp);
+                                                    }
                                                 },
                                                 style:{ accentColor:TC.accent, marginRight:2 } }),
                                             c.name||'—'
+                                        ),
+                                        // S478: price modifier — only for shared variations and when checked.
+                                        // Blank = the attribute's site-wide amount (shown as the placeholder) when it has one, else no change.
+                                        isSharedVar && checked && h('div', { style:{ display:'flex', alignItems:'center', gap:4 }, title:(c.price_modifier != null ? 'Site-wide: +'+(Config.currency_symbol||'$')+Number(c.price_modifier).toFixed(2)+'. Blank uses it; a number (even 0) overrides it for this product.' : 'Amount added to the product price when this choice is selected (minus takes off)') },
+                                            h('span', { style:{ fontSize:12, color:mutedColor } }, '+ ' + (Config.currency_symbol||'$')),
+                                            h('input', { type:'number', step:'0.01', value:priceVal, placeholder:(c.price_modifier != null ? Number(c.price_modifier).toFixed(2) : '0.00'),
+                                                onChange:function(e) {
+                                                    var vp = Object.assign({}, varPrices);
+                                                    if (e.target.value === '') { delete vp[cid]; } else { vp[cid] = e.target.value; }
+                                                    attrSetValue(fid, 'variant_prices', vp);
+                                                },
+                                                style:Object.assign({}, fs, { fontSize:12, padding:'4px 8px', width:90 }) }),
+                                            (priceVal !== '' && !isNaN(parseFloat(priceVal)))
+                                                ? h('span', { style:{ fontSize:11, color:mutedColor } }, '= ' + (Config.currency_symbol||'$') + Math.max(0, (parseFloat(form.price)||0) + parseFloat(priceVal)).toFixed(2))
+                                                : (c.price_modifier != null && h('span', { style:{ fontSize:11, color:mutedColor, fontStyle:'italic' } }, 'site-wide \u2192 ' + (Config.currency_symbol||'$') + Math.max(0, (parseFloat(form.price)||0) + Number(c.price_modifier)).toFixed(2)))
                                         ),
                                         // Image picker — only for type I and when checked
                                         isImageType && checked && h('div', { style:{ display:'flex', alignItems:'center', gap:S.xs } },
@@ -7106,7 +7248,7 @@
                             // Members table
                             !pgLoading && pgMembers.length > 0 && h('div', { style:{ border:'1px solid '+borderColor, borderRadius:10, overflow:'hidden' } },
                                 // Table header
-                                h('div', { style:{ display:'grid', gridTemplateColumns:'52px 1fr 160px 120px 80px 70px 80px 44px', gap:0,
+                                h('div', { style:{ display:'grid', gridTemplateColumns:'52px 1fr 150px 120px 100px 70px 80px 44px', gap:0,
                                     padding:'10px '+S.lg+'px', background:dark?'rgba(255,255,255,.02)':'#FAFBFD', borderBottom:'1px solid '+borderColor } },
                                     h('span'),
                                     ['Name','Product Code','Attributes','Price','Qty','Status',''].map(function(col) {
@@ -7120,7 +7262,7 @@
                                     var imgUrl = m.images && m.images.length > 0 ? m.images[0].url : null;
                                     var isLast = i === pgMembers.length - 1;
                                     return h('div', { key:pid,
-                                        style:{ display:'grid', gridTemplateColumns:'52px 1fr 160px 120px 80px 70px 80px 44px', gap:0,
+                                        style:{ display:'grid', gridTemplateColumns:'52px 1fr 150px 120px 100px 70px 80px 44px', gap:0,
                                             padding:'12px '+S.lg+'px', borderBottom:isLast?'none':'1px solid '+(dark?'rgba(255,255,255,.04)':borderColor),
                                             alignItems:'center', transition:'background .12s',
                                             background:isSelf?(dark?'rgba(37,99,235,.04)':'rgba(37,99,235,.02)'):'transparent' },
@@ -7149,10 +7291,16 @@
                                             isSelf && h('span', { style:{ fontSize:10, color:TC.accent, fontWeight:500 } }, 'Current product')
                                         ),
 
-                                        // Code
-                                        h('div', { style:{ minWidth:0 } },
-                                            h('code', { title:m.sku||'', style:{ fontSize:11, color:mutedColor, fontFamily:'monospace',
-                                                whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', display:'block', maxWidth:'100%' } }, m.sku || '\u2014')
+                                        // Code (S478: inline-editable)
+                                        h('div', { style:{ minWidth:0, paddingRight:S.sm } },
+                                            h('input', { key:pid+'-sku-'+(m.sku||''), type:'text', defaultValue:m.sku||'', title:'Product code \u2014 click to edit',
+                                                onBlur:function(e){ var v=e.target.value.trim(); if (v && v !== (m.sku||'')) pgSaveMember(pid, 'sku', v); else if (!v) e.target.value = m.sku||''; },
+                                                onKeyDown:function(e){ if (e.key==='Enter') e.target.blur(); if (e.key==='Escape') { e.target.value = m.sku||''; e.target.blur(); } },
+                                                style:{ width:'100%', boxSizing:'border-box', fontSize:11, fontFamily:'monospace', color:mutedColor, padding:'4px 6px', borderRadius:6,
+                                                        border:'1px solid transparent', background:'transparent', outline:'none', transition:'border-color .15s' },
+                                                onFocus:function(e){ e.target.style.borderColor=borderColor; e.target.style.background=cardBg; e.target.style.color=textColor; },
+                                                onMouseEnter:function(e){ e.target.style.borderColor=borderColor; },
+                                                onMouseLeave:function(e){ if (document.activeElement!==e.target) e.target.style.borderColor='transparent'; } })
                                         ),
 
                                         // Combination chips
@@ -7164,14 +7312,33 @@
                                             })
                                         ),
 
-                                        // Price
-                                        h('span', { style:{ fontSize:13, fontWeight:500 } }, '$' + (parseFloat(m.price)||0).toFixed(2)),
+                                        // Price (S478: inline-editable — the group's answer to "sizes cost more")
+                                        h('div', { style:{ display:'flex', alignItems:'center', gap:2, paddingRight:S.sm } },
+                                            h('span', { style:{ fontSize:12, color:mutedColor } }, Config.currency_symbol||'$'),
+                                            h('input', { key:pid+'-price-'+m.price, type:'number', step:'0.01', min:0, defaultValue:(parseFloat(m.price)||0).toFixed(2), title:'Price \u2014 click to edit',
+                                                onBlur:function(e){ var v=parseFloat(e.target.value); if (isNaN(v)) { e.target.value=(parseFloat(m.price)||0).toFixed(2); return; } if (Math.abs(v-(parseFloat(m.price)||0))>0.0001) pgSaveMember(pid, 'price', v); },
+                                                onKeyDown:function(e){ if (e.key==='Enter') e.target.blur(); if (e.key==='Escape') { e.target.value=(parseFloat(m.price)||0).toFixed(2); e.target.blur(); } },
+                                                style:{ width:'100%', boxSizing:'border-box', fontSize:13, fontWeight:500, padding:'4px 6px', borderRadius:6, color:textColor,
+                                                        border:'1px solid transparent', background:'transparent', outline:'none', transition:'border-color .15s' },
+                                                onFocus:function(e){ e.target.style.borderColor=borderColor; e.target.style.background=cardBg; },
+                                                onMouseEnter:function(e){ e.target.style.borderColor=borderColor; },
+                                                onMouseLeave:function(e){ if (document.activeElement!==e.target) e.target.style.borderColor='transparent'; } })
+                                        ),
 
-                                        // Qty
-                                        h('span', { style:{ fontSize:13, color:mutedColor, textAlign:'center' } }, m.stock_quantity || 0),
+                                        // Qty (S478: inline-editable)
+                                        h('input', { key:pid+'-qty-'+m.stock_quantity, type:'number', step:'1', min:0, defaultValue:m.stock_quantity||0, title:'Quantity \u2014 click to edit',
+                                            onBlur:function(e){ var v=parseInt(e.target.value,10); if (isNaN(v)) { e.target.value=m.stock_quantity||0; return; } if (v !== (parseInt(m.stock_quantity,10)||0)) pgSaveMember(pid, 'stock_quantity', v); },
+                                            onKeyDown:function(e){ if (e.key==='Enter') e.target.blur(); if (e.key==='Escape') { e.target.value=m.stock_quantity||0; e.target.blur(); } },
+                                            style:{ width:'100%', boxSizing:'border-box', fontSize:13, color:mutedColor, textAlign:'center', padding:'4px 4px', borderRadius:6,
+                                                    border:'1px solid transparent', background:'transparent', outline:'none', transition:'border-color .15s' },
+                                            onFocus:function(e){ e.target.style.borderColor=borderColor; e.target.style.background=cardBg; e.target.style.color=textColor; },
+                                            onMouseEnter:function(e){ e.target.style.borderColor=borderColor; },
+                                            onMouseLeave:function(e){ if (document.activeElement!==e.target) e.target.style.borderColor='transparent'; } }),
 
-                                        // Status
-                                        h(Badge, { status:m.status==='active'?'active':'inactive', dark }, m.status==='active'?'Active':'Off'),
+                                        // Status (+ saving indicator)
+                                        pgMemberSaving === pid
+                                            ? h('span', { style:{ fontSize:11, color:TC.accent } }, 'Saving\u2026')
+                                            : h(Badge, { status:m.status==='active'?'active':'inactive', dark }, m.status==='active'?'Active':'Off'),
 
                                         // Remove
                                         !isSelf
@@ -7188,7 +7355,10 @@
                                             : h('span')
                                     );
                                 })
-                            )
+                            ),
+                            // S478: inline-edit hint
+                            !pgLoading && pgMembers.length > 0 && h('p', { style:{ fontSize:11, color:mutedColor, margin:S.sm+'px 0 0', lineHeight:1.5 } },
+                                'Click a price, quantity or product code to change it here \u2014 it saves when you leave the field. Everything else lives in each variation\u2019s own editor.')
                         ),
 
                         // ═══════════ ADD VARIATIONS MODAL ═══════════
@@ -7230,11 +7400,27 @@
                                                     h('li', null, 'Come back here to create the other variations')
                                                 )
                                             ),
+                                            // S478: attribute pricing mode (shown once a variation attribute exists)
+                                            !pgFeatLoad && pgFeatures.length > 0 && h('div', { style:{ marginBottom:S.lg, padding:S.md+'px '+S.lg+'px', border:'1px solid '+borderColor, borderRadius:10,
+                                                    display:'flex', alignItems:'center', gap:S.lg, flexWrap:'wrap', background:dark?'rgba(37,99,235,.04)':'rgba(37,99,235,.03)' } },
+                                                h('span', { style:{ fontSize:12, fontWeight:600 } }, 'Attribute pricing'),
+                                                [{ v:'add', l:'Add to this product\u2019s price' }, { v:'set', l:'Set each variation\u2019s price' }].map(function(o) {
+                                                    return h('label', { key:o.v, style:{ display:'flex', alignItems:'center', gap:6, fontSize:12, cursor:'pointer' } },
+                                                        h('input', { type:'radio', name:'pg-price-mode', checked:pgPriceMode===o.v, onChange:function(){ setPgPriceMode(o.v); }, style:{ accentColor:TC.accent } }),
+                                                        o.l
+                                                    );
+                                                }),
+                                                h('span', { style:{ fontSize:11, color:mutedColor, flexBasis:'100%' } },
+                                                    pgPriceMode === 'set'
+                                                        ? 'Enter the full price beside each selected choice. Blank = this product\u2019s price ('+(Config.currency_symbol||'$')+(parseFloat(form.price)||0).toFixed(2)+'). With several attributes the first attribute\u2019s amount wins.'
+                                                        : 'Enter how much each choice adds to (or, with a minus, takes off) this product\u2019s price of '+(Config.currency_symbol||'$')+(parseFloat(form.price)||0).toFixed(2)+'. Blank = no change. With several attributes the amounts add up.')
+                                            ),
                                             // Attribute rows — one per variation feature
                                             !pgFeatLoad && pgFeatures.map(function(feat) {
                                                 var fid = Number(feat.id || feat.feature_id);
                                                 var choices = feat._choices || [];
                                                 var selected = pgSelections[fid] || [];
+                                                var priced = choices.filter(function(c){ return selected.includes(Number(c.id)); });
                                                 return h('div', { key:fid, style:{ marginBottom:S.lg, padding:S.lg, border:'1px solid '+borderColor, borderRadius:10, background:dark?'rgba(255,255,255,.02)':'#FAFAFA' } },
                                                     h('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:S.md } },
                                                         h('label', { style:{ fontSize:14, fontWeight:600 } }, feat.name || 'Attribute'),
@@ -7264,6 +7450,21 @@
                                                                 c.name || '\u2014'
                                                             );
                                                         })
+                                                    ),
+                                                    // S478: one amount per selected choice
+                                                    priced.length > 0 && h('div', { style:{ marginTop:S.md, paddingTop:S.md, borderTop:'1px solid '+borderColor,
+                                                            display:'grid', gridTemplateColumns:'repeat(auto-fill, minmax(190px, 1fr))', gap:S.sm } },
+                                                        priced.map(function(c) {
+                                                            var cid = Number(c.id);
+                                                            var cur = (pgPrices[fid] && pgPrices[fid][cid] != null) ? pgPrices[fid][cid] : '';
+                                                            return h('label', { key:cid, style:{ display:'flex', alignItems:'center', gap:6, fontSize:12 } },
+                                                                h('span', { style:{ flex:1, minWidth:0, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' } }, c.name || ('V'+cid)),
+                                                                h('span', { style:{ color:mutedColor, fontSize:11 } }, pgPriceMode === 'set' ? (Config.currency_symbol||'$') : '+'),
+                                                                h('input', { type:'number', step:'0.01', value:cur, placeholder: pgPriceMode === 'set' ? (parseFloat(form.price)||0).toFixed(2) : '0.00',
+                                                                    onChange:function(e){ pgSetPrice(fid, cid, e.target.value); },
+                                                                    style:{ width:84, fontSize:12, padding:'5px 8px', borderRadius:6, border:'1px solid '+borderColor, background:cardBg, color:textColor, outline:'none' } })
+                                                            );
+                                                        })
                                                     )
                                                 );
                                             }),
@@ -7290,11 +7491,22 @@
                                                                 })
                                                             ),
                                                             h('span', { style:{ fontSize:11, color:mutedColor } }, (form.name||'Product') + ' - ' + label),
-                                                            h('span', { style:{ fontSize:12, fontWeight:500 } }, (Config.currency_symbol||'$')+(parseFloat(form.price)||0).toFixed(2))
+                                                            h('span', { style:{ fontSize:12, fontWeight:500 } }, (Config.currency_symbol||'$')+pgPreviewPrice(combo).toFixed(2))
                                                         );
                                                     })
                                                 ),
-                                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.sm, fontStyle:'italic' } }, 'Product codes will be auto-generated.')
+                                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.sm, fontStyle:'italic' } }, 'Product codes will be auto-generated.'),
+                                                // S478 (Sean): copy the parent's description / images onto every new variation
+                                                h('div', { style:{ display:'flex', flexWrap:'wrap', gap:S.lg, marginTop:S.md, padding:S.md+'px '+S.lg+'px', border:'1px solid '+borderColor, borderRadius:8, background:dark?'rgba(255,255,255,.02)':'#FAFAFA' } },
+                                                    h('span', { style:{ fontSize:12, fontWeight:600, flexBasis:'100%' } }, 'Copy from this product to every new variation'),
+                                                    h('label', { style:{ display:'flex', alignItems:'center', gap:6, fontSize:12, cursor:'pointer' } },
+                                                        h('input', { type:'checkbox', checked:pgCopyDesc, onChange:function(e){ setPgCopyDesc(e.target.checked); }, style:{ accentColor:TC.accent } }),
+                                                        'Description & short description'),
+                                                    h('label', { style:{ display:'flex', alignItems:'center', gap:6, fontSize:12, cursor:'pointer' } },
+                                                        h('input', { type:'checkbox', checked:pgCopyImages, onChange:function(e){ setPgCopyImages(e.target.checked); }, style:{ accentColor:TC.accent } }),
+                                                        'Images (main + gallery)'),
+                                                    h('span', { style:{ fontSize:11, color:mutedColor, flexBasis:'100%' } }, 'Untick either if the variations will get their own copy or photos. Attributes, price and stock are set above; everything else can be edited per variation afterwards.')
+                                                )
                                             )
                                         );
                                     })(),
@@ -9509,6 +9721,7 @@
                 compareable: !!parseInt(f.compareable),
                 show_on_pdp: (f.show_on_pdp === undefined || f.show_on_pdp === null) ? true : !!parseInt(f.show_on_pdp),
                 sort_mode: f.sort_mode === 'alpha' ? 'alpha' : 'manual',
+                global_prices: parseInt(f.global_prices) ? 1 : 0,
                 status: f.status === 'disabled' ? 'disabled' : 'active',
                 feature_description: f.feature_description||''
             });
@@ -9640,6 +9853,8 @@
                 var p = parseInt(v.position);
                 var d = { id: Number(v.id), name: v.name || '', position: isNaN(p) ? idx : p };
                 d.color_hex = normHex(v.color_hex) || '';
+                // S478: site-wide price change (blank clears)
+                d.price_modifier = (v.price_modifier === '' || v.price_modifier == null || isNaN(parseFloat(v.price_modifier))) ? null : parseFloat(v.price_modifier);
                 return d;
             });
             apiFetch('/product-features/' + fid + '/variants', {
@@ -9647,6 +9862,23 @@
             }).then(function(d) {
                 setVariants(Array.isArray(d) ? d : []);
             }).catch(function(){});
+        }
+        // S478 (Sean): move a choice up/down in Manual mode. Swaps the two rows in
+        // the list and gives every row a fresh sequential `position` (index + 1) —
+        // the stored positions are often all 0 or gappy from imports, so a pure
+        // swap of the two values would not stick. Marks every row dirty so
+        // saveAllVariants() persists the whole order. Hidden in Alphabetical mode.
+        function moveVariant(vid, dir) {
+            setVariants(function(prev) {
+                var i = prev.findIndex(function(v){ return Number(v.id) === Number(vid); });
+                var j = i + dir;
+                if (i < 0 || j < 0 || j >= prev.length) return prev;
+                var next = prev.slice();
+                var tmp = next[i]; next[i] = next[j]; next[j] = tmp;
+                return next.map(function(v, k) {
+                    return Object.assign({}, v, { position: k + 1, _dirty: true });
+                });
+            });
         }
 
         // ── Category tree helpers ──
@@ -9903,6 +10135,16 @@
                                         ? 'Choices are listed A\u2013Z automatically. Your manual order is kept and comes back if you switch to Manual.'
                                         : 'Choices keep the order you gave them. Use \u201cSort A\u2013Z now\u201d on the Choices tab to rewrite that order once.')
                             ),
+                            // S478 (Sean): site-wide prices per choice for shared variations
+                            hasChoices && form.purpose === 'variation_shared' && h('div', { style:{ marginBottom:S.lg, padding:S.md+'px '+S.lg+'px', border:'1px solid '+borderColor, borderRadius:8, background:dark?'rgba(37,99,235,.04)':'rgba(37,99,235,.03)' } },
+                                h('label', { style:{ display:'flex', alignItems:'center', gap:8, fontSize:13, fontWeight:500, cursor:'pointer' } },
+                                    h('input', { type:'checkbox', checked:!!Number(form.global_prices), onChange:function(e){ var on=e.target.checked; setForm(function(p){ return Object.assign({},p,{global_prices:on?1:0}); }); }, style:{ accentColor:TC.accent } }),
+                                    'Site-wide price changes'),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs, lineHeight:1.5 } },
+                                    Number(form.global_prices)
+                                        ? 'Every product that uses this attribute adds the amounts entered on the Choices tab (e.g. Large +5.00) to its price. A product can still set its own amount for a choice on its Attributes tab \u2014 including 0 to charge nothing for that product.'
+                                        : 'Off: each product sets its own amounts on its Attributes tab. Turn on when the same size / option always costs the same extra across the store.')
+                            ),
                             // Status + Filterable row
                             h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:S.lg } },
                                 h('div', null,
@@ -10006,18 +10248,27 @@
                                     !varLoading && variants.length === 0 && h('div', { style:{ color:mutedColor, fontSize:12, textAlign:'center', padding:S.xxl } },
                                         'No choices yet. Type a name above and press Enter or click Add.'),
                                     !varLoading && variants.length > 0 && h('div', null,
-                                        h('div', { style:{ display:'grid', gridTemplateColumns:'32px 1fr 100px 32px', gap:S.sm, marginBottom:S.xs, padding:'0 '+S.sm+'px' } },
-                                            h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, '#'),
+                                        h('div', { style:{ display:'grid', gridTemplateColumns:(form.purpose === 'variation_shared' && !!Number(form.global_prices)) ? '64px 1fr 100px 110px 32px' : '64px 1fr 100px 32px', gap:S.sm, marginBottom:S.xs, padding:'0 '+S.sm+'px' } },
+                                            h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, form.sort_mode === 'alpha' ? '#' : 'Order'),
                                             h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, 'Name'),
                                             h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, 'Hex Color'),
+                                            (form.purpose === 'variation_shared' && !!Number(form.global_prices)) ? h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' }, title:'Added to every product\u2019s price when this choice is selected' }, 'Price change') : null,
                                             h('span')
                                         ),
                                         variants.map(function(v, idx) {
                                             var vid = v.id;
-                                            return h('div', { key:vid, style:{ display:'grid', gridTemplateColumns:'32px 1fr 100px 32px', gap:S.sm, alignItems:'center',
+                                            var manual = form.sort_mode !== 'alpha';
+                                            var showPrices = (form.purpose === 'variation_shared' && !!Number(form.global_prices));
+                                            var arrowStyle = function(disabled){ return { background:'transparent', border:'1px solid '+borderColor, borderRadius:4, width:18, height:18, padding:0, fontSize:9, lineHeight:'16px', cursor:disabled?'not-allowed':'pointer', color:disabled?borderColor:mutedColor }; };
+                                            return h('div', { key:vid, style:{ display:'grid', gridTemplateColumns:showPrices ? '64px 1fr 100px 110px 32px' : '64px 1fr 100px 32px', gap:S.sm, alignItems:'center',
                                                 padding:S.xs+'px '+S.sm+'px', borderBottom:'1px solid '+(dark?'rgba(255,255,255,.04)':borderColor),
                                                 background: v._dirty ? (dark?'rgba(37,99,235,.06)':'rgba(37,99,235,.03)') : 'transparent' } },
-                                                h('span', { style:{ fontSize:12, color:mutedColor } }, idx + 1),
+                                                // S478: ▲▼ reorder in Manual mode (the number alone in Alphabetical)
+                                                h('div', { style:{ display:'flex', alignItems:'center', gap:3 } },
+                                                    h('span', { style:{ fontSize:12, color:mutedColor, minWidth:18 } }, idx + 1),
+                                                    manual && h('button', { type:'button', title:'Move up', disabled:idx === 0, onClick:function(){ moveVariant(vid, -1); }, style:arrowStyle(idx === 0) }, '\u25B2'),
+                                                    manual && h('button', { type:'button', title:'Move down', disabled:idx === variants.length - 1, onClick:function(){ moveVariant(vid, 1); }, style:arrowStyle(idx === variants.length - 1) }, '\u25BC')
+                                                ),
                                                 h('div', { style:{ display:'flex', alignItems:'center', gap:6 } },
                                                     h('input', { type:'text', value:v.name||'',
                                                         onChange:function(e){ updateVariantField(vid, 'name', e.target.value); },
@@ -10033,6 +10284,13 @@
                                                         width:18, height:18, borderRadius:'50%', border:'2px solid '+borderColor, flexShrink:0,
                                                         background:normHex(v.color_hex), display:'inline-block' } })
                                                 ),
+                                                // S478: site-wide price change (only when the attribute has it on)
+                                                showPrices ? h('div', { style:{ display:'flex', gap:4, alignItems:'center' } },
+                                                    h('span', { style:{ fontSize:11, color:mutedColor } }, '+ ' + (Config.currency_symbol||'$')),
+                                                    h('input', { type:'number', step:'0.01', value:(v.price_modifier == null ? '' : v.price_modifier), placeholder:'0.00',
+                                                        onChange:function(e){ updateVariantField(vid, 'price_modifier', e.target.value); },
+                                                        style:Object.assign({}, fs, { fontSize:12, padding:'6px 6px', width:'100%' }) })
+                                                ) : null,
                                                 h('button', { onClick:function(){ delVariant(vid); },
                                                     style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:6,
                                                             padding:'3px 8px', fontSize:11, cursor:'pointer', color:TC.error } }, '\u00D7')
@@ -15118,6 +15376,156 @@
                         h(Btn, { variant:'outline', onClick:function(){ setModal(null); }, mutedColor, borderColor }, 'Cancel'),
                         h(Btn, { variant:'primary', onClick:saveItem, disabled:saving||!form.author_name||!form.body, mutedColor, borderColor }, saving ? 'Saving…' : modal.mode==='edit' ? 'Update' : 'Create')
                     )
+                )
+            )
+        );
+    }
+
+    /* ════════════════════════════════════════════════════════════════════
+     * FaqPage — Storefront → FAQ (S478, Sean). Unlimited question/answer rows,
+     * grouped by a free-text category, ▲▼ ordered. Rendered on the storefront
+     * by the [titancart_faq] shortcode as a native <details> accordion.
+     * REST: /faqs (list/create), /faqs/{id} (update/delete), /faqs/reorder.
+     * ════════════════════════════════════════════════════════════════════ */
+    function FaqPage({ dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
+        var fs = fieldSty(dark, borderColor);
+        var [rows, setRows] = useState([]);
+        var [cats, setCats] = useState([]);
+        var [loading, setLoading] = useState(true);
+        var [search, setSearch] = useState('');
+        var [statusFilter, setStatusFilter] = useState('');
+        var [msg, setMsg] = useState(null);
+        var [modal, setModal] = useState(null);
+        var [form, setForm] = useState({});
+        var [saving, setSaving] = useState(false);
+        var [copied, setCopied] = useState(false);
+
+        function flash(type, text) { setMsg({type,text}); setTimeout(function(){ setMsg(null); }, 3000); }
+        var labelSty = { fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs, color:mutedColor };
+
+        function load() {
+            setLoading(true);
+            var q = new URLSearchParams();
+            if (search) q.set('search', search);
+            if (statusFilter) q.set('status', statusFilter);
+            apiFetch('/faqs' + (q.toString() ? '?' + q.toString() : '')).then(function(d) {
+                setRows(d.faqs || []); setCats(d.categories || []); setLoading(false);
+            }).catch(function(){ setLoading(false); });
+        }
+        useEffect(function(){ load(); }, [search, statusFilter]);
+
+        function openAdd() { setForm({ question:'', answer:'', category:'', status:'active' }); setModal({ mode:'new' }); }
+        function openEdit(r) { setForm({ question:r.question||'', answer:r.answer||'', category:r.category||'', status:r.status||'active' }); setModal({ mode:'edit', id:r.id }); }
+        function saveItem() {
+            setSaving(true);
+            var prom = modal.mode === 'edit'
+                ? apiFetch('/faqs/' + modal.id, { method:'PUT', body:form })
+                : apiFetch('/faqs', { method:'POST', body:form });
+            prom.then(function(){ setSaving(false); setModal(null); flash('success', modal.mode==='edit' ? 'Question updated.' : 'Question added.'); load(); })
+                .catch(function(e){ setSaving(false); flash('error', (e && e.message) || 'Failed.'); });
+        }
+        function deleteItem(r) {
+            if (!confirm('Delete this question?')) return;
+            apiFetch('/faqs/' + r.id, { method:'DELETE' }).then(function(){ flash('success', 'Question deleted.'); load(); }).catch(function(){});
+        }
+        function toggleStatus(r) {
+            apiFetch('/faqs/' + r.id, { method:'PUT', body:{ status: r.status === 'active' ? 'disabled' : 'active' } }).then(load).catch(function(){});
+        }
+        // Move within its category group; persist the whole visible order (positions 1..n per group).
+        function move(r, dir) {
+            var group = rows.filter(function(x){ return (x.category||'') === (r.category||''); });
+            var i = group.findIndex(function(x){ return Number(x.id) === Number(r.id); });
+            var j = i + dir;
+            if (i < 0 || j < 0 || j >= group.length) return;
+            var tmp = group[i]; group[i] = group[j]; group[j] = tmp;
+            apiFetch('/faqs/reorder', { method:'POST', body:{ order: group.map(function(x){ return Number(x.id); }) } }).then(load).catch(function(){});
+        }
+        function copyShortcode() {
+            var t = '[titancart_faq]';
+            try { navigator.clipboard.writeText(t); setCopied(true); setTimeout(function(){ setCopied(false); }, 1500); } catch(e) { prompt('Copy the shortcode:', t); }
+        }
+
+        // Group for display: ungrouped first, then categories A–Z (server order).
+        var groups = [];
+        rows.forEach(function(r) {
+            var c = r.category || '';
+            var g = groups.find(function(x){ return x.cat === c; });
+            if (!g) { g = { cat:c, items:[] }; groups.push(g); }
+            g.items.push(r);
+        });
+        var arrow = function(disabled){ return { background:'transparent', border:'1px solid '+borderColor, borderRadius:4, width:20, height:20, padding:0, fontSize:9, cursor:disabled?'not-allowed':'pointer', color:disabled?borderColor:mutedColor }; };
+
+        return h(PageWrap, { title:'FAQ', sub:'Questions and answers for your storefront FAQ page', mutedColor },
+            msg && h('div', { style:{ padding:'10px 16px', borderRadius:8, marginBottom:S.lg, fontSize:13, fontWeight:500,
+                background:msg.type==='success'?(dark?'rgba(22,163,74,.12)':'#ECFDF5'):(dark?'rgba(220,38,38,.12)':'#FEF2F2'),
+                color:msg.type==='success'?'#16A34A':'#DC2626' } }, msg.text),
+
+            h(Card, { cardBg, borderColor, dark },
+                h('div', { style:{ display:'flex', alignItems:'center', justifyContent:'space-between', marginBottom:S.lg, flexWrap:'wrap', gap:S.md } },
+                    h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:1.6 } },
+                        'Put the shortcode ', h('code', { style:{ padding:'2px 6px', borderRadius:4, background:dark?'rgba(255,255,255,.06)':'#F3F4F6', fontSize:12 } }, '[titancart_faq]'),
+                        ' on any page (e.g. "FAQ"). It renders every active question as an accordion, grouped by category. ',
+                        h('button', { onClick:copyShortcode, style:{ background:'transparent', border:'none', color:TC.accent, cursor:'pointer', fontSize:12, padding:0 } }, copied ? 'Copied ✓' : 'Copy shortcode'),
+                        h('span', { style:{ display:'block', marginTop:2 } }, 'One category only: ', h('code', { style:{ fontSize:11 } }, '[titancart_faq category="Shipping"]'), ' · first answer open: ', h('code', { style:{ fontSize:11 } }, 'open_first="1"'))
+                    ),
+                    h(Btn, { variant:'primary', onClick:openAdd, mutedColor, borderColor }, '+ Add Question')
+                ),
+                h('div', { style:{ display:'flex', gap:S.md, marginBottom:S.lg, flexWrap:'wrap' } },
+                    h('input', { style:Object.assign({},fs,{flex:1,minWidth:180}), placeholder:'Search questions, answers, categories…', value:search, onChange:function(e){ setSearch(e.target.value); } }),
+                    h('select', { style:Object.assign({},fs,{width:150,cursor:'pointer'}), value:statusFilter, onChange:function(e){ setStatusFilter(e.target.value); } },
+                        h('option', { value:'' }, 'All'), h('option', { value:'active' }, 'Shown'), h('option', { value:'disabled' }, 'Hidden'))
+                ),
+                loading
+                    ? h('div', { style:{ textAlign:'center', padding:S.xxl+' 0', color:mutedColor } }, 'Loading…')
+                    : rows.length === 0
+                        ? h(EmptyState, { mutedColor, icon:'❓', title:'No questions yet', sub:'Click "+ Add Question" — as many as you need. Give them a category to group them on the page.' })
+                        : groups.map(function(g) {
+                            return h('div', { key:g.cat || '__none', style:{ marginBottom:S.xl } },
+                                h('div', { style:{ fontSize:11, fontWeight:600, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px', padding:'6px '+S.lg+'px', background:tableHeaderBg, borderRadius:'8px 8px 0 0', borderBottom:'1px solid '+borderColor } }, g.cat || 'Ungrouped'),
+                                g.items.map(function(r, idx) {
+                                    return h('div', { key:r.id, style:{ display:'grid', gridTemplateColumns:'64px 1fr 90px 120px', gap:S.sm, alignItems:'center', padding:'10px '+S.lg+'px', borderBottom:'1px solid '+borderColor, opacity:r.status==='active'?1:.55 } },
+                                        h('div', { style:{ display:'flex', gap:3, alignItems:'center' } },
+                                            h('span', { style:{ fontSize:12, color:mutedColor, minWidth:16 } }, idx+1),
+                                            h('button', { title:'Move up', disabled:idx===0, onClick:function(){ move(r,-1); }, style:arrow(idx===0) }, '\u25B2'),
+                                            h('button', { title:'Move down', disabled:idx===g.items.length-1, onClick:function(){ move(r,1); }, style:arrow(idx===g.items.length-1) }, '\u25BC')),
+                                        h('div', null,
+                                            h('div', { style:{ fontSize:13, fontWeight:500 } }, r.question),
+                                            h('div', { style:{ fontSize:12, color:mutedColor, overflow:'hidden', textOverflow:'ellipsis', display:'-webkit-box', WebkitLineClamp:2, WebkitBoxOrient:'vertical' } }, (r.answer||'').replace(/<[^>]+>/g,' ').trim() || '(no answer yet)')),
+                                        h('button', { onClick:function(){ toggleStatus(r); }, title:'Click to '+(r.status==='active'?'hide':'show'),
+                                            style:{ fontSize:11, fontWeight:500, padding:'2px 8px', borderRadius:5, border:'none', cursor:'pointer',
+                                                    background:r.status==='active'?(dark?'rgba(22,163,74,.12)':'#ECFDF5'):(dark?'rgba(255,255,255,.06)':'#F3F4F6'),
+                                                    color:r.status==='active'?'#16A34A':mutedColor } }, r.status==='active'?'Shown':'Hidden'),
+                                        h('div', { style:{ display:'flex', gap:4, justifyContent:'flex-end' } },
+                                            h('button', { onClick:function(){ openEdit(r); }, title:'Edit', style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:5, padding:'3px 8px', fontSize:12, cursor:'pointer', color:mutedColor } }, '\u270E'),
+                                            h('button', { onClick:function(){ deleteItem(r); }, title:'Delete', style:{ background:'transparent', border:'1px solid #DC262620', borderRadius:5, padding:'3px 8px', fontSize:12, cursor:'pointer', color:'#DC2626' } }, '\uD83D\uDDD1'))
+                                    );
+                                })
+                            );
+                        })
+            ),
+
+            modal && h('div', { style:{ position:'fixed', inset:0, zIndex:9999, display:'flex', alignItems:'center', justifyContent:'center' } },
+                h('div', { style:{ position:'absolute', inset:0, background:'rgba(0,0,0,.45)', backdropFilter:'blur(2px)' }, onClick:function(){ setModal(null); } }),
+                h('div', { style:{ position:'relative', background:cardBg, borderRadius:14, padding:S.xxl, width:620, maxWidth:'92vw', maxHeight:'85vh', overflow:'auto', border:'1px solid '+borderColor, boxShadow:'0 24px 64px rgba(0,0,0,.2)' } },
+                    h('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:S.xl } },
+                        h('h3', { style:{ fontSize:17, fontWeight:600 } }, modal.mode === 'edit' ? 'Edit Question' : 'Add Question'),
+                        h('button', { onClick:function(){ setModal(null); }, style:{ background:'transparent', border:'none', fontSize:20, cursor:'pointer', color:mutedColor, lineHeight:1 } }, '\u2715')),
+                    h('label', { style:labelSty }, 'Question *'),
+                    h('input', { style:fs, value:form.question||'', placeholder:'e.g. Do you deliver on weekends?', onChange:function(e){ setForm(Object.assign({},form,{question:e.target.value})); } }),
+                    h('label', { style:Object.assign({},labelSty,{marginTop:S.md}) }, 'Answer'),
+                    h('textarea', { style:Object.assign({},fs,{minHeight:140,resize:'vertical',fontFamily:'inherit'}), value:form.answer||'', placeholder:'Plain text or simple HTML (links, lists, bold). Blank lines make paragraphs.', onChange:function(e){ setForm(Object.assign({},form,{answer:e.target.value})); } }),
+                    h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 160px', gap:S.md, marginTop:S.md } },
+                        h('div', null,
+                            h('label', { style:labelSty }, 'Category (group heading on the page)'),
+                            h('input', { style:fs, list:'tc-faq-cats', value:form.category||'', placeholder:'e.g. Ordering, Delivery, Returns — blank = ungrouped', onChange:function(e){ setForm(Object.assign({},form,{category:e.target.value})); } }),
+                            h('datalist', { id:'tc-faq-cats' }, cats.map(function(c){ return h('option', { key:c, value:c }); }))),
+                        h('div', null,
+                            h('label', { style:labelSty }, 'Visibility'),
+                            h('select', { style:Object.assign({},fs,{cursor:'pointer'}), value:form.status||'active', onChange:function(e){ setForm(Object.assign({},form,{status:e.target.value})); } },
+                                h('option', { value:'active' }, 'Shown'), h('option', { value:'disabled' }, 'Hidden')))),
+                    h('div', { style:{ display:'flex', justifyContent:'flex-end', gap:S.sm, marginTop:S.xl } },
+                        h(Btn, { variant:'outline', onClick:function(){ setModal(null); }, mutedColor, borderColor }, 'Cancel'),
+                        h(Btn, { variant:'primary', onClick:saveItem, disabled:saving||!(form.question||'').trim(), mutedColor, borderColor }, saving ? 'Saving…' : modal.mode==='edit' ? 'Update' : 'Add'))
                 )
             )
         );
@@ -27442,6 +27850,169 @@
      * renderField / renderFields / navItem are plain helpers returning elements (NOT
      * nested components), so controlled inputs keep focus across re-renders.
      * ════════════════════════════════════════════════════════════════════ */
+    /* ── DemoInstallPanel — Prism "Install demo" field (type:'demo') ──────────
+       MODULE-SCOPE component (never nested). Rendered by ThemeOptionsPage's
+       renderField for schema fields the theme injects per preset:
+         { type:'demo', key:'<id>_demo', preset:'<id>', manifest:'https://…/demos/index.json' }
+       Talks to the plugin's /demo/* routes (DemoImportService, S471):
+         status → install (creates a stepped job) → step…step → done.
+       The "fitting room" rules live server-side; this panel only reflects them:
+         - nothing installed          → Install demo
+         - this preset installed      → Installed · Reinstall (repair) · Clear sample data · Remove
+         - other preset, store clean  → Switch to this demo
+         - other preset, store dirty  → locked, reasons shown, no switch
+       A preset absent from the hosted manifest (e.g. Indigo) shows "not published". */
+    function DemoInstallPanel({ field, dark, textColor, mutedColor, borderColor, onChanged }) {
+        var _status  = useState(null);  var status  = _status[0];  var setStatus  = _status[1];
+        var _entry   = useState(undefined); var entry = _entry[0];  var setEntry   = _entry[1]; /* undefined = not fetched yet, null = fetched + not published */
+        var _job     = useState(null);  var job     = _job[0];     var setJob     = _job[1];
+        var _busy    = useState('');    var busy    = _busy[0];    var setBusy    = _busy[1];
+        var _err     = useState('');    var err     = _err[0];     var setErr     = _err[1];
+        var alive    = useRef(true);
+        var preset   = field.preset || '';
+        var hdr      = { 'X-WP-Nonce': Config.nonce };
+
+        function api(path, body){
+            return fetch(Config.apiUrl + path, body === undefined
+                ? { headers: hdr, credentials:'same-origin' }
+                : { method:'POST', credentials:'same-origin', headers: Object.assign({ 'Content-Type':'application/json' }, hdr), body: JSON.stringify(body) })
+                .then(function(r){ return r.json().then(function(j){ return { ok:r.ok, body:j }; }); });
+        }
+        function loadStatus(){
+            return api('/demo/status').then(function(res){ if (alive.current && res.ok) { setStatus(res.body); if (res.body.job && res.body.job.status === 'running') { setJob(res.body.job); pump(); } } });
+        }
+        /* The hosted manifest is fetched ONLY on an action click (S472): opening the
+           panel must not make an outbound call on its own — the WP.org readme promises
+           Lite never contacts anywhere uninvited. entry: undefined = not fetched yet,
+           null = fetched and this preset isn't published, object = published. */
+        function ensureEntry(){
+            if (entry !== undefined) { return Promise.resolve(entry); }
+            if (!field.manifest) { setEntry(null); return Promise.resolve(null); }
+            return api('/demo/manifest?url=' + encodeURIComponent(field.manifest)).then(function(res){
+                var presets = (res.ok && res.body && res.body.presets) ? res.body.presets : {};
+                var e = presets[preset] || null;
+                if (alive.current) { setEntry(e); }
+                return e;
+            }).catch(function(){ if (alive.current) { setEntry(null); } return null; });
+        }
+        useEffect(function(){
+            alive.current = true;
+            loadStatus();
+            return function(){ alive.current = false; };
+        }, []);
+
+        /* Step loop: each /demo/step does one slice; keep going until done/error. */
+        function pump(){
+            api('/demo/step', {}).then(function(res){
+                if (!alive.current) { return; }
+                var j = res.body || {};
+                setJob(j);
+                if (j.status === 'running') { setTimeout(pump, 150); }
+                else {
+                    setBusy('');
+                    loadStatus();
+                    if (j.status === 'done' && onChanged) { onChanged(); }
+                    if (j.status === 'error') { setErr(j.message || j.error || 'Install failed.'); }
+                }
+            }).catch(function(e){ if (alive.current) { setBusy(''); setErr(e.message); } });
+        }
+        function install(force){
+            setErr(''); setBusy('install');
+            ensureEntry().then(function(e){
+                if (!alive.current) { return; }
+                if (!e) { setBusy(''); return; } /* not published — the panel now says so */
+                return api('/demo/install', { url: e.package_url, force: !!force }).then(function(res){
+                    if (!alive.current) { return; }
+                    if (!res.ok) { setBusy(''); setErr((res.body && res.body.error) || 'Could not start the demo install.'); return; }
+                    setJob(res.body); pump();
+                });
+            }).catch(function(e){ if (alive.current) { setBusy(''); setErr(e.message); } });
+        }
+        function act(path, label){
+            setErr(''); setBusy(label);
+            api(path, {}).then(function(res){
+                if (!alive.current) { return; }
+                setBusy('');
+                if (!res.ok) { setErr((res.body && res.body.error) || 'Request failed.'); return; }
+                if (res.body && res.body.status) { setStatus(res.body.status); }
+                if (onChanged) { onChanged(); }
+            }).catch(function(e){ if (alive.current) { setBusy(''); setErr(e.message); } });
+        }
+
+        var installedPreset = (status && status.installed && status.installed.preset) || '';
+        var isThis   = installedPreset === preset;
+        var isOther  = installedPreset !== '' && !isThis;
+        var locked   = !!(status && status.locked);
+        var reasons  = (status && status.dirty) || [];
+        var running  = !!(job && job.status === 'running');
+        var counts   = (status && status.counts) || {};
+        var sampleN  = (counts.order || 0) + (counts.customer || 0) + (counts.review || 0);
+
+        var btn = function(label, onClick, opts){
+            opts = opts || {};
+            var disabled = !!opts.disabled || running || busy !== '';
+            return h('button', { onClick: disabled ? null : onClick, disabled: disabled,
+                style:{ padding:'9px 14px', borderRadius:8, fontSize:12.5, fontWeight:600, cursor: disabled ? 'not-allowed' : 'pointer',
+                        border:'1px solid ' + (opts.primary ? TC.accent : (opts.danger ? TC.error : borderColor)),
+                        background: opts.primary ? TC.accent : 'transparent',
+                        color: opts.primary ? '#fff' : (opts.danger ? TC.error : textColor),
+                        opacity: disabled ? .55 : 1 } }, label);
+        };
+
+        var body;
+        if (status === null) {
+            body = h('div', { style:{ fontSize:12.5, color:mutedColor } }, 'Checking demo status\u2026');
+        } else if (running) {
+            var pct = Math.max(0, Math.min(100, job.percent || 0));
+            body = h('div', null,
+                h('div', { style:{ height:8, borderRadius:4, background: dark ? '#333' : '#E5E5E5', overflow:'hidden', marginBottom:8 } },
+                    h('div', { style:{ width: pct + '%', height:'100%', background:TC.accent, transition:'width .2s' } })),
+                h('div', { style:{ fontSize:12.5, color:textColor } }, (job.message || 'Working\u2026') + ' ' + pct + '%'),
+                h('div', { style:{ fontSize:11.5, color:mutedColor, marginTop:4 } }, 'Keep this page open until the install finishes.')
+            );
+        } else if (entry === null && !isThis) {
+            body = h('div', { style:{ fontSize:12.5, color:mutedColor } },
+                'Demo content for this theme isn\u2019t published yet. Check back after the next TitanCart release.');
+        } else {
+            var meta = [];
+            if (entry && entry.products) { meta.push(entry.products + ' products'); }
+            if (entry && entry.version)  { meta.push('updated ' + entry.version); }
+            var actions = [];
+            if (isThis) {
+                if (entry !== null) { actions.push(btn('Reinstall (repair)', function(){ install(true); })); }
+                if (sampleN > 0) { actions.push(btn('Clear demo sample data', function(){ act('/demo/clear-sample-data', 'clear'); })); }
+                actions.push(btn('Remove demo', function(){ if (window.confirm('Remove every product, category, image and setting this demo installed? Anything you created yourself is kept.')) { act('/demo/remove', 'remove'); } }, { danger:true }));
+            } else if (isOther) {
+                actions.push(btn(locked ? 'Switching is locked' : 'Switch to this demo', function(){ if (window.confirm('This replaces the "' + installedPreset + '" demo content with this theme\u2019s and makes this theme the active storefront design. Continue?')) { install(false); } }, { primary: !locked, disabled: locked }));
+            } else {
+                actions.push(btn('Install demo', function(){ install(false); }, { primary:true }));
+            }
+            body = h('div', null,
+                h('div', { style:{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:10 } },
+                    isThis ? h('span', { style:{ fontSize:11, fontWeight:700, color:TC.success, background: dark ? 'rgba(22,163,74,.18)' : 'rgba(22,163,74,.10)', padding:'3px 8px', borderRadius:999, textTransform:'uppercase', letterSpacing:'.05em' } }, 'Installed') : null,
+                    meta.length ? h('span', { style:{ fontSize:12, color:mutedColor } }, meta.join(' \u00b7 ')) : null),
+                h('div', { style:{ display:'flex', gap:8, flexWrap:'wrap' } }, actions),
+                (isOther && locked) ? h('div', { style:{ fontSize:12, color:TC.amber, marginTop:8, lineHeight:1.5 } },
+                    'This store has been customised, so demos can no longer be switched: ' + reasons.join('; ') + '.') : null,
+                (isThis && entry === null) ? h('div', { style:{ fontSize:12, color:TC.amber, marginTop:8, lineHeight:1.5 } },
+                    'Demo content for this theme is no longer published, so it cannot be reinstalled. Clearing sample data and removing the demo still work.') : null,
+                isThis && sampleN > 0 ? h('div', { style:{ fontSize:11.5, color:mutedColor, marginTop:8, lineHeight:1.45 } },
+                    'Sample data currently on this store: ' + (counts.order || 0) + ' orders, ' + (counts.customer || 0) + ' customers, ' + (counts.review || 0) + ' reviews. Clearing it keeps every product, category and image.') : null,
+                (!isThis && !isOther) ? h('div', { style:{ fontSize:11.5, color:mutedColor, marginTop:8, lineHeight:1.45 } },
+                    'Installs this theme\u2019s products, categories, attributes and banner images, then generates sample orders, customers and reviews so the dashboard has something to show. Installing also makes this theme the active storefront design. You can switch to another theme\u2019s demo freely until you start customising.') : null,
+                h('div', { style:{ fontSize:11, color:mutedColor, marginTop:8, lineHeight:1.45 } },
+                    'Demo packages are downloaded from market.titancart.io only when you click an action here. Nothing is fetched by opening this page.')
+            );
+        }
+
+        return h('div', { style:{ gridColumn:'1 / -1', border:'1px solid ' + borderColor, borderRadius:10, padding:'14px 16px', background: dark ? '#1f1f1f' : '#FAFAFA' } },
+            h('div', { style:{ fontSize:13, fontWeight:600, color:textColor, marginBottom:8 } }, field.label || 'Demo content'),
+            body,
+            err ? h('div', { style:{ fontSize:12, color:TC.error, marginTop:8 } }, err) : null,
+            (job && job.status === 'done' && job.warnings && job.warnings.length) ? h('div', { style:{ fontSize:11.5, color:TC.amber, marginTop:6 } }, job.warnings.length + ' image(s) could not be downloaded and were skipped.') : null
+        );
+    }
+
     function ThemeOptionsPage({ dark, cardBg, textColor, mutedColor, borderColor, backBtn }) {
         var _schema  = useState(null);  var schema  = _schema[0];  var setSchema  = _schema[1];
         var _values  = useState({});    var values  = _values[0];  var setValues  = _values[1];
@@ -27453,8 +28024,8 @@
            '__active__' = the global Active-Theme panel; otherwise a preset group id. */
         var _sel     = useState('__active__'); var sel = _sel[0];   var setSel     = _sel[1];
 
-        useEffect(function(){
-            fetch(Config.apiUrl + '/settings/theme_options', { headers:{ 'X-WP-Nonce':Config.nonce } })
+        function loadThemeOptions(keepSel){
+            return fetch(Config.apiUrl + '/settings/theme_options', { headers:{ 'X-WP-Nonce':Config.nonce } })
                 .then(function(r){ return r.json(); })
                 .then(function(d){
                     var sc   = (d && d.schema)  ? d.schema  : { groups:[] };
@@ -27464,10 +28035,11 @@
                        theme's controls first; fall back to the global Active-Theme panel. */
                     var initSel = '__active__';
                     (sc.groups || []).forEach(function(g){ if (g.preset && g.preset === active) { initSel = g.id; } });
-                    setSchema(sc); setValues(vals); setSel(initSel); setLoading(false);
+                    setSchema(sc); setValues(vals); if (!keepSel) { setSel(initSel); } setLoading(false);
                 })
                 .catch(function(){ setErr('Could not load theme options.'); setLoading(false); });
-        }, []);
+        }
+        useEffect(function(){ loadThemeOptions(false); }, []);
 
         function setVal(key, v){
             setValues(function(prev){ var n = Object.assign({}, prev); n[key] = v; return n; });
@@ -27482,26 +28054,107 @@
             if (gid) { setSel(gid); }
         }
 
-        function pickImage(key){
+        /* pickImageUrl — open the media library (or a URL prompt when wp.media is
+           absent) and hand the chosen URL to cb. Shared by the 'image' field and
+           each device slot of an 'image_set' (0.2.27). */
+        function pickImageUrl(cb){
             if (window.wp && window.wp.media) {
                 var frame = window.wp.media({ title:'Select image', multiple:false, library:{ type:'image' } });
                 frame.on('select', function(){
                     var att = frame.state().get('selection').first().toJSON();
-                    setVal(key, att.url || '');
+                    cb(att.url || '');
                 });
                 frame.open();
             } else {
                 var url = window.prompt('Image URL');
-                if (url !== null) { setVal(key, url.trim()); }
+                if (url !== null) { cb(url.trim()); }
             }
+        }
+        function pickImage(key){ pickImageUrl(function(url){ setVal(key, url); }); }
+
+        /* image_set (0.2.27) — value is a JSON string:
+             {"desktop":{"url":"…","focus":"center"},"tablet":{…},"phone":{…}}
+           A plain URL (the value a field held while it was still type 'image')
+           reads as the desktop image. parseImageSet never throws; serialize
+           collapses an all-blank set to '' so the server clears the row.
+           0.2.28 (KI-127): a legacy plain URL takes the field's `focus_default`
+           attr (a theme's historical crop anchor, e.g. Prism banner = right)
+           as its desktop anchor, so the grid highlights what the storefront
+           already renders and a no-change Save cannot silently re-anchor the
+           image. A JSON value carries its own anchors and ignores the attr. */
+        var IMG_SET_DEVICES = [
+            { id:'desktop', label:'Desktop', sub:'1200px and wider' },
+            { id:'tablet',  label:'Tablet',  sub:'768\u20131199px \u00b7 blank = desktop photo' },
+            { id:'phone',   label:'Phone',   sub:'under 768px \u00b7 blank = tablet, then desktop' }
+        ];
+        var IMG_SET_FOCUS = [
+            ['top-left','top','top-right'],
+            ['left','center','right'],
+            ['bottom-left','bottom','bottom-right']
+        ];
+        function isImageSetFocus(f){
+            return typeof f === 'string' && IMG_SET_FOCUS.some(function(row){ return row.indexOf(f) !== -1; });
+        }
+        function parseImageSet(raw, focusDefault){
+            var out = { desktop:{url:'',focus:'center',inherit:true}, tablet:{url:'',focus:'center',inherit:true}, phone:{url:'',focus:'center',inherit:true} };
+            if (raw && typeof raw === 'object') { raw = JSON.stringify(raw); }
+            if (typeof raw !== 'string') { return out; }
+            raw = raw.trim();
+            if (raw === '') { return out; }
+            if (raw.charAt(0) !== '{') {
+                out.desktop.url = raw;
+                if (isImageSetFocus(focusDefault)) { out.desktop.focus = focusDefault; }
+                return out;
+            }
+            var obj;
+            try { obj = JSON.parse(raw); } catch (e) { return out; }
+            if (!obj || typeof obj !== 'object') { return out; }
+            IMG_SET_DEVICES.forEach(function(d){
+                var slot = obj[d.id];
+                if (typeof slot === 'string') { slot = { url: slot }; }
+                if (!slot || typeof slot !== 'object') { return; }
+                out[d.id].url   = (typeof slot.url === 'string') ? slot.url.trim() : '';
+                out[d.id].focus = isImageSetFocus(slot.focus) ? slot.focus : 'center';
+                /* 0.2.30 (KI-139): a blank slot follows the larger device's anchor
+                   unless the owner explicitly chose one — stored as inherit:false.
+                   Absent key (all pre-0.2.30 values) = follow. */
+                out[d.id].inherit = !(slot.inherit === false);
+            });
+            return out;
+        }
+        function serializeImageSet(set){
+            var any = IMG_SET_DEVICES.some(function(d){ return set[d.id].url !== ''; });
+            if (!any) { return ''; }
+            var out = {};
+            IMG_SET_DEVICES.forEach(function(d){
+                var s = set[d.id];
+                out[d.id] = { url: s.url, focus: s.focus };
+                if (s.url === '' && s.inherit === false) { out[d.id].inherit = false; } // explicit anchor on an inherited image
+            });
+            return JSON.stringify(out);
         }
 
         function save(){
             setSaving(true); setErr('');
+            /* KI-127 (0.2.28): an image_set field still holding a legacy plain URL is
+               sent as the serialised set with the field's `focus_default` applied, so
+               the anchor the grid shows is the anchor that gets stored — the server
+               applies the same default (ImageSet::sanitize), this just makes the
+               PUT self-describing for any core. JSON values pass through untouched. */
+            var body = Object.assign({}, values);
+            ((schema && schema.groups) || []).forEach(function(g){
+                (g.fields || []).forEach(function(f){
+                    if (f.type !== 'image_set') { return; }
+                    var v = body[f.key];
+                    if (typeof v === 'string' && v.trim() !== '' && v.trim().charAt(0) !== '{') {
+                        body[f.key] = serializeImageSet(parseImageSet(v, f.focus_default));
+                    }
+                });
+            });
             fetch(Config.apiUrl + '/settings/theme_options', {
                 method:'PUT', credentials:'same-origin',
                 headers:{ 'Content-Type':'application/json', 'X-WP-Nonce':Config.nonce },
-                body: JSON.stringify(values)
+                body: JSON.stringify(body)
             }).then(function(r){ return r.json().then(function(j){ return { ok:r.ok, body:j }; }); })
               .then(function(res){
                   setSaving(false);
@@ -27521,8 +28174,74 @@
         function renderField(f){
             var key = f.key;
             var val = (values[key] !== undefined && values[key] !== null) ? values[key] : (f.default || '');
-            var spanFull = (f.type === 'image' || f.type === 'textarea' || key === 'active_preset');
+            var spanFull = (f.type === 'image' || f.type === 'image_set' || f.type === 'textarea' || key === 'active_preset');
             var ctl;
+            if (f.type === 'image_set') {
+                /* Per-device art direction (0.2.27): three device tiles, each with its
+                   own picture + a 3x3 crop-anchor grid. Plain-helper markup (no nested
+                   component) so the URL inputs keep focus while typing. */
+                var iset = parseImageSet(val, f.focus_default);
+                var setSlot = function(dev, patch){
+                    var next = { desktop:Object.assign({}, iset.desktop), tablet:Object.assign({}, iset.tablet), phone:Object.assign({}, iset.phone) };
+                    next[dev] = Object.assign(next[dev], patch);
+                    setVal(key, serializeImageSet(next));
+                };
+                /* Effective (cascaded) image per device — what the storefront will show. */
+                var eff = { desktop: iset.desktop.url, tablet: iset.tablet.url || iset.desktop.url };
+                eff.phone = iset.phone.url || eff.tablet;
+                /* 0.2.30 (KI-139): effective ANCHOR per device mirrors ImageSet::resolve():
+                   own image → own anchor; blank slot → own anchor if explicit, else the
+                   larger device's effective anchor. */
+                var effFocus = { desktop: iset.desktop.focus };
+                effFocus.tablet = iset.tablet.url !== '' ? iset.tablet.focus : (iset.tablet.inherit === false ? iset.tablet.focus : effFocus.desktop);
+                effFocus.phone  = iset.phone.url  !== '' ? iset.phone.focus  : (iset.phone.inherit  === false ? iset.phone.focus  : effFocus.tablet);
+                var tiles = IMG_SET_DEVICES.map(function(d){
+                    var slot = iset[d.id];
+                    var shown = eff[d.id];
+                    var inherited = (slot.url === '' && shown !== '');
+                    var following = inherited && slot.inherit !== false;       // anchor follows the larger device
+                    var activeFocus = effFocus[d.id];
+                    var focusGrid = h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(3, 18px)', gap:3, flexShrink:0 }, title: following ? 'Following the larger device\u2019s anchor \u2014 click to choose a different part of the photo for this device' : 'Crop anchor \u2014 which part of the photo stays in view when it is cropped to fit' },
+                        IMG_SET_FOCUS.reduce(function(acc, row){ return acc.concat(row); }, []).map(function(fk){
+                            var on = (activeFocus === fk);
+                            return h('button', { key:fk, type:'button', 'aria-label':'Anchor ' + fk.replace('-', ' ') + (on && following ? ' (following)' : ''), 'aria-pressed':on,
+                                onClick:function(){ setSlot(d.id, { focus: fk, inherit: false }); },
+                                style:{ width:18, height:18, padding:0, borderRadius:4, cursor:'pointer',
+                                        border:'1px solid ' + (on ? TC.accent : borderColor),
+                                        background: on ? (following ? 'transparent' : TC.accent) : (dark ? '#2a2a2a' : '#F3F4F6'),
+                                        boxShadow: (on && following) ? ('inset 0 0 0 3px ' + TC.accent + '66') : 'none' } });
+                        }));
+                    var followNote = inherited ? h('div', { style:{ flexBasis:'100%', fontSize:11.5, color:mutedColor, display:'flex', gap:8, alignItems:'center' } },
+                        following
+                            ? 'Following ' + (d.id === 'phone' && iset.tablet.url !== '' ? 'Tablet' : 'Desktop') + '\u2019s anchor (' + activeFocus.replace('-', ' ') + ')'
+                            : h('span', null, 'Own anchor (' + activeFocus.replace('-', ' ') + ') on the larger photo \u2014 ',
+                                h('a', { href:'#', onClick:function(e){ e.preventDefault(); setSlot(d.id, { inherit: true, focus:'center' }); }, style:{ color:TC.accent } }, 'follow the larger device again'))
+                    ) : null;
+                    return h('div', { key:d.id, style:{ border:'1px solid '+borderColor, borderRadius:10, padding:'12px 14px', background:dark?'#1f1f1f':'#FAFAFA' } },
+                        h('div', { style:{ display:'flex', alignItems:'baseline', gap:8, marginBottom:8 } },
+                            h('span', { style:{ fontSize:12.5, fontWeight:600, color:textColor } }, d.label),
+                            h('span', { style:{ fontSize:11, color:mutedColor } }, d.sub)),
+                        h('div', { style:{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap' } },
+                            shown ? h('img', { src:shown, style:{ width:56, height:56, objectFit:'cover', objectPosition: activeFocus.replace('-', ' '), borderRadius:8, border:'1px solid '+borderColor, opacity: inherited ? .45 : 1 } })
+                                  : h('div', { style:{ width:56, height:56, borderRadius:8, border:'1px dashed '+borderColor, flexShrink:0 } }),
+                            h('input', { type:'text', value:slot.url, placeholder: inherited ? 'Using the larger photo' : 'Image URL', onChange:function(e){ setSlot(d.id, { url:e.target.value }); },
+                                style: Object.assign({}, inputBase, { flex:'1 1 180px', minWidth:0 }) }),
+                            h('button', { type:'button', onClick:function(){ pickImageUrl(function(url){ setSlot(d.id, { url:url }); }); },
+                                style:{ padding:'8px 12px', borderRadius:8, border:'1px solid '+borderColor, background:'transparent', color:textColor, fontSize:12, cursor:'pointer' } }, 'Choose\u2026'),
+                            slot.url ? h('button', { type:'button', onClick:function(){ setSlot(d.id, { url:'' }); },
+                                style:{ padding:'8px 12px', borderRadius:8, border:'1px solid '+borderColor, background:'transparent', color:TC.error, fontSize:12, cursor:'pointer' } }, 'Remove') : null,
+                            focusGrid,
+                            followNote)
+                    );
+                });
+                ctl = h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(300px, 1fr))', gap:12 } }, tiles);
+            } else if (f.type === 'demo') {
+                /* Prism demo installer — stateful module-scope component (S471). Its
+                   onChanged reloads values in place (active_preset + scope keys change
+                   server-side on install) without resetting the side-menu selection. */
+                return h(DemoInstallPanel, { key:key, field:f, dark:dark, textColor:textColor, mutedColor:mutedColor, borderColor:borderColor,
+                    onChanged:function(){ loadThemeOptions(true); } });
+            }
             if (f.type === 'note') {
                 return h('div', { key:key, style:{ gridColumn:'1 / -1', marginBottom:0 } },
                     f.label ? h('div', { style:{ fontSize:13, fontWeight:500, color:textColor, marginBottom:4 } }, f.label) : null,
@@ -27602,6 +28321,9 @@
             } else if (f.type === 'datetime') {
                 ctl = h('input', { type:'datetime-local', value:val, onChange:function(e){ setVal(key, e.target.value); },
                     style: Object.assign({}, inputBase, { maxWidth:260 }) });
+            } else if (f.type === 'image_set') {
+                /* ctl already built above (kept out of this chain so the tile
+                   markup sits next to its helpers) — do NOT fall into the text default. */
             } else {
                 ctl = h('input', { type:'text', value:val, onChange:function(e){ setVal(key, e.target.value); },
                     style: Object.assign({}, inputBase, { maxWidth:340 }) });
@@ -30917,6 +31639,7 @@
             : route === 'sitemap'      ? h(SitemapPage,       pageProps)
             : route === 'pages'        ? h(PagesPage,         pageProps)
             : route === 'testimonials' ? h(TestimonialsPage, pageProps)
+            : route === 'faq'          ? h(FaqPage,          pageProps)
             : route === 'agenda'       ? h(TodoPage, pageProps)
             : route === 'calendar'     ? h(CalendarPage, pageProps)
             : route === 'subscriptions' ? h(SubscriptionsPage, { subId, ...pageProps })

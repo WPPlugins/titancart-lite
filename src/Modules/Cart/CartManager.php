@@ -367,6 +367,13 @@ class CartManager {
         $buy_in_advance   = ( ( $product['out_of_stock_actions'] ?? 'none' ) === 'buy' );
         $backorders_ok    = $product['allow_backorders'] || $allow_negative || $buy_in_advance;
 
+        // KI-123 (S478): remember what the customer asked for so a silent trim
+        // (stock cap, max-per-product) can be reported in the response instead
+        // of "Product added to cart." with a quantity they did not choose.
+        $requested      = $quantity;
+        $trim_reason    = '';   // 'stock' | 'max'
+        $trim_available = 0;
+
         if ( $track_this && ! $backorders_ok ) {
             $available = (int) $product['stock_quantity'];
 
@@ -378,7 +385,9 @@ class CartManager {
                     return $this->error( __( 'This product is out of stock.', 'titancart-lite' ) );
                 }
 
-                $quantity = $available - $in_cart;
+                $quantity       = $available - $in_cart;
+                $trim_reason    = 'stock';
+                $trim_available = $available;
 
                 if ( $quantity <= 0 ) {
                     return $this->error(
@@ -401,7 +410,11 @@ class CartManager {
         $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
         $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );
         $quantity = max( $min_qty, $quantity );
-        $quantity = min( $max_qty, $quantity );
+        if ( $quantity > $max_qty ) {
+            $quantity       = $max_qty;
+            $trim_reason    = 'max';
+            $trim_available = $max_qty;
+        }
 
         // Snap to nearest valid step above min_qty.
         if ( $step > 1 ) {
@@ -421,6 +434,19 @@ class CartManager {
                               ->effective_price( $target_id, $quantity, $usergroup_ids )['price'];
         } else {
             $unit_price = (float) ( $product['price'] ?? 0 );
+        }
+
+        // ── Shared-variation price modifiers (S478) ──────────────────────────
+        // A "variable" product's chosen Size/Color may carry a per-variant
+        // modifier set on the product's Attributes tab (Large +5.00). Applied on
+        // top of the effective shelf price, before option modifiers, and stored
+        // in the line's unit_price so cart / checkout / order all agree.
+        if ( function_exists( 'titancart_shared_variation_modifier_total' )
+             && isset( $meta['shared_variants'] ) && is_array( $meta['shared_variants'] ) ) {
+            $sv_mod = titancart_shared_variation_modifier_total( $target_id, $meta['shared_variants'] );
+            if ( 0.0 !== $sv_mod ) {
+                $unit_price = max( 0.0, round( $unit_price + $sv_mod, 4 ) );
+            }
         }
 
         // ── Required-option enforcement ───────────────────────────────────────
@@ -472,6 +498,10 @@ class CartManager {
             $old_qty = (int) $existing['quantity'];
             $new_qty = min( $max_qty, $old_qty + $quantity );
             $delta   = $new_qty - $old_qty;
+            if ( $delta < $quantity && '' === $trim_reason ) {
+                $trim_reason    = 'max';
+                $trim_available = $max_qty;
+            }
             $this->repo->update_item( (int) $existing['id'], [
                 'quantity'   => $new_qty,
                 'unit_price' => $unit_price,
@@ -493,10 +523,21 @@ class CartManager {
         // quantity. $delta === 0 means the request was clamped to zero
         // because the line was already at max_quantity (e.g. a marketplace
         // license at max=1 with the user clicking Add To Cart a second time).
+        // KI-123: a trim against what the customer REQUESTED (not just against
+        // the post-clamp $quantity) is reported too, with the reason, and the
+        // response carries `adjusted` so the storefront can surface it.
+        $adjusted = ( $delta < $requested );
         if ( $delta === 0 ) {
-            $message = __( 'This item is already in your cart.', 'titancart-lite' );
-        } elseif ( $delta < $quantity ) {
-            $message = __( 'Cart updated to the maximum allowed quantity.', 'titancart-lite' );
+            $message = ( 'stock' === $trim_reason )
+                /* translators: %d: units available */
+                ? sprintf( __( 'You already have all %d available in your cart.', 'titancart-lite' ), $trim_available )
+                : __( 'This item is already in your cart.', 'titancart-lite' );
+        } elseif ( $adjusted && 'stock' === $trim_reason ) {
+            /* translators: 1: units available, 2: units added */
+            $message = sprintf( __( 'Only %1$d available — %2$d added to your cart.', 'titancart-lite' ), $trim_available, $delta );
+        } elseif ( $adjusted ) {
+            /* translators: %d: maximum per order */
+            $message = sprintf( __( 'Cart updated to the maximum allowed quantity (%d).', 'titancart-lite' ), $trim_available );
         } else {
             $message = __( 'Product added to cart.', 'titancart-lite' );
         }
@@ -504,6 +545,7 @@ class CartManager {
         return [
             'success'      => true,
             'message'      => $message,
+            'adjusted'     => $adjusted,
             'cart'         => $this->get_cart( $key ),
             // S175 — surfaced so the client can branch UX (toast variant,
             // redirect-to-cart, suppress button-state animation, etc.).
@@ -806,6 +848,9 @@ class CartManager {
         // Stock check. Digital products (is_downloadable=1) skip the stock clamp.
         // Per-product `out_of_stock_actions = 'buy'` (buy-in-advance) also bypasses
         // the clamp — kept symmetrical with add_to_cart() above. Wired S122.
+        $requested = $quantity;
+        $reason    = '';
+        $limit     = 0;
         $product = $this->products->get( (int) $item['product_id'] );
         $g_track  = SettingsService::bool( 'general', 'catalog_track_inventory', true );
         $g_neg    = SettingsService::bool( 'general', 'catalog_allow_negative_inventory', false );
@@ -813,7 +858,11 @@ class CartManager {
         $buy_adv  = $product && ( ( $product['out_of_stock_actions'] ?? 'none' ) === 'buy' );
         if ( $product && ! $digital && $g_track && $product['track_inventory']
              && ! ( $product['allow_backorders'] || $g_neg || $buy_adv ) ) {
-            $quantity = min( $quantity, (int) $product['stock_quantity'] );
+            if ( $quantity > (int) $product['stock_quantity'] ) {
+                $quantity = (int) $product['stock_quantity'];
+                $reason   = 'stock';
+                $limit    = $quantity;
+            }
         }
 
         // Clamp to product limits (per-product takes priority, fall back to global settings).
@@ -824,7 +873,12 @@ class CartManager {
             $min_qty  = max( 1, (int) $product['min_quantity'] ?: $g_min );
             $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
             $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );
-            $quantity = max( $min_qty, min( $max_qty, $quantity ) );
+            if ( $quantity > $max_qty ) {
+                $quantity = $max_qty;
+                $reason   = 'max';
+                $limit    = $max_qty;
+            }
+            $quantity = max( $min_qty, $quantity );
             if ( $step > 1 ) {
                 $quantity = (int) ( ceil( ( $quantity - $min_qty ) / $step ) * $step ) + $min_qty;
             }
@@ -834,10 +888,23 @@ class CartManager {
 
         do_action( 'titancart_cart_item_updated', $item_id, $quantity, (int) $cart['id'] );
 
+        // KI-123 (S478): say so when the quantity was trimmed.
+        $adjusted = ( $quantity < $requested );
+        if ( $adjusted && 'stock' === $reason ) {
+            /* translators: %d: units available */
+            $message = sprintf( __( 'Only %d available — quantity adjusted.', 'titancart-lite' ), $limit );
+        } elseif ( $adjusted ) {
+            /* translators: %d: maximum per order */
+            $message = sprintf( __( 'Maximum %d per order — quantity adjusted.', 'titancart-lite' ), $limit );
+        } else {
+            $message = __( 'Cart updated.', 'titancart-lite' );
+        }
+
         return [
-            'success' => true,
-            'message' => __( 'Cart updated.', 'titancart-lite' ),
-            'cart'    => $this->get_cart( $key ),
+            'success'  => true,
+            'message'  => $message,
+            'adjusted' => $adjusted,
+            'cart'     => $this->get_cart( $key ),
         ];
     }
 
@@ -1325,6 +1392,13 @@ class CartManager {
                 } else {
                     $extra_options = [];
                 }
+                // S478: per-variant price modifiers for shared variations, for
+                // DISPLAY only ("Size: Large (+$5.00)"). The amount is already
+                // inside the line's stored unit_price (add_item), so this must NOT
+                // use the `modifier` key CartTotals sums — hence `variant_modifier`.
+                $tc_sv_prices = ( $pid > 0 && function_exists( 'titancart_product_shared_variation_prices' ) )
+                    ? titancart_product_shared_variation_prices( $pid )
+                    : [];
                 foreach ( $tc_variant_axes as $fid => $vid ) {
                     $fname = $db->getField(
                         "SELECT name FROM {$t_ft} WHERE feature_id = ?i AND language_code = ?s",
@@ -1335,10 +1409,19 @@ class CartManager {
                         (int) $vid, $lang
                     );
                     if ( $fname && $vname ) {
-                        $extra_options[] = [
+                        $entry = [
                             'option_name'  => $fname,
                             'variant_name' => $vname,
                         ];
+                        if ( isset( $tc_sv_prices[ (int) $fid ][ (int) $vid ] ) ) {
+                            $_mod = (float) $tc_sv_prices[ (int) $fid ][ (int) $vid ];
+                            $entry['variant_modifier'] = $_mod;
+                            // Every downstream surface prints "option_name: variant_name",
+                            // so carry the amount inside the name: "Large (+$5.00)".
+                            $_sym = apply_filters( 'titancart_currency_symbol', '$' );
+                            $entry['variant_name'] .= ' (' . ( $_mod > 0 ? '+' : '-' ) . $_sym . number_format( abs( $_mod ), 2 ) . ')';
+                        }
+                        $extra_options[] = $entry;
                     }
                 }
                 $item['options'] = $extra_options;

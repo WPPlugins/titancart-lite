@@ -30,6 +30,7 @@ use TitanCart\Modules\Todo\TodoModule;
 use TitanCart\Modules\Calendar\CalendarModule;
 use TitanCart\Modules\Notifications\NotificationsModule;
 use TitanCart\Modules\Comments\CommentsModule;
+use TitanCart\Modules\Faq\FaqModule;
 use TitanCart\Modules\WooImport\WooImportModule;
 use TitanCart\Modules\Downloadables\DownloadableModule;
 use TitanCart\Modules\Pages\PagesModule;
@@ -126,6 +127,7 @@ class Plugin {
         CalendarModule::init();     // Applications — Calendar
         NotificationsModule::init(); // Admin notification bell (KI-26) — order + vendor-application events
         CommentsModule::init();     // Comments & Discussions — testimonials, page comments, category reviews
+        FaqModule::init();          // FAQ page manager + [titancart_faq] accordion (S478)
         WooImportModule::init();    // WooCommerce Migration Tool
         DownloadableModule::init(); // Downloadable Products — keys, agreements, file delivery
         PagesModule::init();        // Page Manager (roadmap #2) — REST surface over PageRegistry
@@ -811,7 +813,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 63;
+    public const MIGRATION_LATEST = 68;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3006,7 +3008,118 @@ JS;
                 }
                 // phpcs:enable
                 update_option( 'titancart_migration_version', 63, false );
-                // ⚠️ Adding Migration 64+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 64 — tc_demo_import_log (Prism demo importer, S471)
+            // ─────────────────────────────────────────────────────────────────
+            // Ledger of every row the demo importer wrote or generated, keyed by
+            // (preset, entity_type, source_key). Powers idempotent re-install,
+            // clean removal on preset switch, "Clear demo sample data", and the
+            // fingerprint-based dirty check that locks the theme once the user
+            // customises demo content (DEMO_IMPORT_PLAN.md §RESOLVED at S470/S471).
+            // Same create-only dbDelta shape as Migration 62; fresh installs get
+            // the table from Schema::demo_import_log().
+            if ( $migration_version < 64 ) {
+                require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+                dbDelta( \TitanCart\DB\Schema::all() );
+                update_option( 'titancart_migration_version', 64, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 65 — drop the legacy base-price rows (KI-122, S478)
+            // ─────────────────────────────────────────────────────────────────
+            // Every product created before 0.2.22 got an automatic
+            // tc_product_prices row (usergroup 0 · min qty 1 · absolute = the
+            // price at creation). The editor's Bulk Buys tab loaded it and re-sent
+            // it unchanged on every save, so after a price change get_price()
+            // kept serving the stale copy as the lowest matching tier and the
+            // storefront showed the OLD price. tc_products.price is the base price
+            // (get_price() falls back to it); such rows are no longer written or
+            // read, so delete them. Idempotent — a re-run deletes nothing.
+            if ( $migration_version < 65 ) {
+                global $wpdb;
+                $table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'product_prices';
+                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table = $wpdb->prefix . constant; DML over literals.
+                $wpdb->query( "DELETE FROM {$table} WHERE usergroup_id = 0 AND min_quantity = 1 AND discount_type = 'absolute'" );
+                // phpcs:enable
+                update_option( 'titancart_migration_version', 65, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 66 — heal variation groups with deleted axes (KI-124, S478)
+            // ─────────────────────────────────────────────────────────────────
+            // Deleting an attribute (or a choice with no same-name survivor)
+            // left tc_product_groups.feature_ids and member combinations pointing
+            // at ids that no longer exist ("Attr #2 / Variant #6" on the Product
+            // Group tab). Strip dead ids, drop members whose choice is gone, and
+            // disband groups with no axis left — members stay as products.
+            // Idempotent: a healthy store changes nothing.
+            if ( $migration_version < 66 ) {
+                $healed = \TitanCart\Modules\Products\ProductRepository::heal_orphaned_groups();
+                if ( ! empty( $healed['groups_touched'] ) ) {
+                    titancart_log( '[TitanCart] Migration 66 healed variation groups: ' . wp_json_encode( $healed ) );
+                }
+                update_option( 'titancart_migration_version', 66, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 67 — FAQ table (S478, Sean)
+            // ─────────────────────────────────────────────────────────────────
+            // Creates tc_faqs for the Storefront → FAQ manager + [titancart_faq]
+            // shortcode. dbDelta over the full schema is idempotent.
+            if ( $migration_version < 67 ) {
+                // Page creation needs $wp_rewrite → must run at init or later (same
+                // guard as Migration 23). Defer the WHOLE remainder so the dbDelta
+                // below does not re-run on every request while the block waits.
+                if ( ! did_action( 'init' ) ) {
+                    add_action( 'init', [ self::class, 'maybe_run_migrations' ], 0 );
+                    return;
+                }
+
+                require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+                dbDelta( \TitanCart\DB\Schema::all() );
+
+                // Page work is best-effort: any failure here must not leave the
+                // version unstamped (that would replay the dbDelta above on every
+                // request — 0.2.25 on aiab did exactly that, ~2.5 s per request).
+                try {
+                    if ( class_exists( \TitanCart\Modules\Pages\PageRegistry::class ) ) {
+                        // Give existing stores the FAQ page (adopt-or-create, never duplicates).
+                        \TitanCart\Modules\Pages\PageRegistry::ensure_all( true );
+
+                        // KI-125: Lite stores got an empty "Gift Cards" page from the
+                        // registry even though the module is Pro-only. Trash it if it
+                        // is still the untouched auto-created page (content = the
+                        // shortcode alone); a page the owner has edited is left alone.
+                        // NOTE: edition check via Edition::is_pro() — the Lite build
+                        // drops any Plugin.php line naming the Pro module classes.
+                        if ( ! \TitanCart\Core\Edition::is_pro() ) {
+                            $gc_id = (int) get_option( 'titancart_page_gift_cards', 0 );
+                            $gc    = $gc_id > 0 ? get_post( $gc_id ) : null;
+                            if ( $gc && 'page' === $gc->post_type && '[titancart_gift_cards]' === trim( (string) $gc->post_content ) ) {
+                                wp_trash_post( $gc_id );
+                                delete_option( 'titancart_page_gift_cards' );
+                            }
+                        }
+                    }
+                } catch ( \Throwable $e ) {
+                    titancart_log( '[TitanCart] Migration 67 page step skipped: ' . $e->getMessage() );
+                }
+
+                update_option( 'titancart_migration_version', 67, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 68 — site-wide attribute prices (S478, Sean)
+            // ─────────────────────────────────────────────────────────────────
+            // product_features.global_prices + product_feature_variants.price_modifier
+            // (dbDelta adds the columns; both nullable/defaulted, no data change).
+            if ( $migration_version < 68 ) {
+                require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+                dbDelta( \TitanCart\DB\Schema::all() );
+                update_option( 'titancart_migration_version', 68, false );
+                // ⚠️ Adding Migration 69+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

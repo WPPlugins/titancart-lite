@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.16
+Stable tag: 0.2.30
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -55,7 +55,7 @@ No account, key or sign-up is required.
 
 == External services ==
 
-TitanCart Lite connects to the following external services. Every connection is **off by default** and happens only after the site owner configures the feature with their own credentials.
+TitanCart Lite connects to the following external services. Every connection is **off by default** and happens only after the site owner configures the feature with their own credentials or explicitly triggers it with a click.
 
 **Stripe (payment processing)**
 
@@ -90,6 +90,13 @@ TitanCart Lite connects to the following external services. Every connection is 
 * What it is: standard HTTP downloads performed by WordPress itself.
 * What it is used for: when the store owner runs a product CSV import whose rows contain image URLs, WordPress downloads those images into the media library.
 * What data is sent, and when: an HTTP GET to each image URL **the owner provided in their own file**, at import time only.
+
+**Demo content for the Prism theme (market.titancart.io)**
+
+* What it is: ready-made demo packages (products, categories, attributes and banner images) published by TitanCart for its free Prism storefront theme, which is a separate download.
+* What it is used for: letting a store owner who has installed Prism fill an empty store with matching sample content from **Theme Options → Demo content → Install demo**, and later reinstall, clear or remove it.
+* What data is sent, and when: only when the owner clicks Install, Switch or Reinstall does the server fetch the list of available demos and then the chosen package (a JSON file plus its images) from `market.titancart.io` over HTTPS — ordinary GET requests carrying no store data. Opening the Theme Options page does not contact the service. Nothing is fetched on sites without Prism.
+* Terms and privacy: [TitanCart Privacy Policy](https://titancart.io/privacy/).
 
 The product page's optional share buttons are ordinary links to Facebook, X, Pinterest and LinkedIn share pages; nothing is loaded from those sites and no request is made unless the visitor clicks one.
 
@@ -130,6 +137,59 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 
 == Changelog ==
 
+= 0.2.27 =
+* Theme Options: new "image set" control lets a theme take a separate photo and crop anchor for desktop, tablet and phone on one setting (used by TitanCart Prism 0.2.7 for the homepage hero). A photo already saved on a plain image setting keeps working as the desktop photo.
+
+= 0.2.26 =
+* Fixed: after upgrading to 0.2.25, every admin and storefront request could take a couple of seconds longer. The 0.2.25 upgrade step that creates the FAQ page ran before WordPress was ready, failed quietly, and left the upgrade unfinished, so its table check re-ran on every request. The step now waits for WordPress, finishes even if page creation is skipped, and runs once.
+* Attributes: the Choices tab no longer shows a stray "0" column beside Hex Color on attributes without site-wide prices.
+
+= 0.2.25 =
+* New: FAQ page. Storefront → FAQ in the admin lets you add as many questions and answers as you need, group them by category and order them; put the [titancart_faq] shortcode on any page for an accordion (one answer open at a time, keyboard and screen-reader friendly) with FAQ structured data for search engines. Works with any theme. An "FAQ" page carrying the shortcode is created for you (or adopted if one exists).
+* Fixed: TitanCart Lite no longer creates a "Gift Cards" page — gift cards are a Pro feature, so the page only showed the raw shortcode. The empty auto-created page is removed on upgrade (a page you have edited is kept).
+* Attributes: a shared-variation attribute can now carry site-wide price changes. Turn on "Site-wide price changes" on the attribute, enter the amount per choice on its Choices tab (e.g. Large +5.00), and every product using it charges that — a product can still override any choice on its own Attributes tab, including 0 for "no change on this one".
+* Product page: a shared-variation attribute shown as a dropdown no longer repeats the chosen value beside the attribute name (the dropdown already shows it).
+
+= 0.2.24 =
+* Fixed: a shared-variation attribute set to display type "Dropdown" now renders as a dropdown on the product page (it always showed pills). The dropdown shows any per-choice price change, updates the price as you pick, and the choice is carried into the cart like the pill and swatch styles.
+* Product page: the Add to Cart button no longer gets squeezed when the browser window narrows. It keeps its full size; Wishlist and Compare shrink to icon buttons when the row runs short of room, and become full-width labelled buttons again on phones.
+* Product page: switching a separate-product variation no longer leaves the previous size as a blank white pill while the next page loads (its text was fading out mid-frame).
+* Attributes: choices can now be reordered with up/down arrows on the Choices tab (Manual order mode); the new order applies everywhere the choices appear — product pages, filters, the product editor.
+
+= 0.2.23 =
+* Variations (shared product — one product, choose Size/Colour on its page): each ticked choice on the product's Attributes tab can now carry a price change (e.g. Large +5.00, Small -2.00). The product page shows the amount on the choice and updates the price as the customer picks; the cart, checkout and order use the same figure and show it beside the choice ("Size: Large (+$5.00)").
+* Variations (separate products): "Add Variations" can copy this product's description, short description and image gallery onto every new variation — two ticks in the dialog, on by default — so a family of sizes no longer needs the same photos and copy added by hand.
+* Fixed: deleting an attribute (or a choice) that a variation group was built on no longer leaves the group pointing at nothing ("Attr #2 / Variant #6" on the Product Group tab). The group drops that axis, members whose choice is gone leave the group, and a group with no axis left is dissolved — the products themselves are untouched. Existing stores are cleaned up once on upgrade.
+* Also carries every 0.2.22 fix below for stores whose 0.2.22 package was built before they landed (price-change fix, quantity limits on the product page, trimmed-quantity messages, quick-view quantity, cart spinner snap-back).
+
+= 0.2.22 =
+* Fixed: changing a product's price no longer leaves the storefront showing the old price. Products created before this release carried a hidden duplicate of their original price as a quantity-1 "bulk" tier; the editor re-saved it unchanged and the store kept charging it. The duplicate rows are removed on upgrade and are no longer created.
+* Fixed: the product page's quantity control now stops at what the cart will accept (the units in stock when inventory is tracked without backorders, or the maximum per order) and shows "Only N available" when the stock is the limit. When the cart still has to trim a quantity, the message says so ("Only 1 available — 1 added to your cart") instead of a plain "Product added".
+* Fixed: the quick-view popup's quantity box is now honoured by Add to Cart (it always added 1).
+* Fixed: the cart page's quantity spinner snaps back to the accepted quantity when the store trims it.
+* Variations: when creating variations you can now enter a price per attribute choice — either an amount added to the product's price (e.g. Large +5.00) or the variation's full price — and the preview shows the resulting price of every combination.
+* Variations: the Product Group tab's price, quantity and product-code cells are now edited in place; they save when you leave the field.
+
+= 0.2.21 =
+* Storefront: changing a quantity on the cart page and saving order notes now work on hosts and sandboxes that strip the body of PUT/PATCH requests (including WordPress Playground). The cart script sends these as POST with a method-override header, exactly as the admin app has since 0.2.19. No change on normal hosts.
+
+= 0.2.20 =
+* Admin: if a store is set to the TitanCart Prism theme but Prism is not installed, a notice explains that Prism is a separate free download and links to it.
+* Updates: Dashboard > Updates > "Check again" now re-asks the marketplace for extension updates instead of answering from a cached result.
+
+= 0.2.19 =
+* Admin: saving any settings page now works on hosts and sandboxes that strip the body of PUT requests (including WordPress Playground). The admin app sends its saves as POST with a method-override header, which WordPress's REST server maps back to the intended method before routing. No change on normal hosts.
+* Demo content: installing a demo now records the storefront preset switch in System Logs like a manual switch does, and cleans up its "category scope" toggle when the demo is removed or switched.
+* Theme Options: the active theme can now add controls to the "Active Theme" panel (the free Prism theme uses this for its update-channel license key); a `titancart_settings_saved` action fires after every settings save so the theme can react.
+
+= 0.2.18 =
+* Theme Options: the "Active preset" default now comes from the active theme instead of being hard-coded, so a fresh Prism install starts on a finished preset (Apparel) rather than the unfinished Indigo design. Requires Prism 0.2.1.
+
+= 0.2.17 =
+* Demo content for the Prism theme. With Prism installed, each preset panel in Theme Options now has a Demo content card: one click installs that preset's products, categories, attributes and banner images, then generates sample customers, orders and reviews (dated over the last 30 days) so the dashboard and reports have something to show. Sample data can be cleared on its own; the whole demo can be removed. Demos can be switched freely while the store is untouched; the first real product, category or order locks switching so your work is never overwritten. Images are fetched in small batches so the progress bar keeps moving on slow hosts. Requires the free Prism theme; packages are downloaded from market.titancart.io only when you click (see External services).
+* New table `tc_demo_import_log` records everything a demo installed so reinstalls repair in place and removals are exact.
+* Fixed: two admin notices used the wrong text domain.
+
 = 0.2.16 =
 * Admin: fixed an intermittent "Page Error" (insertBefore NotFoundError) in the Payment Gateways editor and other admin screens. Root cause: WordPress's emoji replacement script rewrites emoji characters inside the admin app's text into images behind React's back. The emoji script is no longer loaded on TitanCart admin screens (the same approach WordPress core uses for the block editor). Front-end and other admin pages are unaffected.
 * Invoice and packing-slip print documents now load their styles as static stylesheets through the core styles API (wp_register_style / wp_add_inline_style / wp_print_styles) instead of embedded style blocks.
@@ -169,6 +229,39 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.27 =
+Adds the per-device image control that TitanCart Prism 0.2.7 needs for its hero. No data changes.
+
+= 0.2.26 =
+Recommended for every store on 0.2.25: fixes a slow-request regression caused by an unfinished upgrade step. No data changes.
+
+= 0.2.25 =
+Adds the FAQ page manager and site-wide attribute prices (two small schema additions, applied on upgrade), removes Lite's stray Gift Cards page, and fixes the dropdown-attribute label on the product page.
+
+= 0.2.24 =
+Safe upgrade, no data changes. Shared-variation attributes set to "Dropdown" now display as a dropdown on the product page.
+
+= 0.2.23 =
+Recommended. Per-size pricing for shared variations, copy-to-all when creating separate variations, and every 0.2.22 storefront fix.
+
+= 0.2.22 =
+Recommended for every store. Removes hidden quantity-1 price rows that could keep the storefront on a product's old price after a price change; adds attribute pricing and in-place editing for variations.
+
+= 0.2.21 =
+Safe upgrade, no data changes. Fixes cart quantity changes and order notes on hosts that strip PUT/PATCH request bodies.
+
+= 0.2.20 =
+Safe upgrade, no data changes. Pro sites: this release no longer carries a bundled copy of the Prism theme — your installed Prism in wp-content/themes keeps running and updates itself.
+
+= 0.2.19 =
+Settings saves now survive hosts that drop PUT bodies (WordPress Playground included). Pair with Prism 0.2.2 for one-click theme updates. Safe upgrade — no data changes.
+
+= 0.2.18 =
+Fresh Prism installs now start on the Apparel preset. Pair with Prism 0.2.1. Safe upgrade — no data changes.
+
+= 0.2.17 =
+Adds one-click demo content for the free Prism theme (Theme Options → Demo content). Safe upgrade — adds one table, changes no existing data.
 
 = 0.2.16 =
 Fixes the intermittent admin "Page Error" crash. Safe upgrade — no data changes.

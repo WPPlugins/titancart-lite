@@ -35,6 +35,28 @@ class ImportExportModule {
 
 		// Hourly export cleanup.
 		add_action( 'titancart_export_cleanup_ie', [ self::class, 'runExportCleanup' ] );
+
+		// Prism demo: one-time notice when the store first becomes "locked"
+		// (customised after a demo install — DemoImportService::dirtyReasons).
+		add_action( 'admin_notices', [ self::class, 'demoLockNotice' ] );
+		add_action( 'admin_init', [ self::class, 'dismissDemoLockNotice' ] );
+	}
+
+	/** Render the demo-lock notice once; dismissing stores '2' so it never returns. */
+	public static function demoLockNotice(): void {
+		if ( '1' !== get_option( DemoImportService::OPT_LOCK_NOTICE, '' ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$url = wp_nonce_url( add_query_arg( 'tc_dismiss_demo_lock', '1' ), 'tc_dismiss_demo_lock' );
+		echo '<div class="notice notice-info"><p>'
+			. esc_html__( 'You have started customising your TitanCart store, so the demo theme content is now locked — switching to another demo would overwrite your work. You can still clear the sample orders, customers and reviews from Theme Options.', 'titancart-lite' )
+			. ' <a href="' . esc_url( $url ) . '">' . esc_html__( 'Got it', 'titancart-lite' ) . '</a></p></div>';
+	}
+
+	public static function dismissDemoLockNotice(): void {
+		if ( isset( $_GET['tc_dismiss_demo_lock'] ) && current_user_can( 'manage_options' ) && check_admin_referer( 'tc_dismiss_demo_lock' ) ) {
+			update_option( DemoImportService::OPT_LOCK_NOTICE, '2', false );
+		}
 	}
 
 	public static function registerRoutes(): void {

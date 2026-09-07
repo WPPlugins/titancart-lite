@@ -689,6 +689,187 @@ class ProductRepository {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
+    // PRODUCT GROUP INTEGRITY (S478 / KI-124)
+    //
+    // A variation group is defined by attribute ids (tc_product_groups.feature_ids)
+    // and each member's {feature_id: variant_id} combination. Deleting an
+    // attribute — or a choice with no same-name survivor — used to leave those
+    // ids dangling: the Product Group tab then read "Attr #2 / Variant #6", the
+    // Add Variations dialog found no attribute to extend, and the cart's KI-21
+    // guard compared against a combination nobody can reproduce. These helpers
+    // strip dead ids and disband groups that lose their last axis; members
+    // stay as ordinary standalone products. Used by FeaturesController on
+    // delete and by Migration 66 to heal stores that already have orphans.
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Remove one attribute (all its choices) from every group that uses it.
+     *
+     * @param  int $feature_id
+     * @return array{groups_touched:int,groups_disbanded:int,members_touched:int}
+     */
+    public static function heal_groups_for_deleted_feature( int $feature_id ): array {
+        $db  = titancart_db();
+        $t_g = $db->table( 'product_groups' );
+        $out = [ 'groups_touched' => 0, 'groups_disbanded' => 0, 'members_touched' => 0 ];
+        if ( $feature_id <= 0 ) {
+            return $out;
+        }
+
+        $groups = $db->getArray( "SELECT id, feature_ids FROM {$t_g} WHERE feature_ids LIKE ?s", '%' . $feature_id . '%' );
+        foreach ( (array) $groups as $g ) {
+            $fids = array_values( array_map( 'intval', (array) ( json_decode( (string) $g['feature_ids'], true ) ?: [] ) ) );
+            if ( ! in_array( $feature_id, $fids, true ) ) {
+                continue;
+            }
+            $r = self::rewrite_group_axes( (int) $g['id'], array_values( array_diff( $fids, [ $feature_id ] ) ), [ $feature_id ], [] );
+            $out['groups_touched']++;
+            $out['members_touched']  += $r['members_touched'];
+            $out['groups_disbanded'] += $r['disbanded'] ? 1 : 0;
+        }
+        return $out;
+    }
+
+    /**
+     * A choice was deleted with no survivor to merge into: members whose
+     * combination named it can no longer be told apart, so they leave the group.
+     *
+     * @param  int $feature_id
+     * @param  int $variant_id
+     * @return array{groups_touched:int,groups_disbanded:int,members_touched:int}
+     */
+    public static function heal_groups_for_deleted_variant( int $feature_id, int $variant_id ): array {
+        $db   = titancart_db();
+        $t_gp = $db->table( 'product_group_products' );
+        $out  = [ 'groups_touched' => 0, 'groups_disbanded' => 0, 'members_touched' => 0 ];
+        if ( $feature_id <= 0 || $variant_id <= 0 ) {
+            return $out;
+        }
+
+        $rows = $db->getArray( "SELECT id, group_id, combination FROM {$t_gp} WHERE combination LIKE ?s", '%' . $variant_id . '%' );
+        $touched_groups = [];
+        foreach ( (array) $rows as $r ) {
+            $combo = json_decode( (string) $r['combination'], true );
+            if ( ! is_array( $combo ) || (int) ( $combo[ $feature_id ] ?? $combo[ (string) $feature_id ] ?? 0 ) !== $variant_id ) {
+                continue;
+            }
+            $db->delete( 'product_group_products', [ 'id' => (int) $r['id'] ] );
+            $out['members_touched']++;
+            $touched_groups[ (int) $r['group_id'] ] = true;
+        }
+        foreach ( array_keys( $touched_groups ) as $gid ) {
+            $out['groups_touched']++;
+            if ( self::disband_group_if_empty( $gid ) ) {
+                $out['groups_disbanded']++;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Migration entry point: strip every attribute / choice id that no longer
+     * exists from every group and member combination; disband empty groups.
+     *
+     * @return array{groups_touched:int,groups_disbanded:int,members_touched:int}
+     */
+    public static function heal_orphaned_groups(): array {
+        $db   = titancart_db();
+        $t_g  = $db->table( 'product_groups' );
+        $t_f  = $db->table( 'product_features' );
+        $t_v  = $db->table( 'product_feature_variants' );
+        $out  = [ 'groups_touched' => 0, 'groups_disbanded' => 0, 'members_touched' => 0 ];
+
+        $live_fids = array_map( 'intval', (array) $db->getColumn( "SELECT id FROM {$t_f}" ) );
+        $live_vids = array_map( 'intval', (array) $db->getColumn( "SELECT id FROM {$t_v}" ) );
+
+        foreach ( (array) $db->getArray( "SELECT id, feature_ids FROM {$t_g}" ) as $g ) {
+            $fids      = array_values( array_map( 'intval', (array) ( json_decode( (string) $g['feature_ids'], true ) ?: [] ) ) );
+            $dead_fids = array_values( array_diff( $fids, $live_fids ) );
+            $keep_fids = array_values( array_diff( $fids, $dead_fids ) );
+            $r = self::rewrite_group_axes( (int) $g['id'], $keep_fids, $dead_fids, $live_vids );
+            if ( $r['changed'] ) {
+                $out['groups_touched']++;
+                $out['members_touched']  += $r['members_touched'];
+                $out['groups_disbanded'] += $r['disbanded'] ? 1 : 0;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Rewrite one group's axes: persist $keep_fids, drop $dead_fids from every
+     * member combination, drop members whose combination names a choice not in
+     * $live_vids (when a live list is supplied), then disband if nothing is left.
+     *
+     * @param  int   $group_id
+     * @param  int[] $keep_fids
+     * @param  int[] $dead_fids
+     * @param  int[] $live_vids  Empty = don't check choices.
+     * @return array{changed:bool,disbanded:bool,members_touched:int}
+     */
+    private static function rewrite_group_axes( int $group_id, array $keep_fids, array $dead_fids, array $live_vids ): array {
+        $db   = titancart_db();
+        $t_gp = $db->table( 'product_group_products' );
+        $res  = [ 'changed' => false, 'disbanded' => false, 'members_touched' => 0 ];
+
+        if ( ! empty( $dead_fids ) ) {
+            $db->update( 'product_groups', [ 'feature_ids' => wp_json_encode( array_values( $keep_fids ) ) ], [ 'id' => $group_id ] );
+            $res['changed'] = true;
+        }
+
+        foreach ( (array) $db->getArray( "SELECT id, combination FROM {$t_gp} WHERE group_id = ?i", $group_id ) as $m ) {
+            $combo = json_decode( (string) $m['combination'], true );
+            $combo = is_array( $combo ) ? $combo : [];
+            $new   = [];
+            $drop  = false;
+            foreach ( $combo as $fk => $vv ) {
+                $fk = (int) $fk;
+                $vv = (int) $vv;
+                if ( in_array( $fk, $dead_fids, true ) || ! in_array( $fk, $keep_fids, true ) ) {
+                    continue; // dead / unknown axis → strip
+                }
+                if ( ! empty( $live_vids ) && ! in_array( $vv, $live_vids, true ) ) {
+                    $drop = true; // choice no longer exists → member leaves the group
+                    break;
+                }
+                $new[ (string) $fk ] = $vv;
+            }
+            if ( $drop || ( empty( $keep_fids ) ) ) {
+                $db->delete( 'product_group_products', [ 'id' => (int) $m['id'] ] );
+                $res['members_touched']++;
+                $res['changed'] = true;
+                continue;
+            }
+            if ( $new !== array_map( 'intval', $combo ) || count( $new ) !== count( $combo ) ) {
+                $db->update( 'product_group_products', [ 'combination' => wp_json_encode( (object) $new ) ], [ 'id' => (int) $m['id'] ] );
+                $res['members_touched']++;
+                $res['changed'] = true;
+            }
+        }
+
+        if ( empty( $keep_fids ) || self::disband_group_if_empty( $group_id ) ) {
+            if ( empty( $keep_fids ) ) {
+                $db->delete( 'product_group_products', [ 'group_id' => $group_id ] );
+                $db->delete( 'product_groups', [ 'id' => $group_id ] );
+            }
+            $res['disbanded'] = true;
+            $res['changed']   = true;
+        }
+        return $res;
+    }
+
+    /** Delete a group that has no members left (a one-member group is a legitimate "anchor only" state). */
+    private static function disband_group_if_empty( int $group_id ): bool {
+        $db    = titancart_db();
+        $count = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table( 'product_group_products' )} WHERE group_id = ?i", $group_id );
+        if ( $count > 0 ) {
+            return false;
+        }
+        $db->delete( 'product_groups', [ 'id' => $group_id ] );
+        return true;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
     // WRITE
     // ══════════════════════════════════════════════════════════════════════════
 
@@ -898,20 +1079,19 @@ class ProductRepository {
         // Prices.
         if ( $prices !== null ) {
             $this->save_prices( $product_id, $prices );
-        } elseif ( $is_new && isset( $row['price'] ) ) {
-            // Auto-create a default base price row.
-            $this->save_prices( $product_id, [[
-                'usergroup_id'   => 0,
-                'min_quantity'   => 1,
-                'discount_type'  => 'absolute',
-                'discount_value' => $row['price'],
-            ]] );
         } elseif ( ! $is_new && $old_price !== null && isset( $row['price'] ) && (float) $row['price'] !== $old_price ) {
             // S120: Base price changed AND no fresh prices array was sent —
             // refresh the cached `price` on any percent-discount rows so they
             // reflect the new base. Absolute rows are intentionally untouched.
             $this->recompute_percent_price_cache( $product_id, (float) $row['price'] );
         }
+        // KI-122 (S478): a NEW product no longer gets an auto-created "1+ / all
+        // customers / absolute" row in tc_product_prices. That row duplicated
+        // tc_products.price, the editor's Bulk Buys tab loaded and re-sent it
+        // unchanged on every save, and get_price() then served the STALE copy as
+        // the lowest matching tier — so raising the Price field never reached the
+        // storefront. tc_products.price is the base price; get_price() falls back
+        // to it when no tier matches. Migration 65 removes the legacy rows.
 
         // Categories.
         if ( $categories !== null ) {
@@ -1074,12 +1254,18 @@ class ProductRepository {
              WHERE product_id = ?i
                AND usergroup_id IN (?a)
                AND min_quantity <= ?i
+               AND NOT (usergroup_id = 0 AND min_quantity = 1 AND discount_type = 'absolute')
              ORDER BY price ASC
              LIMIT 1",
             $product_id,
             $groups,
             $quantity
         );
+        // KI-122: a "1+ / all customers / absolute" row is by definition the base
+        // price for everyone, and tc_products.price is the authoritative copy of
+        // that (the Price field). Such rows are ignored here (and no longer
+        // written — see save() / save_prices()) so a stale duplicate can never
+        // undercut the real base price.
 
         if ( $price !== null ) {
             return (float) $price;
@@ -1129,6 +1315,15 @@ class ProductRepository {
             $type = $p['discount_type'] ?? 'absolute';
             if ( ! in_array( $type, [ 'absolute', 'percent' ], true ) ) {
                 $type = 'absolute';
+            }
+
+            // KI-122 (S478): never persist a "1+ / all customers / absolute" row —
+            // it is the base price itself (tc_products.price) and only ever went
+            // stale. Percent rows at qty 1 (a blanket % off) are real tiers and stay.
+            if ( 'absolute' === $type
+                && (int) ( $p['usergroup_id'] ?? 0 ) === 0
+                && max( 1, (int) ( $p['min_quantity'] ?? 1 ) ) === 1 ) {
+                continue;
             }
 
             // Pull the input value: prefer discount_value, fall back to legacy `price`.

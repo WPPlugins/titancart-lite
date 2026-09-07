@@ -154,6 +154,9 @@ class Schema {
             // ── Comments & Discussions ───────────────────────────────────────
             self::comments( $p, $charset ),
 
+            // ── FAQ (S478) ───────────────────────────────────────────────────
+            self::faqs( $p, $charset ),
+
             // ── SEO ──────────────────────────────────────────────────────────
             self::seo_redirects( $p, $charset ),
 
@@ -164,6 +167,7 @@ class Schema {
             self::import_jobs( $p, $charset ),
             self::export_jobs( $p, $charset ),
             self::import_presets( $p, $charset ),
+            self::demo_import_log( $p, $charset ),
 
             // ── MODULE 14: API ────────────────────────────────────────────────
             // ── Social Login ──────────────────────────────────────────────
@@ -585,6 +589,7 @@ class Schema {
             compareable  TINYINT(1)      NOT NULL DEFAULT 0,
             show_on_pdp  TINYINT(1)      NOT NULL DEFAULT 1,
             sort_mode    VARCHAR(10)     NOT NULL DEFAULT 'manual',
+            global_prices TINYINT(1)     NOT NULL DEFAULT 0,
             status       ENUM('active','disabled') NOT NULL DEFAULT 'active',
             PRIMARY KEY (id),
             KEY idx_parent_id (parent_id),
@@ -641,6 +646,7 @@ class Schema {
             id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             feature_id  BIGINT UNSIGNED NOT NULL,
             color_hex   VARCHAR(7)      NULL COMMENT 'Optional hex color for swatch display, e.g. #FF0000',
+            price_modifier DECIMAL(12,4) NULL COMMENT 'S478: site-wide price change for this choice (shared variations); NULL = none. Used when the feature has global_prices=1; a product may override per choice via product_feature_values.value_float',
             position    INT UNSIGNED    NOT NULL DEFAULT 0,
             status      ENUM('active','disabled') NOT NULL DEFAULT 'active',
             PRIMARY KEY (id),
@@ -1888,6 +1894,31 @@ class Schema {
     // MODULE 11 — Comments & Discussions
     // ══════════════════════════════════════════════════════════════════════════
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // FAQ (S478, Sean) — storefront FAQ page entries
+    // ══════════════════════════════════════════════════════════════════════════
+    // One row per question. Rendered as a grouped accordion by the
+    // [titancart_faq] shortcode (Storefront → FAQ in the admin). `category` is
+    // free text used as the group heading (blank = ungrouped, listed first).
+    // Answers are stored as sanitized HTML (wp_kses_post) so the owner can use
+    // links and lists.
+
+    private static function faqs( string $p, string $charset ): string {
+        return "CREATE TABLE {$p}faqs (
+            id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            question    VARCHAR(500)    NOT NULL DEFAULT '',
+            answer      TEXT            NULL,
+            category    VARCHAR(120)    NOT NULL DEFAULT '',
+            position    INT             NOT NULL DEFAULT 0,
+            status      ENUM('active','disabled') NOT NULL DEFAULT 'active',
+            created_at  DATETIME        NULL,
+            updated_at  DATETIME        NULL,
+            PRIMARY KEY (id),
+            KEY idx_status_pos (status, position),
+            KEY idx_category (category)
+        ) {$charset};";
+    }
+
     private static function comments( string $p, string $charset ): string {
         return "CREATE TABLE {$p}comments (
             id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -2010,6 +2041,48 @@ class Schema {
             updated_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             KEY idx_type (type)
+        ) {$charset};";
+    }
+
+    /**
+     * Demo import log (Prism demo importer, DEMO_IMPORT_PLAN.md — "fitting room").
+     *
+     * One row per entity the demo importer wrote (or generated) into this store,
+     * keyed by the package's stable source key. This is what makes the whole
+     * demo system safe:
+     *
+     *   - IDEMPOTENCY  — re-installing the same preset looks each source_key up
+     *                    here and repairs the existing local row instead of
+     *                    duplicating it (#677).
+     *   - REMOVAL      — switching presets deletes exactly the rows in this log
+     *                    (never user-created rows); "Clear demo sample data"
+     *                    deletes only the transactional entity_types.
+     *   - DIRTY CHECK  — `fingerprint` is a hash of the row's demo-relevant
+     *                    fields at import time; if the live row no longer
+     *                    matches, the user customised it → theme is LOCKED.
+     *
+     * entity_type values (VARCHAR, not ENUM — dbDelta cannot alter ENUMs):
+     *   catalog/design layer : category, feature, feature_variant, product,
+     *                          product_group, attachment, banner, theme_option
+     *   transactional layer  : customer, order, order_item, review
+     *
+     * local_id is the primary key of the target table (attachment id for
+     * `attachment`; for `theme_option` it is 0 and source_key is the option
+     * key). Standard SQL only (#676).
+     */
+    private static function demo_import_log( string $p, string $charset ): string {
+        return "CREATE TABLE {$p}demo_import_log (
+            id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            preset       VARCHAR(64)     NOT NULL DEFAULT '',
+            entity_type  VARCHAR(32)     NOT NULL DEFAULT '',
+            source_key   VARCHAR(191)    NOT NULL DEFAULT '',
+            local_id     BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            fingerprint  CHAR(40)        NULL,
+            imported_at  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uq_preset_entity_source (preset, entity_type, source_key),
+            KEY idx_entity_local (entity_type, local_id),
+            KEY idx_preset (preset)
         ) {$charset};";
     }
 

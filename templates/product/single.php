@@ -83,6 +83,23 @@ $discount    = ( $list_price > $price && $list_price > 0 )
 $min_qty     = max( 1, (int) ( $product['min_quantity'] ?? 1 ) );
 $max_qty     = (int) ( $product['max_quantity'] ?? 0 );
 $qty_step    = max( 1, (int) ( $product['quantity_step'] ?? 1 ) );
+// KI-123 (S478): the quantity control's ceiling is what the cart will actually
+// accept — the per-product / global max AND, when inventory is tracked with no
+// backorders, the units in stock. Mirrors CartManager::add_item()'s clamp so the
+// customer can't ask for 3 and silently receive 1. 0 = no ceiling.
+$_g_max_qty  = \TitanCart\Services\SettingsService::int( 'checkout', 'max_qty_per_product', 0 );
+$qty_ceiling = $max_qty > 0 ? $max_qty : $_g_max_qty;
+$_stock_cap  = \TitanCart\Services\SettingsService::bool( 'general', 'catalog_track_inventory', true )
+    && ! empty( $product['track_inventory'] )
+    && empty( $product['is_downloadable'] )
+    && empty( $product['allow_backorders'] )
+    && ! \TitanCart\Services\SettingsService::bool( 'general', 'catalog_allow_negative_inventory', false )
+    && ( $product['out_of_stock_actions'] ?? 'none' ) !== 'buy'
+    && $stock_qty > 0;
+if ( $_stock_cap ) {
+    $qty_ceiling = $qty_ceiling > 0 ? min( $qty_ceiling, $stock_qty ) : $stock_qty;
+}
+$qty_ceiling = max( $qty_ceiling, 0 );
 $api_url     = rest_url( 'titancart/v1' );
 $nonce       = wp_create_nonce( 'wp_rest' );
 $guest_policy   = is_user_logged_in() ? 'allow' : \TitanCart\Services\SettingsService::get( 'checkout', 'allow_shopping_unlogged', 'allow' );
@@ -734,7 +751,7 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
         </div>
       <?php else : ?>
         <div class="tc-pdp__price">
-          <span class="tc-pdp__price-now" id="tc-pdp-price"><?php echo esc_html( $currency . number_format( $price, 2 ) ); ?></span>
+          <span class="tc-pdp__price-now" id="tc-pdp-price" data-base-price="<?php echo esc_attr( number_format( $price, 4, '.', '' ) ); ?>" data-symbol="<?php echo esc_attr( $currency ); ?>"><?php echo esc_html( $currency . number_format( $price, 2 ) ); ?></span>
           <?php if ( $list_price > $price ) : ?>
             <del class="tc-pdp__price-was"><?php echo esc_html( $currency . number_format( $list_price, 2 ) ); ?></del>
             <span class="tc-pdp__price-discount">-<?php echo esc_html( $discount ); ?>%</span>
@@ -1021,6 +1038,11 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
                   'color_hex'    => $hex,
                   'image_url'    => $_f['variant_image_url'] ?? '',
                   'image_id'     => (int) ( $_f['image_id'] ?? 0 ),
+                  // S478: per-variant price modifier of a shared variation — the product's own
+                  // amount or the attribute's site-wide amount (titancart.php helper decides).
+                  'modifier'     => ( $fpurp === 'variation_shared' && function_exists( 'titancart_product_shared_variation_prices' ) )
+                      ? (float) ( titancart_product_shared_variation_prices( $product_id )[ (int) $fid ][ (int) $vid ] ?? 0 )
+                      : 0.0,
               ];
           }
       }
@@ -1034,12 +1056,31 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
             <div class="tc-pdp__attr-indicator<?php echo $is_shared ? ' tc-pdp__shared-variation' : ''; ?>"
                  <?php if ( $is_shared ) : ?>data-feature-id="<?php echo esc_attr( $_vg['feature_id'] ); ?>"<?php endif; ?>>
               <p class="tc-pdp__var-label"><?php echo esc_html( $_vg['feature_name'] ); ?>
-                <?php if ( $is_shared ) : ?>
+                <?php if ( $is_shared && $_vg['type'] !== 'S' ) : // the dropdown already shows the choice — no echo beside the label (Sean, S478) ?>
                   <span class="tc-pdp__var-selected-label" id="tc-shared-label-<?php echo esc_attr( $_vg['feature_id'] ); ?>"><?php echo esc_html( $_vg['values'][0]['variant_name'] ); ?></span>
                 <?php endif; ?>
               </p>
+              <?php if ( $is_shared && $_vg['type'] === 'S' ) : ?>
+                <?php // S478: display type "Dropdown" for a shared variation — one <select>, first choice pre-selected. ?>
+                <select class="tc-select tc-pdp__shared-select" data-feature-id="<?php echo esc_attr( $_vg['feature_id'] ); ?>" aria-label="<?php echo esc_attr( $_vg['feature_name'] ); ?>">
+                  <?php foreach ( $_vg['values'] as $_vi => $_va ) :
+                    $_mod       = (float) ( $_va['modifier'] ?? 0 );
+                    $_mod_label = 0.0 !== $_mod ? ( ( $_mod > 0 ? '+' : '-' ) . $currency . number_format( abs( $_mod ), 2 ) ) : '';
+                  ?>
+                    <option value="<?php echo esc_attr( $_va['variant_id'] ); ?>"
+                            data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>"
+                            data-price-modifier="<?php echo esc_attr( $_mod ); ?>"
+                            <?php selected( $_vi, 0 ); ?>><?php echo esc_html( $_va['variant_name'] . ( $_mod_label ? ' (' . $_mod_label . ')' : '' ) ); ?></option>
+                  <?php endforeach; ?>
+                </select>
+              <?php else : ?>
               <?php foreach ( $_vg['values'] as $_vi => $_va ) : ?>
                 <?php if ( $is_shared ) : ?>
+                  <?php
+                  // S478: "+$5.00" / "-$2.00" label for a variant that changes the price.
+                  $_mod       = (float) ( $_va['modifier'] ?? 0 );
+                  $_mod_label = 0.0 !== $_mod ? ( ( $_mod > 0 ? '+' : '-' ) . $currency . number_format( abs( $_mod ), 2 ) ) : '';
+                  ?>
                   <?php if ( $_vg['type'] === 'I' ) : ?>
                     <?php
                     // Use variant's own image if assigned, fall back to product's main image
@@ -1064,9 +1105,10 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
                             class="tc-pdp__var-img tc-pdp__shared-btn<?php echo $_vi === 0 ? ' tc-pdp__shared-btn--active tc-pdp__var-img--active' : ''; ?>"
                             data-variant-id="<?php echo esc_attr( $_va['variant_id'] ); ?>"
                             data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>"
+                            data-price-modifier="<?php echo esc_attr( $_mod ); ?>"
                             <?php if ( $vi_gallery_idx >= 0 ) : ?>data-gallery-index="<?php echo esc_attr( $vi_gallery_idx ); ?>"<?php endif; ?>
                             <?php if ( $vi_full_url ) : ?>data-full-url="<?php echo esc_url( $vi_full_url ); ?>"<?php endif; ?>
-                            title="<?php echo esc_attr( $_va['variant_name'] ); ?>">
+                            title="<?php echo esc_attr( $_va['variant_name'] . ( $_mod_label ? ' (' . $_mod_label . ')' : '' ) ); ?>">
                       <?php if ( $vi_url ) : ?>
                         <img src="<?php echo esc_url( $vi_url ); ?>" alt="<?php echo esc_attr( $_va['variant_name'] ); ?>" loading="lazy" />
                       <?php else : ?>
@@ -1078,15 +1120,17 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
                             class="tc-pdp__attr-swatch tc-pdp__shared-btn<?php echo $_vi === 0 ? ' tc-pdp__shared-btn--active' : ''; ?>"
                             data-variant-id="<?php echo esc_attr( $_va['variant_id'] ); ?>"
                             data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>"
-                            title="<?php echo esc_attr( $_va['variant_name'] ); ?>">
+                            data-price-modifier="<?php echo esc_attr( $_mod ); ?>"
+                            title="<?php echo esc_attr( $_va['variant_name'] . ( $_mod_label ? ' (' . $_mod_label . ')' : '' ) ); ?>">
                       <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( $_va['color_hex'] ?: '#ccc' ); ?>"></span>
                     </button>
                   <?php else : ?>
                     <button type="button"
                             class="tc-pdp__attr-pill tc-pdp__shared-btn<?php echo $_vi === 0 ? ' tc-pdp__shared-btn--active' : ''; ?>"
                             data-variant-id="<?php echo esc_attr( $_va['variant_id'] ); ?>"
-                            data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>">
-                      <?php echo esc_html( $_va['variant_name'] ); ?>
+                            data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>"
+                            data-price-modifier="<?php echo esc_attr( $_mod ); ?>">
+                      <?php echo esc_html( $_va['variant_name'] ); ?><?php if ( $_mod_label ) : ?> <span class="tc-pdp__pill-mod"><?php echo esc_html( $_mod_label ); ?></span><?php endif; ?>
                     </button>
                   <?php endif; ?>
                 <?php else : ?>
@@ -1115,6 +1159,7 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
                   <?php endif; ?>
                 <?php endif; ?>
               <?php endforeach; ?>
+              <?php endif; // shared dropdown vs. per-value controls ?>
             </div>
           <?php endforeach; ?>
         </div>
@@ -1132,7 +1177,7 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
         <?php if ( $qty_dropdown_count > 0 ) :
           // Build dropdown options from min_qty to max, stepping by qty_step
           $_qty_opts = [];
-          $_effective_max = ( $max_qty > 0 ) ? $max_qty : ( $min_qty + ( $qty_dropdown_count - 1 ) * $qty_step );
+          $_effective_max = ( $qty_ceiling > 0 ) ? $qty_ceiling : ( $min_qty + ( $qty_dropdown_count - 1 ) * $qty_step );
           for ( $_q = $min_qty; $_q <= $_effective_max && count( $_qty_opts ) < $qty_dropdown_count; $_q += $qty_step ) {
               $_qty_opts[] = $_q;
           }
@@ -1149,12 +1194,17 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
           <?php endif; ?>
           <input type="number" id="tc-pdp-qty" class="tc-pdp__qty-input"
                  value="<?php echo esc_attr( $min_qty ); ?>" min="<?php echo esc_attr( $min_qty ); ?>"
-                 <?php if ( $max_qty > 0 ) : ?>max="<?php echo esc_attr( $max_qty ); ?>"<?php endif; ?>
+                 <?php if ( $qty_ceiling > 0 ) : ?>max="<?php echo esc_attr( $qty_ceiling ); ?>"<?php endif; ?>
                  step="<?php echo esc_attr( $qty_step ); ?>" <?php echo $qty_changer ? 'readonly' : ''; ?> />
           <?php if ( $qty_changer ) : ?>
           <button class="tc-pdp__qty-btn" id="tc-qty-plus" type="button" aria-label="Increase"><i class="bi bi-plus"></i></button>
           <?php endif; ?>
         </div>
+        <?php endif; ?>
+        <?php if ( $_stock_cap && $qty_ceiling === $stock_qty && ( $show_stock || $stock_qty < $min_qty + $qty_step ) ) : ?>
+          <?php /* KI-123: the ceiling is the stock — say so when the count is shown anyway, or when the customer cannot go past the minimum. */ ?>
+          <?php /* translators: %d: units available */ ?>
+          <p class="tc-pdp__qty-hint"><?php echo esc_html( sprintf( __( 'Only %d available', 'titancart-lite' ), $stock_qty ) ); ?></p>
         <?php endif; ?>
       </div>
       <?php endif; /* ! $_deny_cart && $purchasable */ ?>
@@ -1254,16 +1304,16 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
         </button>
         <?php endif; ?>
         <?php if ( $wishlist_enabled ) : ?>
-        <button class="tc-pdp__wish-btn tc-wishlist-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>">
+        <button class="tc-pdp__wish-btn tc-wishlist-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>" title="<?php esc_attr_e( 'Wishlist', 'titancart-lite' ); ?>" aria-label="<?php esc_attr_e( 'Wishlist', 'titancart-lite' ); ?>">
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M10 17s-7-4.35-7-8.5C3 5.46 5.46 3 8.5 3c1.74 0 3.1.81 3.5 2 .4-1.19 1.76-2 3.5-2C18.54 3 21 5.46 21 8.5c0 4.15-7 8.5-7 8.5z" transform="translate(-2,-1.5) scale(.95)"/></svg>
-          <?php esc_html_e( 'Wishlist', 'titancart-lite' ); ?>
+          <span class="tc-pdp__btn-label"><?php esc_html_e( 'Wishlist', 'titancart-lite' ); ?></span>
         </button>
         <?php endif; ?>
         <?php if ( $allow_compare ) : ?>
-        <button class="tc-pdp__compare-btn tc-compare-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>">
+        <button class="tc-pdp__compare-btn tc-compare-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>" title="<?php esc_attr_e( 'Compare', 'titancart-lite' ); ?>" aria-label="<?php esc_attr_e( 'Compare', 'titancart-lite' ); ?>">
           <i class="bi bi-arrow-left-right"></i>
-          <?php esc_html_e( 'Compare', 'titancart-lite' ); ?>
+          <span class="tc-pdp__btn-label"><?php esc_html_e( 'Compare', 'titancart-lite' ); ?></span>
         </button>
         <?php endif; ?>
       </div>
@@ -1314,16 +1364,16 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
           <?php esc_html_e( 'Sold Out', 'titancart-lite' ); ?>
         </button>
         <?php if ( $wishlist_enabled ) : ?>
-        <button class="tc-pdp__wish-btn tc-wishlist-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>">
+        <button class="tc-pdp__wish-btn tc-wishlist-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>" title="<?php esc_attr_e( 'Wishlist', 'titancart-lite' ); ?>" aria-label="<?php esc_attr_e( 'Wishlist', 'titancart-lite' ); ?>">
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M10 17s-7-4.35-7-8.5C3 5.46 5.46 3 8.5 3c1.74 0 3.1.81 3.5 2 .4-1.19 1.76-2 3.5-2C18.54 3 21 5.46 21 8.5c0 4.15-7 8.5-7 8.5z" transform="translate(-2,-1.5) scale(.95)"/></svg>
-          <?php esc_html_e( 'Wishlist', 'titancart-lite' ); ?>
+          <span class="tc-pdp__btn-label"><?php esc_html_e( 'Wishlist', 'titancart-lite' ); ?></span>
         </button>
         <?php endif; ?>
         <?php if ( $allow_compare ) : ?>
-        <button class="tc-pdp__compare-btn tc-compare-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>">
+        <button class="tc-pdp__compare-btn tc-compare-toggle" data-product-id="<?php echo esc_attr( $product_id ); ?>" title="<?php esc_attr_e( 'Compare', 'titancart-lite' ); ?>" aria-label="<?php esc_attr_e( 'Compare', 'titancart-lite' ); ?>">
           <i class="bi bi-arrow-left-right"></i>
-          <?php esc_html_e( 'Compare', 'titancart-lite' ); ?>
+          <span class="tc-pdp__btn-label"><?php esc_html_e( 'Compare', 'titancart-lite' ); ?></span>
         </button>
         <?php endif; ?>
       </div>
@@ -1999,10 +2049,43 @@ $tc_pdp_js  = <<<'JS'
     var groups = document.querySelectorAll('.tc-pdp__shared-variation');
     if (!groups.length) return;
 
+    // S478: price preview — base price + the active variant's modifier on every
+    // axis. Mirrors CartManager::add_item(): the cart line's unit_price is the
+    // effective shelf price plus these modifiers, so the number shown here is
+    // the number charged.
+    var priceEl = document.getElementById('tc-pdp-price');
+    function refreshSharedPrice() {
+      if (!priceEl || !priceEl.dataset.basePrice) return;
+      var total = parseFloat(priceEl.dataset.basePrice) || 0;
+      groups.forEach(function(g) {
+        var sel = g.querySelector('.tc-pdp__shared-select');
+        if (sel) {
+          var o = sel.options[sel.selectedIndex];
+          if (o) total += parseFloat(o.dataset.priceModifier) || 0;
+          return;
+        }
+        var a = g.querySelector('.tc-pdp__shared-btn--active');
+        if (a) total += parseFloat(a.dataset.priceModifier) || 0;
+      });
+      priceEl.textContent = (priceEl.dataset.symbol || '') + Math.max(0, total).toFixed(2);
+    }
+    refreshSharedPrice();
+
     groups.forEach(function(group) {
       var fid = group.dataset.featureId;
       var btns = group.querySelectorAll('.tc-pdp__shared-btn');
       var label = document.getElementById('tc-shared-label-' + fid);
+
+      // S478: display type "Dropdown" — the <select> is the control.
+      var sel = group.querySelector('.tc-pdp__shared-select');
+      if (sel) {
+        sel.addEventListener('change', function() {
+          var o = sel.options[sel.selectedIndex];
+          if (label) label.textContent = o ? (o.dataset.variantName || o.textContent) : '';
+          refreshSharedPrice();
+        });
+        return;
+      }
 
       btns.forEach(function(btn) {
         btn.addEventListener('click', function() {
@@ -2012,6 +2095,7 @@ $tc_pdp_js  = <<<'JS'
           if (btn.classList.contains('tc-pdp__var-img')) btn.classList.add('tc-pdp__var-img--active');
           // Update label text
           if (label) label.textContent = btn.dataset.variantName || '';
+          refreshSharedPrice();
           // Swap main gallery image to variant's linked image
           var fullUrl = btn.dataset.fullUrl;
           var galIdx  = btn.dataset.galleryIndex;

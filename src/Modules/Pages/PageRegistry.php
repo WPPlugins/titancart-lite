@@ -99,7 +99,7 @@ class PageRegistry {
 	 * @return array<int,array<string,string>>
 	 */
 	public static function core_pages(): array {
-		return [
+		$pages = [
 			// ── Structural (bound via WordPress reading settings) ──────────────
 			[
 				'key'         => 'homepage',
@@ -125,6 +125,9 @@ class PageRegistry {
 			],
 
 			// ── Shortcode-backed real WP pages (the primary registry consumers) ─
+			// Gift Cards is a Pro module (src/Modules/GiftCards is stripped from the
+			// Lite package): its page is registered — and therefore auto-created —
+			// only on the Pro edition (KI-125, S478). Filtered below.
 			[
 				'key'         => 'gift_cards',
 				'title'       => 'Gift Cards',
@@ -135,6 +138,17 @@ class PageRegistry {
 				'type'        => 'shortcode',
 				'label'       => 'Gift Cards',
 				'description' => 'Storefront gift-card purchase page.',
+			],
+			[
+				'key'         => 'faq',
+				'title'       => 'FAQ',
+				'slug'        => 'faq',
+				'shortcode'   => '[titancart_faq]',
+				'option'      => 'titancart_page_faq',
+				'owner'       => 'core',
+				'type'        => 'shortcode',
+				'label'       => 'FAQ',
+				'description' => 'Frequently asked questions — the accordion built from Storefront → FAQ.',
 			],
 			[
 				'key'         => 'testimonials',
@@ -230,6 +244,16 @@ class PageRegistry {
 				'description' => 'Post-checkout confirmation. Served by TitanCart rewrite rules — no WordPress page required.',
 			],
 		];
+
+		// KI-125: drop Pro-only pages on the Lite edition (the gift-cards module
+		// is not in the Lite package; Edition::is_pro() exists in both builds).
+		if ( ! \TitanCart\Core\Edition::is_pro() ) {
+			$pages = array_values( array_filter( $pages, function ( $p ) {
+				return 'gift_cards' !== $p['key'];
+			} ) );
+		}
+
+		return $pages;
 	}
 
 	/**

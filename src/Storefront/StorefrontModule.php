@@ -2469,9 +2469,13 @@ JS;
         $theme = defined( 'TITANCART_THEME_ACTIVE' );
 
         // On non-TC pages, only load global assets when theme is active
-        // (theme homepage has product cards with Add to Cart).
+        // (theme homepage has product cards with Add to Cart) — or when the page
+        // carries one of our content shortcodes (FAQ accordion, S478).
         if ( ! $is_tc && ! $theme ) {
-            return;
+            $post = is_singular() ? get_post() : null;
+            if ( ! $post || ! has_shortcode( (string) $post->post_content, 'titancart_faq' ) ) {
+                return;
+            }
         }
 
         // Bootstrap Icons (used for quantity +/-, cart, heart, etc.).

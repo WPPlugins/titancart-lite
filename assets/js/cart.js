@@ -43,7 +43,23 @@
                 'X-WP-Nonce':   NONCE,
             },
         };
-        const response = await fetch( url, { ...defaults, ...options } );
+        const init = { ...defaults, ...options };
+
+        // KI-119 (S476): WordPress Playground — the WP.org reviewer's environment —
+        // drops the BODY of every non-POST request. From the shipped 0.2.20 ZIP the
+        // qty spinner's PUT answered 400 "Missing parameter(s): quantity" and the
+        // notes PATCH stored "" (silently clearing the note). WP_REST_Server maps
+        // X-HTTP-Method-Override back onto the request before routing, so a POST
+        // carrying the header is indistinguishable server-side — the same shim the
+        // admin SPA has carried since 0.2.19 (KI-114), which never reached this
+        // helper because the storefront owns its own fetch wrapper.
+        const method = String( init.method || 'GET' ).toUpperCase();
+        if ( method === 'PUT' || method === 'PATCH' || method === 'DELETE' ) {
+            init.headers = { ...( init.headers || {} ), 'X-HTTP-Method-Override': method };
+            init.method  = 'POST';
+        }
+
+        const response = await fetch( url, init );
         const data     = await response.json();
         if ( ! response.ok ) throw new Error( data?.message || 'Error' );
         return data;
@@ -271,8 +287,9 @@
             btn.disabled   = true;
             btn.innerHTML  = '&#8230; Adding';
 
-            // Collect quantity + options from product page form.
-            const form    = btn.closest( '.tc-pdp' ) || btn.closest( '.tc-product' );
+            // Collect quantity + options from product page form (or the theme's
+            // quick-view modal, whose .tc-qv-qty input was never read — S478).
+            const form    = btn.closest( '.tc-pdp' ) || btn.closest( '.tc-product' ) || btn.closest( '.tc-qv-modal' );
             const options = {};
 
             if ( form ) {
@@ -315,7 +332,7 @@
                 } );
             }
 
-            const qtyInput = form?.querySelector( '.tc-qty-input, .tc-pdp__qty-input, #tc-pdp-qty' );
+            const qtyInput = form?.querySelector( '.tc-qty-input, .tc-pdp__qty-input, #tc-pdp-qty, .tc-qv-qty' );
             const quantity = qtyInput ? Math.max( 1, parseInt( qtyInput.value, 10 ) || 1 ) : 1;
 
             // Get selected variation (for grouped products).
@@ -328,6 +345,12 @@
                 const sharedVariants = {};
                 form.querySelectorAll( '.tc-pdp__shared-variation' ).forEach( function ( group ) {
                     const fid    = group.dataset.featureId;
+                    // S478: display type "Dropdown" renders a <select> instead of buttons.
+                    const select = group.querySelector( '.tc-pdp__shared-select' );
+                    if ( fid && select && select.value ) {
+                        sharedVariants[ fid ] = parseInt( select.value, 10 );
+                        return;
+                    }
                     const active = group.querySelector( '.tc-pdp__shared-btn--active' );
                     if ( fid && active && active.dataset.variantId ) {
                         sharedVariants[ fid ] = parseInt( active.dataset.variantId, 10 );
@@ -372,6 +395,13 @@
                 updateAllCounts( cart.item_count || 0 );
                 renderDrawerItems( cart );
                 openDrawer();
+
+                // KI-123 (S478): the server trimmed the quantity (stock cap / max
+                // per product) — say so instead of a bare "Added".
+                if ( result.adjusted && result.message ) {
+                    const adjEl = form?.querySelector( '.tc-cart__msg' ) || createMsgEl();
+                    showMessage( adjEl, result.message, true );
+                }
 
                 // S316 — generic "item added" event so extensions (e.g. the Essentials
                 // Buy Now button) can react to a successful add: detail.button is the
@@ -550,6 +580,11 @@
                 updateTotalsDisplay( cart.totals );
                 updateLineTotals( cart.items );
                 updateAllCounts( cart.item_count || 0 );
+                // KI-123 (S478): trimmed by stock / max — tell the customer why the
+                // spinner snapped back.
+                if ( result.adjusted && result.message ) {
+                    showMessage( document.getElementById( 'tc-coupon-msg' ), result.message, true );
+                }
             } catch ( err ) {
                 showMessage( document.getElementById( 'tc-coupon-msg' ), err.message, true );
             }
@@ -673,6 +708,14 @@
         items.forEach( function ( item ) {
             const el = document.querySelector( `.tc-cart__line-total[data-item-id="${item.item_id}"]` );
             if ( el ) el.textContent = fmtPrice( item.line_total );
+            // KI-120 side note (S478): when the server clamps a quantity (max per
+            // product, stock, marketplace single-licence), write the accepted
+            // quantity back into the spinner so the input never shows a number
+            // the line total does not reflect.
+            const spinner = document.querySelector( `.tc-qty-spinner[data-item-id="${item.item_id}"]` );
+            if ( spinner && item.quantity != null && String( spinner.value ) !== String( item.quantity ) ) {
+                spinner.value = item.quantity;
+            }
         } );
     }
 

@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.16
+ * Version:     0.2.30
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.16' );
+define( 'TITANCART_VERSION',     '0.2.30' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -93,21 +93,232 @@ if ( ! defined( 'TITANCART_NO_PHONEHOME' ) ) {
 	define( 'TITANCART_NO_PHONEHOME', false );
 }
 
-// ── Bundled Prism theme ───────────────────────────────────────────────────────
-// Both shipped packages (Lite and Pro) carry the free Prism storefront theme at
-// `titancart/themes/titancart-prism/`. Registering that folder as an additional
-// theme root makes Prism appear under Appearance → Themes the moment TitanCart
-// is activated — no copying into wp-content/themes, no separate download, no
-// theme update-checker (it updates when core updates, which is the whole point).
+// ── Prism theme — UNBUNDLE, stage N+1 (KI-113, S472) ─────────────────────────
+// Through 0.2.16 the PRO package carried Prism at `titancart/themes/titancart-prism/`
+// and registered that folder as an extra theme root (Lite never bundled it — the
+// manifest's `bundle` key is Pro-only, so on Lite this block is a no-op). On any
+// site that ALSO installed Prism from market that produced two copies of the same
+// slug, with WordPress running whichever root was active when the theme was chosen
+// and the other copy a silent stale duplicate (KI-113, found S471 on demoxpert).
 //
-// This runs at plugin-file scope on purpose: plugins load before `setup_theme`,
-// which is the last moment `$wp_theme_directories` can be extended and still be
-// seen by wp_get_themes(). is_dir() keeps it a no-op in the development repo,
-// where the theme lives at `TitanCart/Themes/titancart-prism` and is only copied
-// in at package time by build/build.php.
-if ( function_exists( 'register_theme_directory' ) && is_dir( TITANCART_PATH . 'themes' ) ) {
-	register_theme_directory( TITANCART_PATH . 'themes' );
+// From this release Prism is a standalone theme. The bundled folder ships ONE
+// last time so existing sites migrate themselves: on boot we copy it into
+// wp-content/themes (once, atomically, version-aware), repoint the active-theme
+// root options at the default root, and no longer register the extra root. The
+// N+2 build stops shipping `themes/` and this whole block becomes a no-op
+// (is_dir false) — it is self-retiring.
+//
+// Runs at plugin-file scope on purpose: plugins load before `setup_theme`, which
+// is where WordPress resolves the active theme's root. Cheap after first
+// success: one autoloaded option read + one is_dir per request.
+//
+// Fallback: if the copy cannot be made (wp-content/themes not writable) the
+// bundled root is registered exactly as before so the storefront keeps running,
+// and a one-time admin notice asks for Prism to be installed from market.
+//
+// ⚠️ Pattern #685 flips once this boots: the LIVE Prism is wp-content/themes/
+// again. `ReflectionFunction('tct_prism_theme_options_schema')->getFileName()`
+// still names the running copy — trust it, not this comment.
+
+define( 'TITANCART_PRISM_SLUG', 'titancart-prism' );
+define( 'TITANCART_PRISM_UNBUNDLED_OPT', 'titancart_prism_unbundled' );       // = TITANCART_VERSION once copy-out succeeded on this plugin version
+define( 'TITANCART_PRISM_UNBUNDLE_NOTICE_OPT', 'titancart_prism_unbundle_notice' ); // '1' copy failed, notice pending · '2' dismissed
+
+/**
+ * Read a theme's `Version:` header without touching WP_Theme (which would consult
+ * the very theme roots we are in the middle of rewiring).
+ */
+function titancart_prism_read_version( string $dir ): string {
+	$file = $dir . '/style.css';
+	if ( ! is_file( $file ) ) {
+		return '';
+	}
+	$data = get_file_data( $file, array( 'Version' => 'Version' ) );
+	return isset( $data['Version'] ) ? (string) $data['Version'] : '';
 }
+
+/** Recursive copy. Returns false on the first failed mkdir/copy. */
+function titancart_prism_copy_tree( string $src, string $dst ): bool {
+	if ( ! wp_mkdir_p( $dst ) ) {
+		return false;
+	}
+	$it = new RecursiveIteratorIterator(
+		new RecursiveDirectoryIterator( $src, FilesystemIterator::SKIP_DOTS ),
+		RecursiveIteratorIterator::SELF_FIRST
+	);
+	foreach ( $it as $item ) {
+		$target = $dst . '/' . $it->getSubPathname();
+		if ( $item->isDir() ) {
+			if ( ! wp_mkdir_p( $target ) ) {
+				return false;
+			}
+		} elseif ( ! @copy( $item->getPathname(), $target ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Recursive delete — only ever pointed at the `.tmp-*` / `.old-*` folders this file creates. */
+function titancart_prism_rmdir( string $dir ): void {
+	if ( ! is_dir( $dir ) ) {
+		return;
+	}
+	$it = new RecursiveIteratorIterator(
+		new RecursiveDirectoryIterator( $dir, FilesystemIterator::SKIP_DOTS ),
+		RecursiveIteratorIterator::CHILD_FIRST
+	);
+	foreach ( $it as $item ) {
+		$item->isDir() ? @rmdir( $item->getPathname() ) : @unlink( $item->getPathname() );
+	}
+	@rmdir( $dir );
+}
+
+/**
+ * Stage into a sibling temp folder, then swap with rename() so no request ever
+ * sees a half-copied theme. An existing (older) copy is moved aside and removed
+ * only after the new one is in place — identical to what a theme update does.
+ */
+function titancart_prism_copy_dir( string $src, string $dst ): bool {
+	$tmp = $dst . '.tmp-' . getmypid();
+	if ( ! titancart_prism_copy_tree( $src, $tmp ) ) {
+		titancart_prism_rmdir( $tmp );
+		return false;
+	}
+	if ( is_dir( $dst ) ) {
+		$old = $dst . '.old-' . time();
+		if ( ! @rename( $dst, $old ) ) {
+			titancart_prism_rmdir( $tmp );
+			return false;
+		}
+		if ( ! @rename( $tmp, $dst ) ) {
+			@rename( $old, $dst );
+			titancart_prism_rmdir( $tmp );
+			return false;
+		}
+		titancart_prism_rmdir( $old );
+		return true;
+	}
+	if ( ! @rename( $tmp, $dst ) ) {
+		// A concurrent request may have won the race — accept its copy if it is complete.
+		titancart_prism_rmdir( $tmp );
+		return is_file( $dst . '/style.css' );
+	}
+	return true;
+}
+
+/**
+ * When Prism (or a child of it) is the active theme, point the stored root
+ * options at the default theme root. WordPress stores the bundled root as the
+ * RELATIVE `/plugins/titancart/themes`; with the extra root no longer registered
+ * that value would still resolve to the bundled copy while it exists (N+1) and
+ * to nothing at all once it is gone (N+2) — so this rewrite is not optional.
+ */
+function titancart_prism_repoint_roots(): void {
+	$changed = false;
+	foreach ( array( 'stylesheet' => 'stylesheet_root', 'template' => 'template_root' ) as $theme_opt => $root_opt ) {
+		if ( TITANCART_PRISM_SLUG !== get_option( $theme_opt ) ) {
+			continue;
+		}
+		$current = (string) get_option( $root_opt, '' );
+		if ( '' === $current || '/themes' === $current ) {
+			continue;
+		}
+		update_option( $root_opt, '/themes' );
+		$changed = true;
+	}
+	if ( $changed ) {
+		delete_site_transient( 'theme_roots' );
+	}
+}
+
+/**
+ * The migration. Returns true when the wp-content copy is in place (or nothing
+ * is bundled), false when the copy could not be made and the caller must fall
+ * back to registering the bundled root.
+ */
+function titancart_prism_unbundle(): bool {
+	$src = TITANCART_PATH . 'themes/' . TITANCART_PRISM_SLUG;
+	$dst = WP_CONTENT_DIR . '/themes/' . TITANCART_PRISM_SLUG;
+
+	if ( ! is_dir( $src ) ) {
+		return true; // N+2 posture (or dev repo): nothing bundled, nothing to migrate.
+	}
+	if ( TITANCART_VERSION === get_option( TITANCART_PRISM_UNBUNDLED_OPT ) && is_dir( $dst ) ) {
+		return true; // Fast path — already migrated on this plugin version.
+	}
+
+	$src_ver   = titancart_prism_read_version( $src );
+	$need_copy = ! is_file( $dst . '/style.css' )
+		|| version_compare( titancart_prism_read_version( $dst ), $src_ver, '<' );
+
+	if ( $need_copy ) {
+		$themes_root = WP_CONTENT_DIR . '/themes';
+		if ( is_dir( $themes_root ) && ! wp_is_writable( $themes_root ) ) {
+			return false;
+		}
+		if ( ! titancart_prism_copy_dir( $src, $dst ) ) {
+			return false;
+		}
+		delete_site_transient( 'theme_roots' );
+	}
+
+	titancart_prism_repoint_roots();
+	update_option( TITANCART_PRISM_UNBUNDLED_OPT, TITANCART_VERSION, true );
+	return true;
+}
+
+if ( function_exists( 'register_theme_directory' ) && is_dir( TITANCART_PATH . 'themes' ) ) {
+	if ( ! titancart_prism_unbundle() ) {
+		// Copy failed — keep the pre-0.2.17 behaviour so the storefront stays up.
+		register_theme_directory( TITANCART_PATH . 'themes' );
+		if ( '' === get_option( TITANCART_PRISM_UNBUNDLE_NOTICE_OPT, '' ) ) {
+			update_option( TITANCART_PRISM_UNBUNDLE_NOTICE_OPT, '1', false );
+			error_log( 'TitanCart: could not copy the bundled Prism theme into ' . WP_CONTENT_DIR . '/themes — running it from the plugin folder instead (KI-113).' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		}
+	}
+}
+
+// One-time notice for the copy-failed fallback. Both callbacks run after `init`,
+// so translation here is safe (#675). Dismiss stores '2' so it never returns.
+add_action( 'admin_init', function () {
+	if ( isset( $_GET['tc_dismiss_prism_unbundle'] ) && current_user_can( 'manage_options' ) && check_admin_referer( 'tc_dismiss_prism_unbundle' ) ) {
+		update_option( TITANCART_PRISM_UNBUNDLE_NOTICE_OPT, '2', false );
+	}
+} );
+add_action( 'admin_notices', function () {
+	if ( '1' !== get_option( TITANCART_PRISM_UNBUNDLE_NOTICE_OPT, '' ) || ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$dismiss = wp_nonce_url( add_query_arg( 'tc_dismiss_prism_unbundle', '1' ), 'tc_dismiss_prism_unbundle' );
+	echo '<div class="notice notice-warning"><p>'
+		. esc_html__( 'TitanCart could not copy the Prism theme into wp-content/themes because that folder is not writable. Prism is still running from the TitanCart plugin folder for now, but from the next TitanCart release it will only be available as a separate download. Please install TitanCart Prism from market.titancart.io, or make wp-content/themes writable and reload this page.', 'titancart-lite' )
+		. ' <a href="https://market.titancart.io/" target="_blank" rel="noopener">' . esc_html__( 'Get Prism', 'titancart-lite' ) . '</a>'
+		. ' · <a href="' . esc_url( $dismiss ) . '">' . esc_html__( 'Got it', 'titancart-lite' ) . '</a></p></div>';
+} );
+
+// KI-113 N+2 (0.2.20): the Pro package no longer bundles Prism. A site that
+// selected Prism while it was bundled (<0.2.17) and jumped straight past N+1
+// has no wp-content copy to run and WordPress will fall back to a default
+// theme — say so, in the admin, with the fix. No-op everywhere else (both
+// roots checked; the N+1 block above is the writer of the wp-content copy).
+add_action( 'admin_notices', function () {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$selected = in_array( TITANCART_PRISM_SLUG, array( get_option( 'stylesheet' ), get_option( 'template' ) ), true );
+	if ( ! $selected ) {
+		return;
+	}
+	$in_content = is_dir( WP_CONTENT_DIR . '/themes/' . TITANCART_PRISM_SLUG );
+	$in_plugin  = is_dir( TITANCART_PATH . 'themes/' . TITANCART_PRISM_SLUG );
+	if ( $in_content || $in_plugin ) {
+		return;
+	}
+	echo '<div class="notice notice-error"><p>'
+		. esc_html__( 'Your store is set to the TitanCart Prism theme, but Prism is not installed. Since TitanCart 0.2.20 the theme is a separate free download: install it from market.titancart.io (Appearance → Themes → Add New → Upload Theme) and activate it.', 'titancart-lite' )
+		. ' <a href="https://market.titancart.io/product/titancart-prism-theme/" target="_blank" rel="noopener">' . esc_html__( 'Get Prism', 'titancart-lite' ) . '</a></p></div>';
+} );
 
 // ── Debug logging ─────────────────────────────────────────────────────────────
 // To enable WordPress debug logging, add to wp-config.php:
@@ -222,6 +433,49 @@ if ( ! function_exists( 'titancart_product_ribbons_html' ) ) {
      */
     function titancart_product_ribbons_html( $product, ?bool $on_sale = null ): string {
         return \TitanCart\Storefront\ProductRibbons::render( $product, $on_sale );
+    }
+}
+
+// ── Image-set helpers (0.2.27) ────────────────────────────────────────────────
+// The `image_set` settings field type: one Theme Options control that
+// art-directs a picture per device (desktop / tablet / phone image + crop
+// anchor). Themes read it with these three helpers; see
+// \TitanCart\Storefront\ImageSet for the stored shape and the cascade rules.
+
+if ( ! function_exists( 'titancart_image_set' ) ) {
+    /**
+     * Decode + cascade an `image_set` value into per-device slots.
+     *
+     * @param  mixed $value Stored value (JSON, legacy URL, array or '').
+     * @param  array $args  { focus?: string  default crop anchor for a legacy URL }
+     * @return array{has:bool,desktop:array,tablet:array,phone:array}
+     */
+    function titancart_image_set( $value, array $args = [] ): array {
+        return \TitanCart\Storefront\ImageSet::resolve( $value, $args );
+    }
+}
+
+if ( ! function_exists( 'titancart_image_set_picture' ) ) {
+    /**
+     * `<picture>` markup for a resolved image set ('' when empty).
+     *
+     * @param array $set   From titancart_image_set().
+     * @param array $attrs `<img>` attributes; `picture_class` goes on the `<picture>`.
+     */
+    function titancart_image_set_picture( array $set, array $attrs = [] ): string {
+        return \TitanCart\Storefront\ImageSet::picture( $set, $attrs );
+    }
+}
+
+if ( ! function_exists( 'titancart_image_set_css_vars' ) ) {
+    /**
+     * `--{prefix}-pos-d/-t/-p` custom properties for a style="" attribute.
+     *
+     * @param array  $set    From titancart_image_set().
+     * @param string $prefix Custom-property prefix, e.g. 'tct-hero'.
+     */
+    function titancart_image_set_css_vars( array $set, string $prefix ): string {
+        return \TitanCart\Storefront\ImageSet::css_vars( $set, $prefix );
     }
 }
 
@@ -375,6 +629,93 @@ if ( ! function_exists( 'titancart_product_shared_variation_map' ) ) {
         }
 
         return $cache[ $product_id ] = $map;
+    }
+}
+
+if ( ! function_exists( 'titancart_product_shared_variation_prices' ) ) {
+    /**
+     * Per-variant price modifiers of a product's shared-variation axes (S478).
+     *
+     * A shared-variation product has ONE base price; the store owner may give a
+     * chosen variant a modifier (e.g. Size Large +5.00, Small -2.00) on the
+     * product's Attributes tab. It is stored in tc_product_feature_values.value_float
+     * on that product's variant row (the column is unused for variant rows), so
+     * no schema change. Zero / NULL = no modifier. Read by the PDP (price
+     * preview), CartManager::add_item() (unit price) and the cart line display.
+     *
+     * Memoized per-request per product_id.
+     *
+     * @param  int $product_id
+     * @return array<int,array<int,float>>  feature_id => [ variant_id => modifier ]
+     *                                      (only non-zero modifiers are listed).
+     */
+    function titancart_product_shared_variation_prices( int $product_id ): array {
+        static $cache = [];
+
+        if ( $product_id <= 0 ) {
+            return [];
+        }
+        if ( array_key_exists( $product_id, $cache ) ) {
+            return $cache[ $product_id ];
+        }
+
+        $db   = titancart_db();
+        // S478 (Sean): a product's own amount (value_float, may be 0 to opt out)
+        // wins; otherwise the choice's site-wide amount applies when the attribute
+        // has "site-wide prices" switched on (features.global_prices = 1).
+        $rows = $db->getArray(
+            "SELECT fv.feature_id, fv.variant_id, fv.value_float, v.price_modifier, f.global_prices
+             FROM {$db->table( 'product_feature_values' )} fv
+             JOIN {$db->table( 'product_features' )} f ON f.id = fv.feature_id
+             LEFT JOIN {$db->table( 'product_feature_variants' )} v ON v.id = fv.variant_id
+             WHERE fv.product_id = ?i
+               AND f.purpose = ?s
+               AND fv.variant_id IS NOT NULL
+               AND fv.variant_id > 0",
+            $product_id,
+            'variation_shared'
+        );
+
+        $map = [];
+        foreach ( $rows ?: [] as $r ) {
+            $fid = (int) $r['feature_id'];
+            $vid = (int) $r['variant_id'];
+            if ( $fid <= 0 || $vid <= 0 ) {
+                continue;
+            }
+            $mod = null;
+            if ( $r['value_float'] !== null && $r['value_float'] !== '' ) {
+                $mod = (float) $r['value_float'];
+            } elseif ( ! empty( $r['global_prices'] ) && $r['price_modifier'] !== null && $r['price_modifier'] !== '' ) {
+                $mod = (float) $r['price_modifier'];
+            }
+            if ( null !== $mod && 0.0 !== round( $mod, 4 ) ) {
+                $map[ $fid ][ $vid ] = round( $mod, 4 );
+            }
+        }
+
+        return $cache[ $product_id ] = $map;
+    }
+}
+
+if ( ! function_exists( 'titancart_shared_variation_modifier_total' ) ) {
+    /**
+     * Sum of the modifiers for a chosen set of shared variants (S478).
+     *
+     * @param  int              $product_id
+     * @param  array<int,int>   $chosen  feature_id => variant_id (cart meta shared_variants).
+     * @return float
+     */
+    function titancart_shared_variation_modifier_total( int $product_id, array $chosen ): float {
+        $prices = titancart_product_shared_variation_prices( $product_id );
+        if ( empty( $prices ) || empty( $chosen ) ) {
+            return 0.0;
+        }
+        $total = 0.0;
+        foreach ( $chosen as $fid => $vid ) {
+            $total += (float) ( $prices[ (int) $fid ][ (int) $vid ] ?? 0 );
+        }
+        return round( $total, 4 );
     }
 }
 

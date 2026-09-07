@@ -148,6 +148,11 @@ class BestsellersExtension {
         $where = "p.status = 'active' AND p.parent_id = 0 AND p.deleted_at IS NULL AND p.sales_count >= ?i";
         $args  = [ $min_sales ];
 
+        // KI-121 (0.2.27): storefront listing — collapse "display as a single
+        // product" groups to their representative (roadmap #15). Bound-free
+        // fragment, so the positional $args stay untouched.
+        $where .= ' AND ' . \TitanCart\Modules\Products\ProductRepository::single_group_exclusion_sql( 'p' );
+
         // Period filter
         if ( $period === 'today' ) {
             $where .= " AND p.updated_at >= CURDATE()";
@@ -172,6 +177,9 @@ class BestsellersExtension {
             ...$args
         );
 
+        // KI-121 (0.2.27): representative rows take the group's display name.
+        $rows = \TitanCart\Modules\Products\ProductRepository::attach_group_single_display( $rows );
+
         return self::apply_effective_prices( self::attach_images( $db, $rows ) );
     }
 
@@ -187,6 +195,9 @@ class BestsellersExtension {
 
         $min_discount = (int) $s['final_sale_from']; // e.g. 40 = 40%
 
+        // KI-121 (0.2.27): same single-display collapse as get_bestsellers().
+        $single_excl = \TitanCart\Modules\Products\ProductRepository::single_group_exclusion_sql( 'p' );
+
         $rows = $db->getArray(
             "SELECT p.id, p.slug, p.sku, p.price, p.list_price, p.sales_count,
                     p.stock_quantity, p.stock_status, p.rating_avg, p.rating_count,
@@ -201,10 +212,13 @@ class BestsellersExtension {
                AND p.list_price > 0
                AND p.list_price > p.price
                AND ROUND((1 - p.price / p.list_price) * 100, 0) >= ?i
+               AND {$single_excl}
              ORDER BY discount_pct DESC
              LIMIT ?i",
             $min_discount, $limit
         );
+
+        $rows = \TitanCart\Modules\Products\ProductRepository::attach_group_single_display( $rows );
 
         return self::apply_effective_prices( self::attach_images( $db, $rows ) );
     }

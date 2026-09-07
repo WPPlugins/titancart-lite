@@ -171,7 +171,7 @@ class FeaturesController {
         $group  = $request->get_param( 'group' );
 
         $sql = "SELECT f.id, f.parent_id, f.type AS feature_type, f.filter_type, f.purpose, f.feature_code,
-                       f.position, f.filterable, f.compareable, f.show_on_pdp, f.sort_mode, f.status,
+                       f.position, f.filterable, f.compareable, f.show_on_pdp, f.sort_mode, f.global_prices, f.status,
                        ft.name, ft.description AS feature_description
                 FROM {$this->t('product_features')} f
                 LEFT JOIN {$this->t('product_feature_translations')} ft
@@ -234,6 +234,7 @@ class FeaturesController {
             'compareable' => ! empty( $body['compareable'] ) ? 1 : 0,
             'show_on_pdp' => array_key_exists( 'show_on_pdp', $body ) ? ( ! empty( $body['show_on_pdp'] ) ? 1 : 0 ) : 1,
             'sort_mode'   => FeatureValueOrder::normalize( $body['sort_mode'] ?? FeatureValueOrder::MANUAL ),
+            'global_prices' => ! empty( $body['global_prices'] ) ? 1 : 0,
             'status'      => ( $body['status'] ?? 'active' ) === 'disabled' ? 'disabled' : 'active',
         ] );
 
@@ -267,6 +268,7 @@ class FeaturesController {
         if ( isset( $body['compareable'] ) )   $update['compareable'] = ! empty( $body['compareable'] ) ? 1 : 0;
         if ( array_key_exists( 'show_on_pdp', $body ) ) $update['show_on_pdp'] = ! empty( $body['show_on_pdp'] ) ? 1 : 0;
         if ( isset( $body['sort_mode'] ) )     $update['sort_mode']   = FeatureValueOrder::normalize( $body['sort_mode'] );
+        if ( array_key_exists( 'global_prices', $body ) ) $update['global_prices'] = ! empty( $body['global_prices'] ) ? 1 : 0;
         if ( isset( $body['status'] ) )        $update['status']      = $body['status'] === 'disabled' ? 'disabled' : 'active';
 
         if ( $update ) {
@@ -318,7 +320,11 @@ class FeaturesController {
         $db->delete( 'product_feature_categories',   [ 'feature_id' => $id ] );
         $db->delete( 'product_features',             [ 'id'         => $id ] );
 
-        return new WP_REST_Response( [ 'success' => true ] );
+        // KI-124 (S478): variation groups built on this attribute lose the axis;
+        // a group with no axis left is disbanded (members stay as products).
+        $healed = \TitanCart\Modules\Products\ProductRepository::heal_groups_for_deleted_feature( $id );
+
+        return new WP_REST_Response( [ 'success' => true, 'groups' => $healed ] );
     }
 
     // ── Variants ──────────────────────────────────────────────────────────────
@@ -333,7 +339,7 @@ class FeaturesController {
         $order = FeatureValueOrder::clause_for_mode( $mode, 'v', 'vt' );
 
         $rows = $db->getArray(
-            "SELECT v.id, v.color_hex, v.position, v.status, vt.name
+            "SELECT v.id, v.color_hex, v.price_modifier, v.position, v.status, vt.name
              FROM {$this->t('product_feature_variants')} v
              LEFT JOIN {$this->t('product_feature_variant_translations')} vt
                 ON vt.variant_id = v.id AND vt.language_code = 'en'
@@ -355,6 +361,8 @@ class FeaturesController {
             $k = mb_strtolower( trim( (string) ( $r['name'] ?? '' ) ) );
             $r['position']     = (int) $r['position'];
             $r['is_duplicate'] = ( $k !== '' && ( $seen[ $k ] ?? 0 ) > 1 );
+            // S478: site-wide price change (NULL = none) as a plain number or null.
+            $r['price_modifier'] = ( $r['price_modifier'] === null || $r['price_modifier'] === '' ) ? null : (float) $r['price_modifier'];
         }
         unset( $r );
 
@@ -414,6 +422,11 @@ class FeaturesController {
                 'position'   => (int) ( $v['position'] ?? $i ),
                 'status'     => 'active',
             ];
+            // S478: site-wide price change — blank / null clears it, a number sets it.
+            if ( array_key_exists( 'price_modifier', $v ) ) {
+                $pm = $v['price_modifier'];
+                $row['price_modifier'] = ( $pm === null || $pm === '' || ! is_numeric( $pm ) ) ? null : round( (float) $pm, 4 );
+            }
 
             if ( $vid ) {
                 $db->update( 'product_feature_variants', $row, [ 'id' => $vid ] );
@@ -568,6 +581,9 @@ class FeaturesController {
             // No same-name sibling: the assignments have nowhere to go. Remove the
             // dangling rows rather than leaving orphans that point at a dead id.
             $moved['dropped_values'] = (int) $db->delete( 'product_feature_values', [ 'variant_id' => $vid ] );
+            // KI-124 (S478): group members whose combination named this choice
+            // can no longer be told apart — they leave the group.
+            $moved['group_products'] = (int) \TitanCart\Modules\Products\ProductRepository::heal_groups_for_deleted_variant( $feature_id, $vid )['members_touched'];
         }
 
         $db->delete( 'product_feature_variant_translations', [ 'variant_id' => $vid ] );

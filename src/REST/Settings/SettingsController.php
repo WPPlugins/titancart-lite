@@ -180,6 +180,12 @@ class SettingsController extends WP_REST_Controller {
         // Flush SettingsService cache so subsequent reads see the new values.
         SettingsService::flush( $section );
 
+        // KI-113 N+2 (S474): let the active theme / extensions react to a save
+        // (Prism drops its update-check cache when its licence key changes).
+        // Keys only — never the values: a payment-gateway secret must not ride
+        // an action every hooked callback can read.
+        do_action( 'titancart_settings_saved', $section, array_map( 'sanitize_key', array_keys( $body ) ) );
+
         // When the active storefront preset changes (Theme Options page or the
         // dev preset switcher — both PUT the `theme_options` section), sync the
         // global product image shape to the newly selected preset's designed
@@ -269,6 +275,21 @@ class SettingsController extends WP_REST_Controller {
                 // Media picker yields a URL; store it sanitized. Empty clears it.
                 $value = trim( (string) $value );
                 return $value === '' ? '' : esc_url_raw( $value );
+
+            case 'image_set':
+                // Per-device art direction (0.2.27): one image + crop anchor for
+                // desktop / tablet / phone, stored as compact JSON. The client
+                // sends the JSON string (or an object); a plain URL — the value a
+                // field carried while it was still type 'image' — is accepted as
+                // the desktop image so a schema can change type in place with no
+                // migration. All three blank → '' (clears the field).
+                // KI-127 (0.2.28): a plain URL takes the field's `focus_default`
+                // (the theme's historical anchor) so a no-change save persists
+                // what the storefront already renders instead of 'center'.
+                return \TitanCart\Storefront\ImageSet::sanitize(
+                    $value,
+                    (string) ( $field['focus_default'] ?? '' )
+                );
 
             case 'multiselect':
                 // Checkbox-list control (e.g. the Prism Theme Options category
@@ -608,6 +629,16 @@ class SettingsController extends WP_REST_Controller {
             [ 'value' => 'default', 'label' => 'Default' ],
         ] );
 
+        // S472: the theme decides which preset a fresh install lands on (Prism →
+        // 'apparel'; Indigo is dev-only until finished). Must be one of the
+        // advertised options, else fall back to the first option so the select
+        // never shows a value the picker can't display.
+        $default_preset = sanitize_key( (string) apply_filters( 'titancart_theme_options_default_preset', 'default' ) );
+        $option_values  = array_map( static fn( $o ) => (string) ( $o['value'] ?? '' ), (array) $preset_options );
+        if ( ! in_array( $default_preset, $option_values, true ) ) {
+            $default_preset = (string) ( $option_values[0] ?? 'default' );
+        }
+
         $preset_groups = apply_filters( 'titancart_theme_options_schema', [] );
         if ( ! is_array( $preset_groups ) ) {
             $preset_groups = [];
@@ -617,13 +648,17 @@ class SettingsController extends WP_REST_Controller {
             [
                 'id'     => 'active',
                 'title'  => 'Active Theme',
-                'fields' => [
-                    [ 'key' => 'active_preset', 'label' => 'Active preset', 'type' => 'select', 'default' => 'default',
+                // KI-113 N+2 (S474): the active theme may append controls to THIS
+                // panel (not just per-preset groups) — Prism uses it for its free
+                // update-channel licence key. Same producer→consumer contract as
+                // the schema filter: well-formed field arrays only.
+                'fields' => array_values( array_filter( (array) apply_filters( 'titancart_theme_options_active_fields', [
+                    [ 'key' => 'active_preset', 'label' => 'Active preset', 'type' => 'select', 'default' => $default_preset,
                       'hint' => 'The storefront design preset applied by the active theme. Selecting one opens its settings below.',
                       'options' => $preset_options ],
                     [ 'key' => 'accent_override', 'label' => 'Accent color override', 'type' => 'text', 'default' => '',
                       'hint' => 'Optional. A hex color such as #2563EB that overrides the preset brand/accent. Leave blank to use the preset default.' ],
-                ],
+                ] ), static fn( $f ) => is_array( $f ) && ! empty( $f['key'] ) ) ),
             ],
         ];
 

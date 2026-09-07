@@ -811,7 +811,12 @@ body.admin-bar .tc-nav {
     border: 1px solid var(--tct-border, #e5e5e5);
     border-radius: 10px;
     box-shadow: var(--tct-shadow, 0 8px 30px rgba(0,0,0,0.12));
-    z-index: 1000;
+    /* 0.2.28 (KI-131): was 1000 — below Bootstrap `.sticky-top` (1020) and the
+       themes' sticky navbars (1030), so any layout that puts the search in a
+       row ABOVE a sticky nav (All in a Basket) had the nav paint over the
+       results. 1035 clears sticky/fixed and stays under offcanvas (1040) and
+       modals (1050+). */
+    z-index: 1035;
     overflow: hidden;
     max-height: 420px;
     overflow-y: auto;

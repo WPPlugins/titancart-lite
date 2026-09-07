@@ -2077,6 +2077,61 @@ class ImportService {
 		] );
 	}
 
+	// ── Remote image sideload (shared) ───────────────────────────────────────
+
+	/**
+	 * Download a remote image and register it in the WP Media Library.
+	 *
+	 * The ONLY remote-fetch → media path in the plugin (S470 survey #4). Other
+	 * importers (the Prism demo importer) call THROUGH this method so the
+	 * `download_url(` tripwire literal never leaves this file.
+	 *
+	 * @param  string $url   Absolute http(s) URL of the image.
+	 * @param  array  $meta  Optional: title, alt, filename (override basename).
+	 * @return int|\WP_Error  New attachment id, or WP_Error on download/sideload failure.
+	 */
+	public function sideloadRemoteImage( string $url, array $meta = [] ) {
+		if ( strpos( $url, 'http://' ) !== 0 && strpos( $url, 'https://' ) !== 0 ) {
+			return new \WP_Error( 'tc_sideload_bad_url', 'Image source must be an absolute http(s) URL.' );
+		}
+		if ( ! function_exists( 'media_handle_sideload' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+			require_once ABSPATH . 'wp-admin/includes/media.php';
+			require_once ABSPATH . 'wp-admin/includes/image.php';
+		}
+
+		$tmp_file = download_url( $url, 30 );
+		if ( is_wp_error( $tmp_file ) ) {
+			return $tmp_file;
+		}
+		$filename = trim( (string) ( $meta['filename'] ?? '' ) );
+		if ( '' === $filename ) {
+			$filename = basename( (string) wp_parse_url( $url, PHP_URL_PATH ) ) ?: 'import-image.jpg';
+		}
+
+		$post_data = [];
+		if ( ! empty( $meta['title'] ) ) {
+			$post_data['post_title'] = sanitize_text_field( (string) $meta['title'] );
+		}
+
+		$attachment_id = media_handle_sideload(
+			[ 'name' => sanitize_file_name( $filename ), 'tmp_name' => $tmp_file ],
+			0,
+			null,
+			$post_data
+		);
+		if ( is_wp_error( $attachment_id ) ) {
+			if ( file_exists( $tmp_file ) ) {
+				wp_delete_file( $tmp_file );
+			}
+			return $attachment_id;
+		}
+		if ( ! empty( $meta['alt'] ) ) {
+			update_post_meta( (int) $attachment_id, '_wp_attachment_image_alt', sanitize_text_field( (string) $meta['alt'] ) );
+		}
+		return (int) $attachment_id;
+	}
+
 	// ── Product image importer ────────────────────────────────────────────────
 
 	/**
@@ -2087,6 +2142,8 @@ class ImportService {
 	 *
 	 * Each image is sideloaded into the WP Media Library, then linked via
 	 * tc_product_images (product_id, wp_attachment_id, position, is_main).
+	 * Remote URLs go through sideloadRemoteImage(); local files are copied to
+	 * a tmp file and sideloaded here.
 	 */
 	private function importProductImages( int $product_id, string $images_raw, array $settings ): void {
 		global $wpdb;
@@ -2129,12 +2186,11 @@ class ImportService {
 
 			try {
 				if ( $is_url ) {
-					// Download remote URL to tmp
-					$tmp_file = download_url( $src, 30 );
-					if ( is_wp_error( $tmp_file ) ) {
-						continue; // download failed, skip
+					// Remote URL — shared sideload path (returns a ready attachment).
+					$attachment_id = $this->sideloadRemoteImage( $src );
+					if ( is_wp_error( $attachment_id ) ) {
+						continue; // download/sideload failed, skip
 					}
-					$filename = basename( wp_parse_url( $src, PHP_URL_PATH ) ) ?: 'import-image.jpg';
 				} else {
 					// Local filename — copy from images directory to tmp. basename()
 					// confines the lookup to the configured directory.
@@ -2152,19 +2208,19 @@ class ImportService {
 						wp_delete_file( $tmp_file );
 						continue;
 					}
-				}
 
-				// Sideload into WP Media Library
-				$file_array = [
-					'name'     => sanitize_file_name( $filename ),
-					'tmp_name' => $tmp_file,
-				];
+					// Sideload into WP Media Library
+					$file_array = [
+						'name'     => sanitize_file_name( $filename ),
+						'tmp_name' => $tmp_file,
+					];
 
-				$attachment_id = media_handle_sideload( $file_array, 0 );
+					$attachment_id = media_handle_sideload( $file_array, 0 );
 
-				if ( is_wp_error( $attachment_id ) ) {
-					wp_delete_file( $tmp_file );
-					continue;
+					if ( is_wp_error( $attachment_id ) ) {
+						wp_delete_file( $tmp_file );
+						continue;
+					}
 				}
 
 				// Check this attachment isn't already linked to this product

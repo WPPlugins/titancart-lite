@@ -22,6 +22,15 @@
  *   POST   /export/generate            Generate CSV and return download URL
  *   GET    /export/download/{job_id}   (future — currently generate returns URL directly)
  *
+ *   Prism demo system (DEMO_IMPORT_PLAN.md, S471):
+ *   GET    /export/demo/presets        Presets exportable from this (source) store
+ *   POST   /export/demo                Build hosted package(s) { presets: [] }
+ *   GET    /demo/status                Installed preset, lock state, counts, job
+ *   POST   /demo/install               { url, force? } → creates the stepped job
+ *   POST   /demo/step                  Run the next slice; poll until done/error
+ *   POST   /demo/remove                Remove the installed demo (both layers)
+ *   POST   /demo/clear-sample-data     Remove generated customers/orders/reviews only
+ *
  * All routes require manage_options capability.
  *
  * @package TitanCart\REST\ImportExport
@@ -31,6 +40,8 @@ namespace TitanCart\REST\ImportExport;
 
 use TitanCart\Modules\ImportExport\ImportService;
 use TitanCart\Modules\ImportExport\ExportService;
+use TitanCart\Modules\ImportExport\DemoExportService;
+use TitanCart\Modules\ImportExport\DemoImportService;
 use TitanCart\Core\LogService;
 
 defined( 'ABSPATH' ) || exit;
@@ -114,6 +125,70 @@ class ImportExportController {
 				'columns' => [ 'required' => false, 'type' => 'array', 'default' => [] ],
 				'filters' => [ 'required' => false, 'type' => 'object', 'default' => [] ],
 			],
+		] );
+
+		// ── Demo packages (Prism demo importer — DEMO_IMPORT_PLAN.md) ───────────
+		// Source-store side: builds the hosted per-preset package(s) that
+		// market.titancart.io/demos/ serves. Run on the demo source store only.
+
+		register_rest_route( self::NAMESPACE, '/export/demo/presets', [
+			'methods'             => 'GET',
+			'callback'            => [ $this, 'demoPresets' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/export/demo', [
+			'methods'             => 'POST',
+			'callback'            => [ $this, 'demoExport' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+			'args'                => [
+				// [] or omitted = every preset discovered in theme_options.
+				'presets' => [ 'required' => false, 'type' => 'array', 'default' => [] ],
+			],
+		] );
+
+		// Store side: install / switch / remove a demo package (Prism 0.2.0 buttons).
+		register_rest_route( self::NAMESPACE, '/demo/status', [
+			'methods'             => 'GET',
+			'callback'            => [ $this, 'demoStatus' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/demo/manifest', [
+			'methods'             => 'GET',
+			'callback'            => [ $this, 'demoManifest' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+			'args'                => [
+				'url' => [ 'required' => true, 'type' => 'string' ],
+			],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/demo/install', [
+			'methods'             => 'POST',
+			'callback'            => [ $this, 'demoInstall' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+			'args'                => [
+				'url'   => [ 'required' => true, 'type' => 'string' ],
+				'force' => [ 'required' => false, 'type' => 'boolean', 'default' => false ],
+			],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/demo/step', [
+			'methods'             => 'POST',
+			'callback'            => [ $this, 'demoStep' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/demo/remove', [
+			'methods'             => 'POST',
+			'callback'            => [ $this, 'demoRemove' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+		] );
+
+		register_rest_route( self::NAMESPACE, '/demo/clear-sample-data', [
+			'methods'             => 'POST',
+			'callback'            => [ $this, 'demoClearSample' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
 		] );
 
 		// ── Flat aliases (tester / external compat) ────────────────────────────
@@ -318,6 +393,144 @@ class ImportExportController {
 			] );
 
 			return new \WP_REST_Response( $result, 200 );
+		} catch ( \Throwable $e ) {
+			return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
+		}
+	}
+
+	/**
+	 * GET /export/demo/presets — preset ids exportable from this store.
+	 */
+	public function demoPresets( \WP_REST_Request $request ): \WP_REST_Response {
+		return new \WP_REST_Response( [ 'presets' => ( new DemoExportService() )->discoverPresets() ], 200 );
+	}
+
+	/**
+	 * POST /export/demo — build package(s). Body: { presets: ['apparel', ...] }
+	 * or an empty list for every discoverable preset. Returns per-preset
+	 * results (zip path/url + counts) or an error string per failed preset.
+	 */
+	public function demoExport( \WP_REST_Request $request ): \WP_REST_Response {
+		$svc     = new DemoExportService();
+		$presets = array_values( array_filter( array_map( 'sanitize_key', (array) ( $request->get_param( 'presets' ) ?: [] ) ) ) );
+		if ( empty( $presets ) ) {
+			$presets = $svc->discoverPresets();
+		}
+		if ( empty( $presets ) ) {
+			return new \WP_REST_Response( [ 'error' => 'No presets found in theme_options on this store.' ], 422 );
+		}
+
+		// Package builds copy every image; give the request room.
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 600 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best-effort on hosts that disallow it.
+		}
+
+		$results = $svc->exportPresets( $presets );
+
+		$ok = array_filter( $results, fn( $r ) => empty( $r['error'] ) );
+		LogService::info( 'general', 'create', 'Demo packages exported: ' . implode( ', ', array_keys( $ok ) ), [
+			'object_type' => 'demo_export',
+			'presets'     => $presets,
+		] );
+
+		return new \WP_REST_Response( [ 'results' => $results ], 200 );
+	}
+
+	/** GET /demo/status — installed preset, lock state + reasons, log counts, active job. */
+	public function demoStatus( \WP_REST_Request $request ): \WP_REST_Response {
+		return new \WP_REST_Response( ( new DemoImportService() )->status(), 200 );
+	}
+
+	/**
+	 * GET /demo/manifest?url= — server-side fetch of the hosted demos index
+	 * (no CORS needed on market). Shape returned to the SPA:
+	 *   { presets: { <id>: { package_url, label?, version?, products? } } }
+	 * Relative `package` paths in the index resolve against the index URL.
+	 * Cached 10 minutes per URL.
+	 */
+	public function demoManifest( \WP_REST_Request $request ): \WP_REST_Response {
+		$url = esc_url_raw( (string) $request->get_param( 'url' ) );
+		if ( ! preg_match( '#^https://#i', $url ) ) {
+			return new \WP_REST_Response( [ 'error' => 'Manifest URL must be https.' ], 422 );
+		}
+		$cache_key = 'titancart_demo_manifest_' . md5( $url );
+		$cached    = get_transient( $cache_key );
+		if ( is_array( $cached ) ) {
+			return new \WP_REST_Response( $cached, 200 );
+		}
+		$resp = wp_remote_get( $url, [ 'timeout' => 20 ] );
+		if ( is_wp_error( $resp ) || 200 !== (int) wp_remote_retrieve_response_code( $resp ) ) {
+			return new \WP_REST_Response( [ 'presets' => [], 'error' => 'Demo index unavailable.' ], 200 );
+		}
+		$idx  = json_decode( wp_remote_retrieve_body( $resp ), true );
+		$base = rtrim( dirname( $url ), '/' ) . '/';
+		$out  = [ 'presets' => [] ];
+		foreach ( (array) ( $idx['presets'] ?? [] ) as $id => $entry ) {
+			$id = sanitize_key( (string) $id );
+			if ( '' === $id || ! is_array( $entry ) || empty( $entry['package'] ) ) {
+				continue;
+			}
+			$pkg = (string) $entry['package'];
+			$out['presets'][ $id ] = [
+				'package_url' => preg_match( '#^https://#i', $pkg ) ? $pkg : $base . ltrim( $pkg, '/' ),
+				'label'       => sanitize_text_field( (string) ( $entry['label'] ?? '' ) ),
+				'version'     => sanitize_text_field( (string) ( $entry['version'] ?? '' ) ),
+				'products'    => (int) ( $entry['products'] ?? 0 ),
+			];
+		}
+		set_transient( $cache_key, $out, 10 * MINUTE_IN_SECONDS );
+		return new \WP_REST_Response( $out, 200 );
+	}
+
+	/**
+	 * POST /demo/install { url, force? } — fetch the package, dirty-check
+	 * (unless force), and create the client-stepped job. The UI then calls
+	 * /demo/step until status is 'done' or 'error'.
+	 */
+	public function demoInstall( \WP_REST_Request $request ): \WP_REST_Response {
+		try {
+			$job = ( new DemoImportService() )->startInstall(
+				esc_url_raw( (string) $request->get_param( 'url' ) ),
+				(bool) $request->get_param( 'force' )
+			);
+			LogService::info( 'general', 'create', 'Demo install started: ' . $job['preset'], [ 'object_type' => 'demo_import', 'preset' => $job['preset'] ] );
+			return new \WP_REST_Response( $job, 200 );
+		} catch ( \Throwable $e ) {
+			return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
+		}
+	}
+
+	/** POST /demo/step — run the next slice of the active job. */
+	public function demoStep( \WP_REST_Request $request ): \WP_REST_Response {
+		if ( function_exists( 'set_time_limit' ) ) {
+			@set_time_limit( 120 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- best-effort; a chunk sideloads several images.
+		}
+		return new \WP_REST_Response( ( new DemoImportService() )->step(), 200 );
+	}
+
+	/** POST /demo/remove — remove the installed demo entirely (both layers). */
+	public function demoRemove( \WP_REST_Request $request ): \WP_REST_Response {
+		$svc    = new DemoImportService();
+		$status = $svc->status();
+		if ( empty( $status['installed']['preset'] ) ) {
+			return new \WP_REST_Response( [ 'error' => 'No demo is installed.' ], 422 );
+		}
+		try {
+			$removed = $svc->remove( (string) $status['installed']['preset'] );
+			LogService::info( 'general', 'delete', 'Demo removed: ' . $status['installed']['preset'], [ 'object_type' => 'demo_import', 'removed' => $removed ] );
+			return new \WP_REST_Response( [ 'removed' => $removed, 'status' => $svc->status() ], 200 );
+		} catch ( \Throwable $e ) {
+			return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
+		}
+	}
+
+	/** POST /demo/clear-sample-data — drop generated customers/orders/reviews only. */
+	public function demoClearSample( \WP_REST_Request $request ): \WP_REST_Response {
+		$svc = new DemoImportService();
+		try {
+			$removed = $svc->clearSampleData();
+			LogService::info( 'general', 'delete', 'Demo sample data cleared', [ 'object_type' => 'demo_import', 'removed' => $removed ] );
+			return new \WP_REST_Response( [ 'removed' => $removed, 'status' => $svc->status() ], 200 );
 		} catch ( \Throwable $e ) {
 			return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
 		}
