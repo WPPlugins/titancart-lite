@@ -396,7 +396,12 @@ class CartController extends WP_REST_Controller {
             sanitize_text_field( $request->get_param( 'recipient_name' ) ?? '' ),
             sanitize_email( $request->get_param( 'recipient_email' ) ?? '' ),
             sanitize_text_field( $request->get_param( 'sender_name' ) ?? '' ),
-            sanitize_textarea_field( $request->get_param( 'message' ) ?? '' )
+            sanitize_textarea_field( $request->get_param( 'message' ) ?? '' ),
+            null,
+            // S491 (#23): physical card + delivery mode; validated + clamped
+            // against Settings → Gift Cards inside the manager.
+            sanitize_key( (string) ( $request->get_param( 'gc_type' ) ?? 'digital' ) ),
+            sanitize_key( (string) ( $request->get_param( 'gc_delivery' ) ?? '' ) )
         );
         $status = ! empty( $result['success'] ) ? 200 : 400;
         return new WP_REST_Response( $result, $status );

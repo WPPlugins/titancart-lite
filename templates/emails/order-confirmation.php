@@ -88,6 +88,11 @@ if ( $tc_invoice_url ) : ?>
     <tbody>
         <?php foreach ( $items as $item ) :
             $line_total = isset( $item['total'] ) ? $item['total'] : ( $item['line_total'] ?? 0 );
+            // S491 (#23): physical gift card — the in-store-only warning rides the
+            // order email too, so nobody waits for a code.
+            $_em_meta = $item['meta'] ?? null;
+            if ( is_string( $_em_meta ) ) { $_em_meta = json_decode( $_em_meta, true ); }
+            $_em_phys = is_array( $_em_meta ) && ( $_em_meta['item_type'] ?? '' ) === 'gift_card' && ( $_em_meta['gc_type'] ?? 'digital' ) === 'physical';
         ?>
         <tr>
             <td>
@@ -96,6 +101,12 @@ if ( $tc_invoice_url ) : ?>
                     <br><span style="font-size:11px;color:#5A6270;">
                         <?php echo esc_html( implode( ', ', array_map( fn( $o ) => $o['option_name'] . ': ' . $o['variant_name'], $item['options'] ) ) ); ?>
                     </span>
+                <?php endif; ?>
+                <?php if ( $_em_phys ) :
+                    $_em_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                        ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                ?>
+                    <br><span style="display:inline-block;margin-top:6px;font-size:11px;line-height:1.4;color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:4px;padding:5px 8px;">&#9888;&#65039; <?php echo esc_html( $_em_warn ); ?></span>
                 <?php endif; ?>
             </td>
             <td style="text-align:center;"><?php echo (int) $item['quantity']; ?></td>

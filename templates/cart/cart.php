@@ -204,6 +204,15 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
                           "<?php echo esc_html( $_gc_meta['message'] ); ?>"
                         </span>
                       <?php endif; ?>
+                      <?php if ( ( $_gc_meta['gc_type'] ?? 'digital' ) === 'physical' ) :
+                          // S491 (#23): in-store-only warning on the physical card line.
+                          $_gc_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                              ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                      ?>
+                        <span class="tc-cartpage__gc-warning" style="display:block;color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:6px;font-size:11px;line-height:1.4;padding:6px 8px;margin-top:6px;max-width:320px;">
+                          ⚠️ <?php echo esc_html( $_gc_warn ); ?>
+                        </span>
+                      <?php endif; ?>
                     <?php else : ?>
                     <a href="<?php echo esc_url( $product_url ); ?>" class="tc-cartpage__item-name">
                       <?php echo esc_html( $name ); ?>

@@ -123,7 +123,10 @@ class AddressValidator {
         if ( $ship_to_different_address ) {
             $shipping = [
                 'first_name' => sanitize_text_field( $data['shipping_first_name'] ?? '' ),
-                'last_name'  => sanitize_text_field( $data['billing_last_name']   ?? '' ),
+                // KI-146 (S491): read the SHIPPING last name — this copied the billing
+                // last name for every ship-to-different-address order, so a gift
+                // shipped to "Aunt May" was addressed to "Aunt <buyer's surname>".
+                'last_name'  => sanitize_text_field( $data['shipping_last_name']  ?? '' ),
                 'company'    => sanitize_text_field( $data['shipping_company']    ?? '' ),
                 'address_1'  => sanitize_text_field( $data['shipping_address_1']  ?? '' ),
                 'address_2'  => sanitize_text_field( $data['shipping_address_2']  ?? '' ),

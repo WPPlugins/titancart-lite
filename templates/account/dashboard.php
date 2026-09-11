@@ -807,6 +807,20 @@ $_acct_section_label  = ! empty( $logged_in ) && $section !== 'dashboard'
                                         ?>
                                     </small>
                                 <?php endif; ?>
+                                <?php
+                                // S491 (#23): physical gift card — never a code; the order's
+                                // shipping / pickup status IS the delivery status.
+                                $_od_gc_meta = $_item['meta'] ?? null;
+                                if ( is_string( $_od_gc_meta ) ) { $_od_gc_meta = json_decode( $_od_gc_meta, true ); }
+                                if ( is_array( $_od_gc_meta ) && ( $_od_gc_meta['item_type'] ?? '' ) === 'gift_card' && ( $_od_gc_meta['gc_type'] ?? 'digital' ) === 'physical' ) :
+                                    $_od_gc_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                                        ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                                ?>
+                                    <br><small style="display:inline-block;margin-top:6px;color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:4px;padding:5px 8px;line-height:1.4;">⚠️ <?php echo esc_html( $_od_gc_warn ); ?>
+                                    <?php echo ( $_od_gc_meta['gc_delivery'] ?? '' ) === 'pickup'
+                                        ? esc_html__( 'Pick it up in store — we will let you know when it is ready.', 'titancart-lite' )
+                                        : esc_html__( 'It ships with this order — see the shipping status above.', 'titancart-lite' ); ?></small>
+                                <?php endif; ?>
                             </div>
                         </td>
                         <td style="text-align:center;"><?php echo (int) ( $_item['quantity'] ?? 0 ); ?></td>

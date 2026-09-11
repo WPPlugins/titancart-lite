@@ -78,6 +78,11 @@ $my_orders_url = get_permalink() ?: home_url( '/my-orders/' );
         <tbody>
             <?php foreach ( $items as $item ) :
                 $line_total = isset( $item['total'] ) ? $item['total'] : ( $item['line_total'] ?? 0 );
+                // S491 (#23): physical gift card — never a code; the order's own
+                // shipping / pickup status (shown above) is the delivery status.
+                $_od_meta = $item['meta'] ?? null;
+                if ( is_string( $_od_meta ) ) { $_od_meta = json_decode( $_od_meta, true ); }
+                $_od_phys = is_array( $_od_meta ) && ( $_od_meta['item_type'] ?? '' ) === 'gift_card' && ( $_od_meta['gc_type'] ?? 'digital' ) === 'physical';
             ?>
             <tr>
                 <td>
@@ -89,6 +94,15 @@ $my_orders_url = get_permalink() ?: home_url( '/my-orders/' );
                         <br><small class="tc-muted">
                             <?php echo esc_html( implode( ', ', array_map( fn( $o ) => $o['option_name'] . ': ' . $o['variant_name'], $item['options'] ) ) ); ?>
                         </small>
+                    <?php endif; ?>
+                    <?php if ( $_od_phys ) :
+                        $_od_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                            ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                    ?>
+                        <br><small style="display:inline-block;margin-top:6px;color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:4px;padding:5px 8px;line-height:1.4;">⚠️ <?php echo esc_html( $_od_warn ); ?>
+                        <?php echo ( $_od_meta['gc_delivery'] ?? '' ) === 'pickup'
+                            ? esc_html__( 'Pick it up in store — we will let you know when it is ready.', 'titancart-lite' )
+                            : esc_html__( 'It ships with this order — see the shipping status above.', 'titancart-lite' ); ?></small>
                     <?php endif; ?>
                 </td>
                 <td style="text-align:center;"><?php echo (int) $item['quantity']; ?></td>

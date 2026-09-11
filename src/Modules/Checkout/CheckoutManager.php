@@ -80,14 +80,46 @@ class CheckoutManager {
         // picker. KI-35 3b is the precedent: a UI-only hide leaves the public
         // POST selling. Never delete the place_order() gate because this filter
         // exists.
+        //
+        // S491: the hide is no longer silent. The names of the methods removed
+        // here travel to the template as `payment_restriction` so the shopper is
+        // TOLD why Venmo / Cash on Delivery / Check are missing (they cannot be
+        // charged automatically for renewals) instead of wondering where they
+        // went — and a store whose ONLY gateways are non-vaulting gets the same
+        // sentence in place of the generic "no payment methods" fallback.
+        $payment_restriction = null;
         if ( (bool) apply_filters( 'titancart_cart_requires_payment_token', false, $cart ) ) {
+            $hidden_names    = [];
             $payment_methods = array_values( array_filter(
                 $payment_methods,
-                function ( array $method ): bool {
+                function ( array $method ) use ( &$hidden_names ): bool {
                     $gateway = GatewayRegistry::instance()->make( (string) ( $method['gateway'] ?? '' ) );
-                    return $gateway instanceof AbstractGateway && $gateway->supports_subscriptions();
+                    $ok      = $gateway instanceof AbstractGateway && $gateway->supports_subscriptions();
+                    if ( ! $ok ) {
+                        $hidden_names[] = (string) ( $method['label'] ?? $method['name'] ?? $method['gateway'] ?? '' );
+                    }
+                    return $ok;
                 }
             ) );
+            $hidden_names = array_values( array_filter( array_unique( $hidden_names ) ) );
+            if ( ! empty( $hidden_names ) || empty( $payment_methods ) ) {
+                $payment_restriction = [
+                    'reason'  => 'subscription',
+                    'hidden'  => $hidden_names,
+                    'message' => ! empty( $hidden_names )
+                        ? sprintf(
+                            /* translators: %s: comma-separated list of payment method names that were removed from the picker. */
+                            _n(
+                                'Your order contains a subscription. %s is not available because it cannot be charged automatically when the subscription renews — please pay with a card or PayPal.',
+                                'Your order contains a subscription. %s are not available because they cannot be charged automatically when the subscription renews — please pay with a card or PayPal.',
+                                count( $hidden_names ),
+                                'titancart-lite'
+                            ),
+                            implode( ', ', $hidden_names )
+                        )
+                        : __( 'Your order contains a subscription, and none of this store\'s payment methods can be charged automatically when it renews. Please contact us to complete your order.', 'titancart-lite' ),
+                ];
+            }
         }
 
         // S138 Phase 5 (mixed-content reread): digital-only carts skip the
@@ -102,14 +134,17 @@ class CheckoutManager {
             : [];
 
         return [
-            'cart'             => $cart,
-            'saved_address'    => $saved_address,
-            'payment_methods'  => $payment_methods,
-            'shipping_methods' => $shipping_methods,
-            'needs_shipping'   => $needs_shipping,
-            'guest_checkout'   => $this->guest_checkout_allowed(),
-            'is_logged_in'     => is_user_logged_in(),
-            'settings'         => $this->get_checkout_settings(),
+            'cart'                => $cart,
+            'saved_address'       => $saved_address,
+            'payment_methods'     => $payment_methods,
+            // S491: null, or { reason:'subscription', hidden:[names], message } when
+            // KI-79 removed methods from the picker — the template shows `message`.
+            'payment_restriction' => $payment_restriction,
+            'shipping_methods'    => $shipping_methods,
+            'needs_shipping'      => $needs_shipping,
+            'guest_checkout'      => $this->guest_checkout_allowed(),
+            'is_logged_in'        => is_user_logged_in(),
+            'settings'            => $this->get_checkout_settings(),
         ];
     }
 

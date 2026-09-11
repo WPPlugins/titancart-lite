@@ -261,7 +261,12 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ( $items as $item ) : ?>
+                    <?php foreach ( $items as $item ) :
+                        // S491 (#23): physical gift card — repeat the in-store-only warning.
+                        $_ort_meta = $item['meta'] ?? null;
+                        if ( is_string( $_ort_meta ) ) { $_ort_meta = json_decode( $_ort_meta, true ); }
+                        $_ort_phys = is_array( $_ort_meta ) && ( $_ort_meta['item_type'] ?? '' ) === 'gift_card' && ( $_ort_meta['gc_type'] ?? 'digital' ) === 'physical';
+                    ?>
                         <tr>
                             <td>
                                 <span class="tc-ort__product-name"><?php echo esc_html( $item['name'] ?? '' ); ?></span>
@@ -270,6 +275,12 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
                                 <?php endif; ?>
                                 <?php if ( ! empty( $item['options_summary'] ) ) : ?>
                                     <span class="tc-ort__options"><?php echo esc_html( $item['options_summary'] ); ?></span>
+                                <?php endif; ?>
+                                <?php if ( $_ort_phys ) :
+                                    $_ort_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                                        ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                                ?>
+                                    <span class="tc-ort__options tc-ort__gc-warning" style="display:block;color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:6px;font-size:12px;line-height:1.4;padding:6px 8px;margin-top:6px;">⚠️ <?php echo esc_html( $_ort_warn ); ?></span>
                                 <?php endif; ?>
                             </td>
                             <td class="tc-ort__qty-val">&times;<?php echo esc_html( $item['quantity'] ?? 1 ); ?></td>

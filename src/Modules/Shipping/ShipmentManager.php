@@ -499,16 +499,25 @@ class ShipmentManager {
      * @return string  A subquery selecting (order_id, remaining_units).
      */
     private function needs_fulfillment_agg_sql(): string {
+        // S491 (roadmap #23): a MAILED physical gift card is a shippable line
+        // with product_id = 0, so the products INNER JOIN could never see it.
+        // Widen the shippable test to a LEFT JOIN + OR on the line's own meta
+        // marker (the JSON key written by CartManager::add_gift_card_item, the
+        // same test CheckoutManager::cart_needs_shipping() applies at checkout).
+        // Pickup cards carry gc_delivery:"pickup" and stay out of the queue.
+        // The JSON marker is matched as a literal substring (wp_json_encode
+        // writes the key/value pair without spaces, so the LIKE is exact).
         return "SELECT oi.order_id,
                        SUM( GREATEST( CAST(oi.quantity AS SIGNED) - CAST(COALESCE(sh.shipped, 0) AS SIGNED), 0 ) ) AS remaining_units
                 FROM {$this->db->table('order_items')} oi
-                INNER JOIN {$this->db->table('products')} p
+                LEFT JOIN {$this->db->table('products')} p
                     ON p.id = oi.product_id AND p.requires_shipping = 1
                 LEFT JOIN (
                     SELECT si.order_item_id, SUM(si.quantity) AS shipped
                     FROM {$this->db->table('shipment_items')} si
                     GROUP BY si.order_item_id
                 ) sh ON sh.order_item_id = oi.id
+                WHERE ( p.id IS NOT NULL OR oi.meta LIKE '%\"gc_delivery\":\"mail\"%' )
                 GROUP BY oi.order_id
                 HAVING remaining_units > 0";
     }

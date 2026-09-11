@@ -813,7 +813,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 68;
+    public const MIGRATION_LATEST = 69;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3119,7 +3119,36 @@ JS;
                 require_once ABSPATH . 'wp-admin/includes/upgrade.php';
                 dbDelta( \TitanCart\DB\Schema::all() );
                 update_option( 'titancart_migration_version', 68, false );
-                // ⚠️ Adding Migration 69+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 69 — physical gift cards (S491, roadmap #23)
+            // ─────────────────────────────────────────────────────────────────
+            // tc_gift_cards.card_type ENUM('digital','physical') — a physical card
+            // is sold online and honoured IN STORE only: its row is written
+            // status='disabled' with a PHYS- placeholder code so redeem() can
+            // never accept it; the column is what the admin list badges and the
+            // account page reads. send_via widens to ('email','postal','pickup')
+            // so the row also records HOW the physical card reaches the buyer
+            // (mail = the order ships it from Fulfillment; pickup = in store).
+            // dbDelta cannot MODIFY an ENUM (Migration 50 precedent) → explicit
+            // ALTERs, SHOW COLUMNS-guarded, idempotent. Schema::gift_cards()
+            // carries both for the fresh-install path. Existing rows: card_type
+            // defaults 'digital', send_via values unchanged.
+            if ( $migration_version < 69 ) {
+                global $wpdb;
+                $table  = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'gift_cards';
+                $exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+                if ( $exists ) {
+                    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table = $wpdb->prefix . constant; DDL over literals.
+                    $wpdb->query( "ALTER TABLE {$table} MODIFY COLUMN send_via ENUM('email','postal','pickup') NOT NULL DEFAULT 'email'" );
+                    if ( ! $wpdb->get_row( "SHOW COLUMNS FROM {$table} LIKE 'card_type'" ) ) {
+                        $wpdb->query( "ALTER TABLE {$table} ADD COLUMN card_type ENUM('digital','physical') NOT NULL DEFAULT 'digital' AFTER send_via" );
+                    }
+                    // phpcs:enable
+                }
+                update_option( 'titancart_migration_version', 69, false );
+                // ⚠️ Adding Migration 70+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

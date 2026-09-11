@@ -770,6 +770,13 @@ class CartManager {
      * @param  string      $sender_name
      * @param  string      $message
      * @param  string|null $session_key
+     * @param  string      $gc_type       'digital' (default — emailed code) or
+     *                                    'physical' (S491 #23: in-store use only,
+     *                                    no code; must be enabled in Settings).
+     * @param  string      $gc_delivery   Physical only: 'mail' | 'pickup'. Ignored
+     *                                    for digital. A single allowed mode is
+     *                                    applied silently; 'both' → the choice
+     *                                    must be supplied.
      * @return array{ success: bool, message: string, cart: array }
      */
     public function add_gift_card_item(
@@ -778,13 +785,46 @@ class CartManager {
         string  $recipient_email = '',
         string  $sender_name     = '',
         string  $message         = '',
-        ?string $session_key     = null
+        ?string $session_key     = null,
+        string  $gc_type         = 'digital',
+        string  $gc_delivery     = ''
     ): array {
         if ( $amount <= 0 ) {
             return $this->error( __( 'Gift card amount must be greater than zero.', 'titancart-lite' ) );
         }
-        if ( empty( $recipient_email ) || ! is_email( $recipient_email ) ) {
-            return $this->error( __( 'A valid recipient email address is required.', 'titancart-lite' ) );
+
+        // KI-147 (S491): Settings → Gift Cards min / max were enforced only by the
+        // storefront form's JS — a crafted POST could add a $1 card. Same rule as
+        // the gift-card purchase page's render (#768: named by path, not class —
+        // the Lite build greps for Pro class tokens): a stored value wins,
+        // otherwise the historical 5 / 1000, both still filterable so the two
+        // never disagree.
+        $gc_min = (float) \TitanCart\Services\SettingsService::get( 'gift_cards', 'min_amount', 0 );
+        $gc_max = (float) \TitanCart\Services\SettingsService::get( 'gift_cards', 'max_amount', 0 );
+        $gc_min = (float) apply_filters( 'titancart_gift_card_min', $gc_min > 0 ? $gc_min : 5 );
+        $gc_max = (float) apply_filters( 'titancart_gift_card_max', $gc_max > 0 ? $gc_max : 1000 );
+        if ( $amount < $gc_min ) {
+            /* translators: %s: minimum gift card amount with currency symbol. */
+            return $this->error( sprintf( __( 'The minimum gift card amount is %s.', 'titancart-lite' ), '$' . number_format( $gc_min, 2 ) ) );
+        }
+        if ( $gc_max > 0 && $amount > $gc_max ) {
+            /* translators: %s: maximum gift card amount with currency symbol. */
+            return $this->error( sprintf( __( 'The maximum gift card amount is %s.', 'titancart-lite' ), '$' . number_format( $gc_max, 2 ) ) );
+        }
+
+        // ── Physical card (S491, roadmap #23) ────────────────────────────────
+        // Server-authoritative: the storefront radio is only a suggestion. A
+        // physical card is refused unless Settings → Gift Cards offers it, and
+        // its delivery mode is clamped to what the store allows. No recipient
+        // email is needed — nothing is emailed for a physical card. The region
+        // strips from Lite (gift cards are Pro), where every card stays digital.
+        $gc_requested = $gc_type;
+        $gc_type      = 'digital';
+        if ( $gc_type === 'digital' ) {
+            $gc_delivery = '';
+            if ( empty( $recipient_email ) || ! is_email( $recipient_email ) ) {
+                return $this->error( __( 'A valid recipient email address is required.', 'titancart-lite' ) );
+            }
         }
 
         $key     = $session_key ?? CartSession::get();
@@ -793,11 +833,15 @@ class CartManager {
 
         $meta = [
             'item_type'       => 'gift_card',
+            'gc_type'         => $gc_type,
             'recipient_name'  => sanitize_text_field( $recipient_name ),
             'recipient_email' => sanitize_email( $recipient_email ),
             'sender_name'     => sanitize_text_field( $sender_name ),
             'message'         => sanitize_textarea_field( $message ),
         ];
+        if ( $gc_type === 'physical' ) {
+            $meta['gc_delivery'] = $gc_delivery;
+        }
 
         $this->repo->add_item( $cart_id, [
             'product_id' => 0,
@@ -1244,9 +1288,21 @@ class CartManager {
             }
             if ( $pid === 0 && is_array( $item_meta ) && ( $item_meta['item_type'] ?? '' ) === 'gift_card' ) {
                 $gc_amount = number_format( (float) $item['unit_price'], 2 );
-                /* translators: %s: gift card amount with currency symbol (e.g. "$50.00"). */
-                $item['name']          = sprintf( __( 'Gift Card — %s', 'titancart-lite' ), '$' . $gc_amount );
-                $item['sku']           = 'GIFT-CARD';
+                if ( ( $item_meta['gc_type'] ?? 'digital' ) === 'physical' ) {
+                    // S491 (#23): the line NAME carries the in-store-only truth
+                    // everywhere it is copied — order items, emails, admin,
+                    // account — so nobody expects a code.
+                    $_gc_mode = ( $item_meta['gc_delivery'] ?? '' ) === 'pickup'
+                        ? __( 'Pick up in store', 'titancart-lite' )
+                        : __( 'Mail', 'titancart-lite' );
+                    /* translators: 1: gift card amount with currency symbol (e.g. "$50.00"), 2: delivery mode ("Mail" / "Pick up in store"). */
+                    $item['name'] = sprintf( __( 'Physical Gift Card — %1$s · %2$s · in-store use only', 'titancart-lite' ), '$' . $gc_amount, $_gc_mode );
+                    $item['sku']  = ( $item_meta['gc_delivery'] ?? '' ) === 'pickup' ? 'GIFT-CARD-PICKUP' : 'GIFT-CARD-MAIL';
+                } else {
+                    /* translators: %s: gift card amount with currency symbol (e.g. "$50.00"). */
+                    $item['name'] = sprintf( __( 'Gift Card — %s', 'titancart-lite' ), '$' . $gc_amount );
+                    $item['sku']  = 'GIFT-CARD';
+                }
                 $item['slug']          = '';
                 $item['stock_status']  = 'in_stock';
                 $item['min_quantity']  = 1;

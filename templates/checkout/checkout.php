@@ -394,6 +394,21 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
                     <?php esc_html_e( 'Payment', 'titancart-lite' ); ?>
                 </h2>
 
+                <?php
+                // S491 (KI-79 follow-up): when the cart holds a subscription, core
+                // has already removed every payment method that cannot be charged
+                // automatically on renewal (Venmo, Cash on Delivery, Check, …).
+                // Say so — a shopper who used Venmo last week should not wonder
+                // where it went. Works in the Prism theme too (data-driven).
+                $_tc_pay_restriction = is_array( $data['payment_restriction'] ?? null ) ? $data['payment_restriction'] : null;
+                if ( $_tc_pay_restriction && ! empty( $_tc_pay_restriction['message'] ) ) : ?>
+                    <div class="tc-checkout__payment-notice" role="note"
+                         style="display:flex;gap:10px;align-items:flex-start;padding:12px 14px;margin-bottom:14px;border:1px solid #F59E0B;border-radius:8px;background:#FFFBEB;color:#92400E;font-size:13px;line-height:1.5;">
+                        <span aria-hidden="true">🔁</span>
+                        <span><?php echo esc_html( $_tc_pay_restriction['message'] ); ?></span>
+                    </div>
+                <?php endif; ?>
+
                 <?php if ( ! empty( $payment_methods ) ) : ?>
                     <div class="tc-payment-methods">
                         <?php foreach ( $payment_methods as $pm ) :
@@ -671,8 +686,18 @@ JS;
                             <?php if ( $_is_gc && ! empty( $_im['recipient_email'] ) ) : ?>
                                 <?php /* translators: %s: gift card recipient name or email address. */ ?>
                                 <p class="tc-checkout__product-opts"><?php printf( esc_html__( 'To: %s', 'titancart-lite' ), esc_html( $_im['recipient_name'] ?: $_im['recipient_email'] ) ); ?></p>
+                            <?php elseif ( $_is_gc && ! empty( $_im['recipient_name'] ) ) : ?>
+                                <?php /* translators: %s: gift card recipient name. */ ?>
+                                <p class="tc-checkout__product-opts"><?php printf( esc_html__( 'To: %s', 'titancart-lite' ), esc_html( $_im['recipient_name'] ) ); ?></p>
                             <?php elseif ( $opts_str ) : ?>
                                 <p class="tc-checkout__product-opts"><?php echo esc_html( $opts_str ); ?></p>
+                            <?php endif; ?>
+                            <?php if ( $_is_gc && ( $_im['gc_type'] ?? 'digital' ) === 'physical' ) :
+                                // S491 (#23): the in-store-only warning repeats on the checkout summary.
+                                $_gc_warn = trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) )
+                                    ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' );
+                            ?>
+                                <p class="tc-checkout__product-opts tc-checkout__gc-warning" style="color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:6px;font-size:11px;line-height:1.4;padding:5px 8px;margin-top:4px;">⚠️ <?php echo esc_html( $_gc_warn ); ?></p>
                             <?php endif; ?>
                         </div>
                         <div class="tc-checkout__product-price">

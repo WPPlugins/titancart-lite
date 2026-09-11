@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.31
+Stable tag: 0.2.32
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.32 =
+* Fixed: on orders shipped to a different address, the shipping address carried the billing last name instead of the recipient's own.
+* Fixed: a PayPal capture attempted before the buyer had approved the payment marked the order as failed, so the buyer's real approval a moment later could not complete it. The order now simply waits.
+* Checkout: when the cart contains a subscription, payment methods that cannot be charged automatically on renewal (cash on delivery, check, Venmo) are explained rather than silently hidden.
+* Gift cards: the Settings page and the storefront now agree on the default minimum and maximum amounts, and the limits are enforced on the server.
 
 = 0.2.31 =
 * Admin: image previews (product Images tab, product list, order items, group members, compact grids) now show the whole image at its own proportions instead of a cropped square; the Thumbnails shape only affects the storefront.

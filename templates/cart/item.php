@@ -30,6 +30,12 @@ if ( is_string( $item_meta ) ) {
     $item_meta = json_decode( $item_meta, true );
 }
 $is_gift_card = is_array( $item_meta ) && ( $item_meta['item_type'] ?? '' ) === 'gift_card';
+// S491 (roadmap #23): physical card — in-store use only; the warning repeats
+// on every surface that lists the line so nobody expects a code.
+$is_phys_gc   = $is_gift_card && ( $item_meta['gc_type'] ?? 'digital' ) === 'physical';
+$phys_warning = $is_phys_gc
+    ? ( trim( (string) \TitanCart\Services\SettingsService::get( 'gift_cards', 'physical_warning', '' ) ) ?: __( 'Physical gift cards can only be used in store — they cannot be redeemed on this website.', 'titancart-lite' ) )
+    : '';
 
 $product_url  = $is_gift_card
     ? ''
@@ -76,6 +82,11 @@ $product_url  = $is_gift_card
             <?php if ( ! empty( $item_meta['message'] ) ) : ?>
                 <div style="color:#737373;font-size:11px;font-style:italic;margin-top:2px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                     "<?php echo esc_html( $item_meta['message'] ); ?>"
+                </div>
+            <?php endif; ?>
+            <?php if ( $is_phys_gc ) : ?>
+                <div class="tc-cart__gc-warning" style="color:#92400E;background:#FFFBEB;border:1px solid #F59E0B;border-radius:6px;font-size:11px;line-height:1.4;padding:6px 8px;margin-top:6px;max-width:300px;">
+                    ⚠️ <?php echo esc_html( $phys_warning ); ?>
                 </div>
             <?php endif; ?>
         <?php else : ?>
