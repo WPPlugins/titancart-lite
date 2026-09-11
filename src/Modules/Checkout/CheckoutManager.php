@@ -1664,11 +1664,13 @@ class CheckoutManager {
      *   - round_up is derived HERE from the live pre-tip total (integer-cents math,
      *     no float drift) — a posted dollar figure is never trusted for round-up;
      *   - a preset amount is accepted ONLY if it matches one the extension offered;
+     *   - a percentage (#24) is accepted ONLY if the extension offered it, and the
+     *     amount is derived HERE from the live pre-tip total — never posted;
      *   - a custom amount is allowed only when the extension permits it;
      *   - every path is clamped to a non-negative ceiling so a tampered POST can
      *     never inflate the charge.
      *
-     * @param  array $data           Raw checkout POST body (tip_mode / tip_round_up / tip_amount).
+     * @param  array $data           Raw checkout POST body (tip_mode / tip_round_up / tip_amount / tip_percent).
      * @param  float $pre_tip_total  The authoritative order total BEFORE the tip.
      * @return float                 The tip amount (>= 0), rounded to 2 dp. 0.0 when off.
      */
@@ -1696,6 +1698,21 @@ class CheckoutManager {
             );
             if ( in_array( $posted, $presets, true ) ) {
                 $tip = $posted;
+            }
+        } elseif ( $mode === 'percent' ) {
+            // Roadmap #24 (S490): a percentage of the pre-tip ORDER total —
+            // products + shipping + tax − discounts, the same base round-up uses
+            // (decided Sep 9, no subtotal option). The browser sends only the
+            // percentage; the amount is derived HERE from the live total, and
+            // ONLY a percentage the extension offered is honoured (2-dp compare,
+            // same discipline as presets). Integer-cents math, no float drift.
+            $posted   = round( (float) ( $data['tip_percent'] ?? 0 ), 2 );
+            $percents = array_map(
+                static function ( $v ) { return round( (float) $v, 2 ); },
+                (array) ( $config['percents'] ?? [] )
+            );
+            if ( $posted > 0 && in_array( $posted, $percents, true ) ) {
+                $tip = round( $pre_tip_total * $posted ) / 100;
             }
         } elseif ( $mode === 'custom' && ! empty( $config['allow_custom'] ) ) {
             $tip = (float) ( $data['tip_amount'] ?? 0 );

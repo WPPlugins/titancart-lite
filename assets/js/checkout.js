@@ -131,6 +131,11 @@
             const name = el.name;
             if ( ! name ) return;
 
+            // Third-party SDK iframes (PayPal/Venmo's zoid bridge, S490) plant
+            // hidden inputs named `__zoid__…` / `__detect_close_…` inside the
+            // form — kilobytes of base64 that mean nothing to the checkout API.
+            if ( name.indexOf( '__' ) === 0 ) return;
+
             if ( el.type === 'radio' || el.type === 'checkbox' ) {
                 if ( el.checked ) {
                     data[ name ] = el.type === 'checkbox' ? ( el.value || '1' ) : el.value;
@@ -145,6 +150,70 @@
 
         return data;
     }
+
+    /**
+     * Build the complete /checkout/place-order payload (S490).
+     *
+     * Everything Place Order sends: the form fields, the shipping choice
+     * (KI-32), the newsletter opt-ins (S241) and the reCAPTCHA token. Shared
+     * with wallet buttons that must create the order from their OWN click
+     * (PayPal SDK / Venmo — their createOrder() runs inside the SDK's button,
+     * not inside our Place Order handler) via window.TitancartCheckoutApi.
+     *
+     * Resolves to null when a required reCAPTCHA v2 box is empty (the banner
+     * is already shown) — callers must abort.
+     */
+    async function buildPlaceOrderData() {
+        const data = collectFormData();
+
+        // Shipping selection (KI-32): the picker uses a UI-only radio group, so
+        // translate the checked option into the two fields the checkout API
+        // expects — shipping_method_id and shipping_service_code (empty for core
+        // zone methods). Set here (before the before_place_order event) so
+        // gateway interceptors that reuse e.detail.data inherit both.
+        const shipChoice = document.querySelector( 'input[name="tc_shipping_choice"]:checked' );
+        if ( shipChoice ) {
+            data.shipping_method_id    = shipChoice.dataset.methodId || '';
+            data.shipping_service_code = shipChoice.dataset.serviceCode || '';
+        }
+
+        // Newsletter opt-in (S241 / Phase 5 block B) — collect the list IDs
+        // the customer ticked. Attached before the before_place_order event
+        // dispatches so gateway interceptors (Stripe / Authorize.net / Square),
+        // which reuse e.detail.data, inherit it too. Honoured server-side by
+        // CheckoutController::maybe_subscribe_checkout().
+        data.newsletter_optin = Array.from(
+            document.querySelectorAll( '.tc-checkout-optin input[type="checkbox"]:checked' )
+        ).map( cb => parseInt( cb.value, 10 ) ).filter( n => n > 0 );
+
+        // reCAPTCHA — attach a token for guest checkout when protected.
+        if ( RC && RC.siteKey ) {
+            const token = await recaptchaToken();
+            if ( ! token && RC.version === 'v2' ) {
+                showBanner( I18N.recaptcha || 'Please complete the reCAPTCHA.' );
+                return null;
+            }
+            data.recaptcha_token = token;
+        }
+
+        return data;
+    }
+
+    /**
+     * Public seam for wallet buttons rendered by third-party SDKs (S490).
+     *
+     * Not a general-purpose API: the PayPal SDK's Venmo button calls
+     * buildPlaceOrderData() from its own createOrder() so the order it creates
+     * carries exactly what Place Order would have sent, then dispatches
+     * `titancart:before_place_order` itself so widgets that mutate the payload
+     * (the Tip / Donation extension) still run.
+     */
+    window.TitancartCheckoutApi = {
+        buildPlaceOrderData: buildPlaceOrderData,
+        showBanner:          showBanner,
+        showErrors:          showErrors,
+        clearAllErrors:      clearAllErrors,
+    };
 
     // ── DOM wiring ────────────────────────────────────────────────────────────
 
@@ -480,37 +549,12 @@
                 clearAllErrors();
                 setLoading( placeBtn, true );
 
-                const data = collectFormData();
-
-                // Shipping selection (KI-32): the picker uses a UI-only radio group, so
-                // translate the checked option into the two fields the checkout API
-                // expects — shipping_method_id and shipping_service_code (empty for core
-                // zone methods). Set here (before the before_place_order event below) so
-                // gateway interceptors that reuse e.detail.data inherit both.
-                const shipChoice = document.querySelector( 'input[name="tc_shipping_choice"]:checked' );
-                if ( shipChoice ) {
-                    data.shipping_method_id    = shipChoice.dataset.methodId || '';
-                    data.shipping_service_code = shipChoice.dataset.serviceCode || '';
-                }
-
-                // Newsletter opt-in (S241 / Phase 5 block B) — collect the list IDs
-                // the customer ticked. Attached before the before_place_order event
-                // dispatches so gateway interceptors (Stripe / Authorize.net / Square),
-                // which reuse e.detail.data, inherit it too. Honoured server-side by
-                // CheckoutController::maybe_subscribe_checkout().
-                data.newsletter_optin = Array.from(
-                    document.querySelectorAll( '.tc-checkout-optin input[type="checkbox"]:checked' )
-                ).map( cb => parseInt( cb.value, 10 ) ).filter( n => n > 0 );
-
-                // reCAPTCHA — attach a token for guest checkout when protected.
-                if ( RC && RC.siteKey ) {
-                    const token = await recaptchaToken();
-                    if ( ! token && RC.version === 'v2' ) {
-                        showBanner( I18N.recaptcha || 'Please complete the reCAPTCHA.' );
-                        setLoading( placeBtn, false );
-                        return;
-                    }
-                    data.recaptcha_token = token;
+                // Form fields + shipping choice + newsletter opt-in + reCAPTCHA
+                // (S490: shared with the SDK wallet buttons via buildPlaceOrderData).
+                const data = await buildPlaceOrderData();
+                if ( ! data ) {
+                    setLoading( placeBtn, false );
+                    return;
                 }
 
                 try {

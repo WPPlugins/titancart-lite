@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.30
+Stable tag: 0.2.31
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.31 =
+* Admin: image previews (product Images tab, product list, order items, group members, compact grids) now show the whole image at its own proportions instead of a cropped square; the Thumbnails shape only affects the storefront.
+* Admin: the attribute → image picker shows a thumbnail strip of the product's photos instead of "Image 1 / Image 2".
+* Checkout: tips and donations can be a percentage of the order total (needs the Tip / Donation extension 1.1.0).
 
 = 0.2.27 =
 * Theme Options: new "image set" control lets a theme take a separate photo and crop anchor for desktop, tablet and phone on one setting (used by TitanCart Prism 0.2.7 for the homepage hero). A photo already saved on a plain image setting keeps working as the desktop photo.

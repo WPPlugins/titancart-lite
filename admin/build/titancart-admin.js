@@ -3278,11 +3278,13 @@
                                             h('input', { type:'checkbox', checked:isSel, onChange:function(){ toggleOne(pid); }, style:{ cursor:'pointer' }, onClick:function(e){ e.stopPropagation(); } })
                                         ),
                                         // Product name + image (Pulse: round thumbnail) + vendor source pill (S185)
+                                        // KI-140: the thumb keeps the image's OWN ratio (fixed row height,
+                                        // width follows) — the Thumbnails shape is a storefront crop only.
                                         h('td', { style:{ padding:'12px', verticalAlign:'middle' } },
                                             h('div', { style:{ display:'flex', alignItems:'center', gap:12 } },
-                                                h('div', { style:{ width:40, height:Config.productImageShape==='square'?40:53, borderRadius:8, border:'1px solid '+borderColor, background:dark?'rgba(255,255,255,.03)':'#FAFAFA', overflow:'hidden', flexShrink:0, display:'flex', alignItems:'center', justifyContent:'center' } },
+                                                h('div', { style:{ height:48, minWidth:40, maxWidth:84, borderRadius:8, border:'1px solid '+borderColor, background:dark?'rgba(255,255,255,.03)':'#FAFAFA', overflow:'hidden', flexShrink:0, display:'flex', alignItems:'center', justifyContent:'center' } },
                                                     imgUrl
-                                                        ? h('img', { src:imgUrl, style:{ width:'100%', height:'100%', objectFit:'cover' } })
+                                                        ? h('img', { src:imgUrl, alt:'', style:{ height:'100%', width:'auto', maxWidth:84, objectFit:'contain', display:'block' } })
                                                         : h('span', { style:{ fontSize:16, color:mutedColor } }, '📷')
                                                 ),
                                                 h('div', { style:{ display:'flex', flexDirection:'column', gap:4, minWidth:0 } },
@@ -3898,10 +3900,10 @@
                             // Checkbox
                             h('input', { type:'checkbox', checked:isSel, onChange:()=>toggleOne(pid), style:{ cursor:'pointer' }, onClick:e=>e.stopPropagation() }),
 
-                            // Thumbnail
+                            // Thumbnail (KI-140: whole image, never cropped)
                             h('div', { style:{ width:34, height:Config.productImageShape==='square'?34:45, borderRadius:8, background:dark?'#262626':'#F5F5F5', overflow:'hidden', flexShrink:0 } },
                                 imgUrl
-                                    ? h('img', { src:imgUrl, style:{ width:'100%', height:'100%', objectFit:'cover' } })
+                                    ? h('img', { src:imgUrl, style:{ width:'100%', height:'100%', objectFit:'contain' } })
                                     : h('div', { style:{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', fontSize:14, color:mutedColor } }, '📷')
                             ),
 
@@ -6300,8 +6302,10 @@
                                     ),
                                     h('div', { style:{ fontSize:11, color:mutedColor } }, 'Maximum file size: 16 MB. Maximum dimensions: 6000px on the longest side.'),
 
-                                    // Existing images (drag to reorder)
-                                    images.length > 0 && h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:S.md, marginTop:S.lg } },
+                                    // Existing images (drag to reorder). KI-140: each tile shows the
+                                    // image at ITS OWN aspect ratio — the store's thumbnail shape is a
+                                    // storefront crop setting, not a preview crop.
+                                    images.length > 0 && h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(5,1fr)', gap:S.md, marginTop:S.lg, alignItems:'start' } },
                                         ...images.map(function(img, idx) {
                                             const imgId = img.image_id || img.id;
                                             const isMain = img.type === 'main' || img.is_main == 1;
@@ -6315,7 +6319,7 @@
                                                 onDragLeave:function(e){ e.currentTarget.style.opacity='1'; },
                                                 onDragEnd:function(e){ e.currentTarget.style.opacity='1'; }
                                             },
-                                                url ? h('img', { src:url, draggable:false, style:{ width:'100%', aspectRatio:Config.productImageShape==='square'?'1':'3/4', objectFit:'cover', display:'block', pointerEvents:'none' } })
+                                                url ? h('img', { src:url, draggable:false, style:{ width:'100%', height:'auto', display:'block', pointerEvents:'none', background:dark?'#262626':'#F5F5F5' } })
                                                      : h('div', { style:{ aspectRatio:Config.productImageShape==='square'?'1':'3/4', background:dark?'#262626':'#F5F5F5', display:'flex', alignItems:'center', justifyContent:'center', fontSize:20, color:mutedColor } }, '🖼️'),
                                                 isMain && h('div', { style:{ position:'absolute', top:4, left:4, background:TC.accent, color:'#fff', fontSize:9, fontWeight:600, padding:'1px 5px', borderRadius:3 } }, 'MAIN'),
                                                 // Alt text input — accessibility / SEO. Saves on blur.
@@ -6992,29 +6996,32 @@
                                                 ? h('span', { style:{ fontSize:11, color:mutedColor } }, '= ' + (Config.currency_symbol||'$') + Math.max(0, (parseFloat(form.price)||0) + parseFloat(priceVal)).toFixed(2))
                                                 : (c.price_modifier != null && h('span', { style:{ fontSize:11, color:mutedColor, fontStyle:'italic' } }, 'site-wide \u2192 ' + (Config.currency_symbol||'$') + Math.max(0, (parseFloat(form.price)||0) + Number(c.price_modifier)).toFixed(2)))
                                         ),
-                                        // Image picker — only for type I and when checked
-                                        isImageType && checked && h('div', { style:{ display:'flex', alignItems:'center', gap:S.xs } },
-                                            imgThumb
-                                                ? h('img', { src:imgThumb, style:{ width:36, height:48, borderRadius:6, objectFit:'cover', border:'2px solid '+(dark?'#333':borderColor) } })
-                                                : h('span', { style:{ width:36, height:48, borderRadius:6, background:dark?'#222':'#f0f0f0', display:'flex', alignItems:'center', justifyContent:'center', fontSize:10, color:mutedColor, border:'1px dashed '+borderColor } }, '?'),
-                                            h('select', {
-                                                value: imgId || '',
-                                                onChange: function(e) {
-                                                    var vi = Object.assign({}, varImages);
-                                                    if (e.target.value) { vi[cid] = parseInt(e.target.value); }
-                                                    else { delete vi[cid]; }
-                                                    attrSetValue(fid, 'variant_images', vi);
-                                                },
-                                                style: Object.assign({}, fs, { fontSize:11, padding:'4px 6px', maxWidth:140 })
-                                            },
-                                                h('option', { value:'' }, 'Pick image\u2026'),
-                                                images.map(function(im, idx) {
-                                                    var iid = Number(im.image_id||im.id);
-                                                    var label = im.type === 'main' ? 'Main image' : 'Image ' + (idx + 1);
-                                                    if (im.alt_text) label = im.alt_text;
-                                                    return h('option', { key:iid, value:iid }, label);
-                                                })
-                                            )
+                                        // Image picker — only for type I and when checked.
+                                        // KI-141: pick by SEEING the image — a strip of the product's
+                                        // thumbnails (selected = accent ring), never "Image 1 / Image 2".
+                                        // Tooltip + caption name it by alt text, else the file name.
+                                        isImageType && checked && h('div', { style:{ display:'flex', alignItems:'center', gap:4, flexWrap:'wrap' } },
+                                            images.map(function(im, idx) {
+                                                var iid = Number(im.image_id||im.id);
+                                                var src = im.thumbnail||im.thumb||im.url||im.image_url||'';
+                                                var on = imgId === iid;
+                                                var file = src ? decodeURIComponent(String(src).split('?')[0].split('/').pop()) : '';
+                                                var nm = im.alt_text || file || (im.type === 'main' ? 'Main image' : 'Image ' + (idx + 1));
+                                                return h('button', { key:iid, type:'button', title:nm + (on ? ' — selected, click to clear' : ''), 'aria-pressed':on,
+                                                    onClick:function() {
+                                                        var vi = Object.assign({}, varImages);
+                                                        if (on) { delete vi[cid]; } else { vi[cid] = iid; }
+                                                        attrSetValue(fid, 'variant_images', vi);
+                                                    },
+                                                    style:{ padding:0, width:Config.productImageShape==='square'?40:36, height:Config.productImageShape==='square'?40:48, borderRadius:6, overflow:'hidden', cursor:'pointer',
+                                                        background:dark?'#222':'#f0f0f0', border:'2px solid '+(on?TC.accent:(dark?'#333':borderColor)), opacity:(imgId && !on)?0.55:1, transition:'all .15s', flex:'none' } },
+                                                    src ? h('img', { src:src, alt:nm, style:{ width:'100%', height:'100%', objectFit:'cover', display:'block', pointerEvents:'none' } })
+                                                        : h('span', { style:{ fontSize:10, color:mutedColor } }, '?')
+                                                );
+                                            }),
+                                            !images.length && h('span', { style:{ fontSize:11, color:mutedColor } }, 'Add images on the Images tab first'),
+                                            imgId && h('span', { style:{ fontSize:11, color:imgObj?mutedColor:TC.error, marginLeft:4, maxWidth:180, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } },
+                                                imgObj ? (imgObj.alt_text || decodeURIComponent(String(imgThumb||'').split('?')[0].split('/').pop())) : 'that image was deleted — pick another')
                                         )
                                     );
                                 })
@@ -7271,7 +7278,7 @@
 
                                         // Image
                                         imgUrl
-                                            ? h('img', { src:imgUrl, style:{ width:40, height:Config.productImageShape==='square'?40:53, borderRadius:8, objectFit:'cover', border:'1px solid '+borderColor } })
+                                            ? h('img', { src:imgUrl, style:{ width:40, height:Config.productImageShape==='square'?40:53, borderRadius:8, objectFit:'contain', background:dark?'#1E1E1E':'#F0F2F5', border:'1px solid '+borderColor } })
                                             : h('div', { style:{ width:40, height:Config.productImageShape==='square'?40:53, borderRadius:8, background:dark?'#1E1E1E':'#F0F2F5', display:'flex', alignItems:'center', justifyContent:'center',
                                                 border:'1px solid '+(dark?'rgba(255,255,255,.06)':borderColor) } },
                                                 h('svg', { width:16, height:16, viewBox:'0 0 16 16', fill:'none', stroke:mutedColor, strokeWidth:'1.2' },
@@ -11655,7 +11662,7 @@
                                     h('div', { style:{ display:'flex', alignItems:'center', gap:S.md } },
                                         // Thumbnail
                                         item.thumbnail
-                                            ? h('img', { src:item.thumbnail, style:{ width:44, height:Config.productImageShape==='square'?44:59, borderRadius:8, objectFit:'cover', border:'1px solid '+borderColor, flexShrink:0 } })
+                                            ? h('img', { src:item.thumbnail, style:{ width:44, height:Config.productImageShape==='square'?44:59, borderRadius:8, objectFit:'contain', background:dark?'#1E2130':'#F3F4F6', border:'1px solid '+borderColor, flexShrink:0 } })
                                             : h('div', { style:{ width:44, height:Config.productImageShape==='square'?44:59, borderRadius:8, background:dark?'#1E2130':'#F3F4F6', display:'flex', alignItems:'center', justifyContent:'center', fontSize:18, flexShrink:0 } }, '📦'),
                                         h('div', { style:{ minWidth:0 } },
                                             h('div', { style:{ fontSize:13, fontWeight:500, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' } }, item.name || '—'),
@@ -14164,7 +14171,7 @@
                                 if (item.remaining <= 0) return null;
                                 return h('div', { key:item.order_item_id, style:{ display:'grid', gridTemplateColumns:'1fr 80px 80px 100px', padding:'8px 0', alignItems:'center', borderBottom:'1px solid '+borderColor } },
                                     h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm } },
-                                        item.thumbnail ? h('img', { src:item.thumbnail, style:{ width:36, height:Config.productImageShape==='square'?36:48, borderRadius:6, objectFit:'cover' } })
+                                        item.thumbnail ? h('img', { src:item.thumbnail, style:{ width:36, height:Config.productImageShape==='square'?36:48, borderRadius:6, objectFit:'contain', background:dark?'#1E2130':'#F3F4F6' } })
                                             : h('div', { style:{ width:36, height:Config.productImageShape==='square'?36:48, borderRadius:6, background:dark?'#1E2130':'#F3F4F6', display:'flex', alignItems:'center', justifyContent:'center', fontSize:14 } }, '📦'),
                                         h('div', null,
                                             h('div', { style:{ fontSize:12, fontWeight:500 } }, item.name || '—'),
@@ -15928,6 +15935,10 @@
                 round_up_default_on: asBool(s.round_up_default_on),
                 presets_enabled:     asBool(s.presets_enabled),
                 presets:             s.presets != null ? String(s.presets) : '',
+                /* #24 (S490): percentages of the order total */
+                percents_enabled:    asBool(s.percents_enabled),
+                percents:            s.percents != null ? String(s.percents) : '',
+                percent_display:     s.percent_display === 'label' ? 'label' : 'amount',
                 allow_custom:        asBool(s.allow_custom),
                 max_amount:          s.max_amount != null ? String(s.max_amount) : '0',
                 charity_cause:       s.charity_cause != null ? String(s.charity_cause) : '',
@@ -15990,6 +16001,9 @@
                 round_up_default_on: form.round_up_default_on ? '1' : '0',
                 presets_enabled:     form.presets_enabled ? '1' : '0',
                 presets:             form.presets || '',
+                percents_enabled:    form.percents_enabled ? '1' : '0',
+                percents:            form.percents || '',
+                percent_display:     form.percent_display === 'label' ? 'label' : 'amount',
                 allow_custom:        form.allow_custom ? '1' : '0',
                 max_amount:          String(form.max_amount != null ? form.max_amount : '0'),
                 charity_cause:       form.charity_cause || '',
@@ -16138,7 +16152,13 @@
                                     return h('tr', { key:idx, style:{ borderTop:'1px solid '+borderColor } },
                                         h('td', { style:{ padding:'8px 10px', color:textColor, fontWeight:600 } }, row.order_number || '—'),
                                         h('td', { style:{ padding:'8px 10px', color:textColor } }, row.customer || '—'),
-                                        h('td', { style:{ padding:'8px 10px', color:TC.success, fontWeight:600, textAlign:'right' } }, fmtMoney(row.tip, sym)),
+                                        h('td', { style:{ padding:'8px 10px', color:TC.success, fontWeight:600, textAlign:'right' } },
+                                            fmtMoney(row.tip, sym),
+                                            /* #24: share of the pre-tip order, e.g. "(15%)" — muted, one decimal when needed */
+                                            (parseFloat(row.tip_pct) > 0)
+                                                ? h('span', { style:{ color:mutedColor, fontWeight:400, fontSize:12, marginLeft:6 } },
+                                                    '(' + String(Math.round(parseFloat(row.tip_pct) * 10) / 10) + '%)')
+                                                : null),
                                         h('td', { style:{ padding:'8px 10px', color:textColor, textAlign:'right' } }, fmtMoney(row.total, sym)),
                                         h('td', { style:{ padding:'8px 10px', color:mutedColor } }, (row.created_at || '').replace('T', ' ').substring(0, 16))
                                     );
@@ -16204,8 +16224,15 @@
                         'Show fixed one-tap amounts (e.g. $2 / $5 / $10).'),
                     textRow('presets', 'Preset amounts',
                         'Comma-separated amounts, up to six. Invalid or duplicate values are ignored.', '2,5,10'),
+                    toggleRow('percents_enabled', 'Offer percentages of the order',
+                        'Show one-tap percentages of the order total (products + shipping + tax − discounts) — e.g. 10% / 15% / 20%. Shown after the preset amounts.'),
+                    textRow('percents', 'Preset percentages',
+                        'Comma-separated percentages, up to six (0–100). Invalid or duplicate values are ignored.', '10,15,20'),
+                    h(FR, { label:'Show percentages as', note:'Whether each percentage chip also shows the amount it works out to for the current order — the amount follows shipping and coupon changes live.', ctx:edCtx, key:'percent_display' },
+                        h(RadioGroup, { value:(form && form.percent_display) || 'amount', onChange:function(v){ set('percent_display', v); },
+                            options:[ ['amount', 'Percent + amount (e.g. 15% · ≈ ' + csym + '4.35)'], ['label', 'Percent only (e.g. 15%)'] ] })),
                     moneyRow('max_amount', 'Maximum amount',
-                        'Ceiling for a custom amount. Leave 0 to use the safe default (the greater of ' + csym + '1000 or 5× the order).'),
+                        'Ceiling for a custom or percentage amount. Leave 0 to use the safe default (the greater of ' + csym + '1000 or 5× the order).'),
                     textRow('charity_cause', 'Charity / cause',
                         'Optional cause name shown in the widget (e.g. a charity you donate to). Leave blank for a plain tip.', ''),
                     textRow('thank_you', 'Thank-you note',
@@ -21394,6 +21421,7 @@
         var GW_META = {
             stripe:        { icon:'⚡', color:'#635BFF' },
             paypal:        { icon:'🅿️', color:'#003087' },
+            venmo:         { icon:'💸', color:'#008CFF' },
             cod:           { icon:'💵', color:'#16A34A' },
             bank_transfer: { icon:'🏦', color:'#2563EB' },
             check:         { icon:'📬', color:'#D97706' },
