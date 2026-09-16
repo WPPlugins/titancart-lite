@@ -109,6 +109,12 @@ class OrderRepository {
             'promotions_applied' => ! empty( $data['promotions_applied'] ) ? wp_json_encode( $data['promotions_applied'] ) : null,
             'customer_note'      => $data['notes']       ?? null,
             'referral_source'    => $data['referral_source'] ?? null,
+            // Order-level metadata (S504). Carries `cart_session` so a commit
+            // that happens outside the shopper's own request — a gateway
+            // webhook, the reconciler cron — can still destroy the right cart.
+            // JSON-encoded like shipping_info/promotions_applied; NULL when the
+            // caller passed nothing.
+            'meta'               => ! empty( $data['meta'] ) ? wp_json_encode( $data['meta'] ) : null,
 
             // Timestamps — KI-24: set explicitly in UTC. Previously relied on the
             // MySQL DEFAULT CURRENT_TIMESTAMP (= the DB session tz, Eastern on

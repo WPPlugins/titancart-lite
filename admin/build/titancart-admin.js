@@ -17182,11 +17182,12 @@
      * Growth → Cart Recovery. Gated into the menu by Config.abandonedCartInstalled;
      * the master enable toggle is gated by Config.abandonedCartLicenseActive.
      *
-     * Four views, dispatched off the hash subId (parse() → { route, subId }):
+     * Five views, dispatched off the hash subId (parse() → { route, subId }):
      *   #/cartrecovery              → RecoveriesList  (tracked carts + status counts)
      *   #/cartrecovery/{id}         → RecoveryDetail  (snapshot + event timeline)
+     *   #/cartrecovery/analytics    → Analytics       (KPIs + funnel + A/B, not license-gated)
      *   #/cartrecovery/sequence     → SequenceConfig  (threshold + steps + block email builder)
-     *   #/cartrecovery/cr-settings  → Settings        (master toggle + sender + guards)
+     *   #/cartrecovery/cr-settings  → Settings        (master toggle + sender + guards + popup copy)
      *
      * Like DataFeeds/Subscriptions, each view is its own inner component that owns
      * its own state, so keystrokes never re-render this parent (focus-safe). The
@@ -17512,7 +17513,7 @@
                 }
                 return h('div', { style:{ background:cardBg, border:'1px solid '+borderColor, borderRadius:12, padding:S.xl, marginBottom:S.lg } },
                     h('div', { style:{ fontSize:13, fontWeight:600, marginBottom:S.xs } }, 'Abandonment threshold'),
-                    h('div', { style:{ fontSize:12, color:mutedColor, marginBottom:S.md } }, 'How long a cart must sit idle before it counts as abandoned and enters the sequence.'),
+                    h('div', { style:{ fontSize:12, color:mutedColor, marginBottom:S.md } }, 'How long a cart must sit idle before it counts as abandoned and enters the sequence. Step delays are counted from this moment, not from the shopper\u2019s last activity \u2014 so with a 60-minute threshold, a 60-minute step sends roughly 2 hours after they left.'),
                     h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm } },
                         h('input', { type:'number', min:1, value:val, onWheel:function(e){ e.target.blur(); },
                             onChange:function(e){ setVal(e.target.value); },
@@ -17562,7 +17563,7 @@
                         h('div', { style:{ width:28, height:28, borderRadius:8, background:dark?'rgba(37,99,235,.12)':TC.accentBg, color:TC.accent,
                             display:'flex', alignItems:'center', justifyContent:'center', fontWeight:700, fontSize:13, flexShrink:0 } }, index + 1),
                         h('div', { style:{ flex:1, fontSize:14, fontWeight:600 } }, 'Step ' + (index + 1),
-                            h('span', { style:{ fontSize:12, fontWeight:400, color:mutedColor, marginLeft:8 } }, 'sends ' + fmtDelay(delay) + ' after abandonment')),
+                            h('span', { style:{ fontSize:12, fontWeight:400, color:mutedColor, marginLeft:8 } }, 'sends ' + fmtDelay(delay) + ' after the cart is detected')),
                         /* reorder */
                         h('button', { onClick:function(){ move(-1); }, disabled:index === 0, title:'Move up',
                             style:{ background:'none', border:'1px solid '+borderColor, borderRadius:6, width:26, height:26, cursor:index===0?'default':'pointer', color:mutedColor, opacity:index===0?0.4:1 } }, '\u2191'),
@@ -17574,7 +17575,7 @@
 
                     /* Editable fields */
                     h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(180px, 1fr))', gap:S.lg, marginBottom:S.lg } },
-                        h('label', { style:{ display:'flex', flexDirection:'column', gap:5, fontSize:12, color:mutedColor } }, 'Send delay (minutes after abandonment)',
+                        h('label', { style:{ display:'flex', flexDirection:'column', gap:5, fontSize:12, color:mutedColor } }, 'Send delay (minutes after detection)',
                             h('input', { type:'number', min:0, value:delay, onWheel:function(e){ e.target.blur(); }, onChange:function(e){ setDelay(e.target.value); }, style:fs })),
                         h('label', { style:{ display:'flex', flexDirection:'column', gap:5, fontSize:12, color:mutedColor } }, 'Discount',
                             h('select', { value:ctype, onChange:function(e){ setCtype(e.target.value); }, style:selS },
@@ -17839,6 +17840,10 @@
                     capture_popup_enabled: asBool(s.capture_popup_enabled),
                     exit_intent_enabled:   asBool(s.exit_intent_enabled),
                     capture_popup_delay:   s.capture_popup_delay != null ? String(s.capture_popup_delay) : '15',
+                    capture_heading:       s.capture_heading || '',
+                    capture_body:          s.capture_body || '',
+                    capture_button:        s.capture_button || '',
+                    capture_success:       s.capture_success || '',
                 };
             }
             function load() {
@@ -17862,6 +17867,10 @@
                     capture_popup_enabled: form.capture_popup_enabled ? '1' : '0',
                     exit_intent_enabled:   form.exit_intent_enabled ? '1' : '0',
                     capture_popup_delay:   String(parseInt(form.capture_popup_delay, 10) || 0),
+                    capture_heading:       form.capture_heading,
+                    capture_body:          form.capture_body,
+                    capture_button:        form.capture_button,
+                    capture_success:       form.capture_success,
                 } }).then(function(d){ var data = unwrap(d) || {}; setForm(normalize(data.settings || {})); setMsg({ type:'success', text:'Settings saved.' }); setSaving(false); })
                     .catch(function(e){ var t = e.message || 'Save failed.'; if (e.code === 'tcac_license_required') t = 'An active license is required to enable Abandoned Cart Recovery.'; setMsg({ type:'error', text:t }); setSaving(false); });
             }
@@ -17917,7 +17926,15 @@
                         h(FR, { label:'Exit-intent', note:'Also show the popup when a guest moves to leave the page (desktop only).', ctx:edCtx },
                             h('label', { style:{ display:'inline-flex', alignItems:'center', gap:S.sm, fontSize:14, cursor:'pointer', paddingTop:6 } },
                                 h('input', { type:'checkbox', checked:!!form.exit_intent_enabled, onChange:function(e){ set('exit_intent_enabled', e.target.checked); }, style:{ accentColor:TC.accent, width:16, height:16 } }),
-                                h('span', null, form.exit_intent_enabled ? 'On' : 'Off')))
+                                h('span', null, form.exit_intent_enabled ? 'On' : 'Off'))),
+                        h(FR, { label:'Popup heading', note:'Leave any of these blank to use the wording the extension ships with. Plain text only.', ctx:edCtx },
+                            h('input', { type:'text', value:form.capture_heading, placeholder:'Don\u2019t lose your cart', onChange:function(e){ set('capture_heading', e.target.value); }, style:fs })),
+                        h(FR, { label:'Popup message', ctx:edCtx },
+                            h('textarea', { rows:2, value:form.capture_body, placeholder:'Enter your email and we\u2019ll save your cart so you can pick up right where you left off.', onChange:function(e){ set('capture_body', e.target.value); }, style:Object.assign({}, fs, { fontFamily:'inherit', resize:'vertical' }) })),
+                        h(FR, { label:'Button label', ctx:edCtx },
+                            h('input', { type:'text', value:form.capture_button, placeholder:'Save my cart', onChange:function(e){ set('capture_button', e.target.value); }, style:fs })),
+                        h(FR, { label:'Thank-you message', note:'Shown in place of the form once the shopper submits their email.', ctx:edCtx },
+                            h('input', { type:'text', value:form.capture_success, placeholder:'Saved! We\u2019ll email you a link back to your cart.', onChange:function(e){ set('capture_success', e.target.value); }, style:fs }))
                     ),
 
                     /* Save */
@@ -19133,7 +19150,7 @@
                 return h('div', null,
                     (form.tiers || []).map(function(row, i) {
                         return h('div', { key:i, style:{ display:'flex', gap:S.sm, alignItems:'center', marginBottom:S.xs } },
-                            h('input', { type:'number', step:'0.01', value:row.min_sales != null ? row.min_sales : '', placeholder:'Min sales $',
+                            h('input', { type:'number', step:'0.01', value:row.min_sales != null ? row.min_sales : '', placeholder:'Min earned $',
                                 onChange:function(e){ setForm(function(f){ var n=Object.assign({},f); n.tiers=n.tiers.slice(); n.tiers[i]=Object.assign({},n.tiers[i],{min_sales:e.target.value}); return n; }); },
                                 style:Object.assign({}, fs, { maxWidth:160 }) }),
                             h('input', { type:'number', step:'0.01', value:row.rate != null ? row.rate : '', placeholder:'Rate %',
@@ -19236,7 +19253,7 @@
                                 h('option', { value:'tiered' }, 'Tiered'))),
                         (form.commission_type === 'percent' || form.commission_type === 'flat') && h(FR, { label: form.commission_type === 'flat' ? 'Flat amount ($)' : 'Rate (%)', ctx:edCtx },
                             h('input', { type:'number', step:'0.01', value:form.commission_rate, onChange:function(e){ set('commission_rate', e.target.value); }, style:Object.assign({}, fs, { maxWidth:160 }) })),
-                        form.commission_type === 'tiered' && h(FR, { label:'Tiers', note:'Each tier: minimum cumulative sales \u2192 rate %. Highest matching tier applies.', ctx:edCtx }, tierRows())
+                        form.commission_type === 'tiered' && h(FR, { label:'Tiers', note:'Each tier: minimum lifetime commission EARNED \u2192 rate %. Highest matching tier applies.', ctx:edCtx }, tierRows())
                     ),
 
                     /* Product-specific */
@@ -19555,7 +19572,7 @@
                 return h('div', null,
                     (form.commission_tiers || []).map(function(row, i) {
                         return h('div', { key:i, style:{ display:'flex', gap:S.sm, alignItems:'center', marginBottom:S.xs } },
-                            h('input', { type:'number', step:'0.01', value:row.min_sales != null ? row.min_sales : '', placeholder:'Min sales $',
+                            h('input', { type:'number', step:'0.01', value:row.min_sales != null ? row.min_sales : '', placeholder:'Min earned $',
                                 onChange:function(e){ setForm(function(f){ var n=Object.assign({},f); n.commission_tiers=n.commission_tiers.slice(); n.commission_tiers[i]=Object.assign({},n.commission_tiers[i],{min_sales:e.target.value}); return n; }); },
                                 style:Object.assign({}, fs, { maxWidth:160 }) }),
                             h('input', { type:'number', step:'0.01', value:row.rate != null ? row.rate : '', placeholder:'Rate %',
@@ -19628,7 +19645,7 @@
                                 h('option', { value:'tiered' }, 'Tiered'))),
                         (form.commission_type === 'percent' || form.commission_type === 'flat') && h(FR, { label: form.commission_type === 'flat' ? 'Flat amount ($)' : 'Rate (%)', ctx:edCtx },
                             h('input', { type:'number', step:'0.01', value:form.commission_rate, onChange:function(e){ set('commission_rate', e.target.value); }, style:Object.assign({}, fs, { maxWidth:160 }) })),
-                        form.commission_type === 'tiered' && h(FR, { label:'Tiers', note:'Each tier: minimum cumulative sales \u2192 rate %. Highest matching tier applies.', ctx:edCtx }, tierRows())
+                        form.commission_type === 'tiered' && h(FR, { label:'Tiers', note:'Each tier: minimum lifetime commission EARNED \u2192 rate %. Highest matching tier applies.', ctx:edCtx }, tierRows())
                     ),
 
                     /* Payouts */

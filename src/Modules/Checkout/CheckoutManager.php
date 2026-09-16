@@ -772,6 +772,16 @@ class CheckoutManager {
             // Resolves the "Other → please specify" free text into the same value.
             // Null when the feature is disabled or nothing was chosen.
             'referral_source'    => $this->resolve_referral_source( $data ),
+            // S504 (B26): remember WHICH cart this order came from. The commit
+            // can now happen in a request the shopper is not making — a gateway
+            // webhook, or the reconciler cron — and destroy_after_order()
+            // defaults to the CALLER's session cookie. Without this the order
+            // committed correctly and the shopper's cart survived, so they could
+            // buy the same basket twice. Stored on the existing tc_orders.meta
+            // JSON column (unused until now, so no migration); finalize_order()
+            // reads it back and falls back to the caller's session when absent,
+            // which is exactly the old behaviour for orders placed before this.
+            'meta'               => [ 'cart_session' => CartSession::get() ],
             // Nonce/token data from client-side tokenization (Accept.js / Square SDK).
             // Read by PaymentsModule::process_payment_for_order() → gateway->process_payment().
             // Not persisted — OrderRepository::create_order() allowlist drops it before insert.
@@ -854,19 +864,25 @@ class CheckoutManager {
 
         // ── 14. Determine whether the order is "committed" ────────────────────
         // Stock decrement and cart destruction must only run when payment has
-        // either succeeded synchronously (AN, Square, offline gateways) or
-        // been committed-to via redirect (PayPal, Stripe Checkout Session
-        // both return success=true with a redirect_url at this stage).
+        // succeeded synchronously (Authorize.net, Square) or the gateway is an
+        // offline method whose "success" is the order itself (COD, bank
+        // transfer, check).
         //
-        // The `requires_action` flag carves out one explicit exception: Stripe
-        // Card Elements (inline PaymentIntents). Its `process_payment()` only
-        // CREATES the PaymentIntent — the actual charge happens client-side via
-        // `stripe.confirmCardPayment()`. Returning success=true here just means
-        // "intent created"; the money has not moved. Committing now would leave
-        // a customer with an empty cart and depleted stock if their card then
-        // declines client-side. Instead, the cart commit is deferred to the
-        // POST /checkout/finalize/{order_id} endpoint, which the JS calls once
-        // Stripe confirms server-side that the PaymentIntent reached `succeeded`.
+        // The `requires_action` flag marks every gateway whose success=true at
+        // this stage means "started", not "paid": Stripe Card Elements (the
+        // PaymentIntent is only CREATED here; the charge happens client-side via
+        // `stripe.confirmCardPayment()`), Venmo (the SDK sheet opens after this
+        // returns) and — since S502, KI-149 — PayPal (the buyer is being sent to
+        // PayPal's approval page; nothing has been captured). Committing now
+        // would leave a customer with an empty cart and depleted stock if they
+        // decline, cancel or abandon, and would fire titancart_order_committed —
+        // coupon usage, gift-card generation, reward points, affiliate
+        // conversions, Printful push, SMS — on an order nobody paid for. That
+        // was exactly the PayPal redirect bug: the earlier comment here treated
+        // "committed-to via redirect" as committed. The commit is instead
+        // deferred to finalize_order(), reached from POST /checkout/finalize
+        // (Stripe / Venmo JS) or from the PayPal return-leg capture handlers,
+        // and its own gate re-reads the gateway before committing.
         //
         // Gating prevents the prior bug where a declined transaction left the
         // customer with an empty cart, short stock counts, and an orphan
@@ -914,7 +930,13 @@ class CheckoutManager {
             // declined transaction (KI-03). The titancart_order_committed_{id} transient
             // mirrors finalize_order()'s idempotency guard, so a stray finalize
             // call on an inline-committed order is a harmless early-return no-op.
+            // tc_orders.committed_at (Migration 70, S502 / KI-149) is the DURABLE
+            // form of the same fact: the transient expires after an hour, and a
+            // finalize that arrives later (a PayPal buyer can sit on the approval
+            // page for up to three hours) must still see the order as committed
+            // or it would take stock and fire the consumers a second time.
             set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
+            $this->db()->update( 'orders', [ 'committed_at' => gmdate( 'Y-m-d H:i:s' ) ], [ 'id' => $order_id ] );
             do_action( 'titancart_order_committed', $order_id, $order_data, $totals );
         }
 
@@ -1033,6 +1055,19 @@ class CheckoutManager {
             return [ 'success' => false, 'message' => __( 'Order not found.', 'titancart-lite' ) ];
         }
 
+        // Durable idempotency (Migration 70, S502 / KI-149). The transient above
+        // is a one-hour cache of this column; orders committed inline before the
+        // upgrade are backfilled by the migration, so a PayPal order placed under
+        // the old code and captured under this one cannot be committed twice.
+        if ( ! empty( $order['committed_at'] ) ) {
+            set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
+            return [
+                'success'           => true,
+                'message'           => __( 'Order already finalized.', 'titancart-lite' ),
+                'already_finalized' => true,
+            ];
+        }
+
         // Find the latest payment transaction to verify. A normal order has a
         // 'charge' row; a $0 vault-only order (preorder / delayed-start
         // subscription) has an 'authorize' row from its SetupIntent (the type
@@ -1102,9 +1137,10 @@ class CheckoutManager {
         }
 
         // Mark committed BEFORE doing the work — prevents a TOCTOU race if two
-        // calls arrive in close succession. 1-hour TTL is more than enough; the
-        // order's commit state is terminal long before then.
+        // calls arrive in close succession. The transient is the fast in-flight
+        // guard; committed_at is the durable one (see the check above).
         set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
+        $db->update( 'orders', [ 'committed_at' => gmdate( 'Y-m-d H:i:s' ) ], [ 'id' => $order_id ] );
 
         // Decrement stock for each line item — same gating logic as place_order
         // step 14a. Skip when global tracking is off; ProductRepository's
@@ -1130,9 +1166,21 @@ class CheckoutManager {
             $db->update( 'orders', [ 'stock_state' => 'reduced' ], [ 'id' => $order_id ] );
         }
 
-        // Destroy the cart. Operates on the CALLER's session, which for the
-        // legitimate JS-driven finalize is the customer who placed the order.
-        $this->cart_manager->destroy_after_order();
+        // Destroy the cart. Prefer the session the ORDER was placed from
+        // (tc_orders.meta.cart_session, S504) — this commit can now arrive in a
+        // request the shopper is not making, where the caller's session cookie
+        // belongs to a gateway or to WP-Cron and destroying it would clear
+        // nothing while the shopper's basket survives. Falls back to the
+        // caller's session, which is the pre-S504 behaviour and still correct
+        // for the browser-driven finalize and for orders placed before this.
+        $order_meta  = ! empty( $order['meta'] )
+            ? ( json_decode( (string) $order['meta'], true ) ?: [] )
+            : [];
+        $cart_session = isset( $order_meta['cart_session'] ) && is_string( $order_meta['cart_session'] )
+            ? $order_meta['cart_session']
+            : null;
+
+        $this->cart_manager->destroy_after_order( $cart_session );
 
         // Fire the canonical commit signal for the deferred (async) commit path.
         // place_order() skipped its inline dispatch because payment was not yet

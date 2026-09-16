@@ -26,6 +26,7 @@
 namespace TitanCart\Modules\Payments\Gateways;
 
 use TitanCart\Modules\Payments\AbstractGateway;
+use TitanCart\Modules\Payments\PaymentCommit;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -899,6 +900,31 @@ class StripeGateway extends AbstractGateway {
             __( 'Stripe payment confirmed.', 'titancart-lite' ),
             true
         );
+
+        // ── Commit the order (S504, B26) ──────────────────────────────────────
+        // Until S504 this handler did three things — completed the transaction,
+        // advanced the status, fired the action — and the action's only core
+        // consumer sends two emails. Nothing on this path committed, so the
+        // entire commit (stock, the shopper's cart, and every
+        // titancart_order_committed consumer) depended on the browser surviving
+        // to POST /checkout/finalize. A tab closed after 3DS meant money taken,
+        // an order reading Processing, an "Order Confirmed" email, and none of
+        // the work done — and the orphan sweep could not see it, because it
+        // sweeps `pending` and this order is `processing`.
+        //
+        // This is the inverse of the PayPal hole fixed at S502 (KI-149) and it
+        // takes the same never-throwing helper. Additive, not a second commit
+        // path: finalize_order() re-reads the PaymentIntent through
+        // verify_async_payment() and commits only on succeeded/processing, and
+        // tc_orders.committed_at (Migration 70) makes the browser's later
+        // finalize a harmless `already_finalized` no-op.
+        //
+        // Deliberately BEFORE the action below. Both core's email listener and
+        // the marketplace transfer listener subscribe at priority 10, and the
+        // commit must precede them: the confirmation email should compose after
+        // the commit's own side effects have run, and a listener must never be
+        // the thing a commit depends on.
+        PaymentCommit::finalize( (int) $txn['order_id'], 'stripe-webhook' );
 
         /**
          * Action: titancart_stripe_payment_intent_succeeded

@@ -813,7 +813,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 69;
+    public const MIGRATION_LATEST = 70;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3148,7 +3148,48 @@ JS;
                     // phpcs:enable
                 }
                 update_option( 'titancart_migration_version', 69, false );
-                // ⚠️ Adding Migration 70+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 70 — durable order commit marker (S502, KI-149)
+            // ─────────────────────────────────────────────────────────────────
+            // tc_orders.committed_at DATETIME NULL — the durable form of the
+            // one-hour `titancart_order_committed_{id}` transient. Written by both
+            // commit sites (CheckoutManager::place_order step 14c and
+            // finalize_order); read by finalize_order's idempotency guard.
+            //
+            // Backfill: PayPal orders placed before this migration were ALL
+            // committed inline at placement (the redirect leg was treated as a
+            // commit — that is the KI-149 bug), so every existing PayPal-gateway
+            // order is stamped committed_at = created_at. Without this, a PayPal
+            // order placed under the old code and captured under the new one
+            // (the buyer may sit on PayPal's approval page for up to three hours)
+            // would find no transient and be committed a second time — stock
+            // decremented twice, consumers fired twice. Every other gateway
+            // either committed synchronously (nothing will ever finalize it) or
+            // was already on the deferred path (its finalize is the first and
+            // only commit), so those rows stay NULL and behave exactly as before.
+            if ( $migration_version < 70 ) {
+                global $wpdb;
+                $orders  = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'orders';
+                $methods = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'payment_methods';
+                $exists  = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $orders ) );
+                if ( $exists ) {
+                    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names are prefix . constant; DDL over literals.
+                    if ( ! $wpdb->get_row( "SHOW COLUMNS FROM {$orders} LIKE 'committed_at'" ) ) {
+                        $wpdb->query( "ALTER TABLE {$orders} ADD COLUMN committed_at DATETIME NULL AFTER stock_state" );
+                    }
+                    $wpdb->query(
+                        "UPDATE {$orders} o
+                         INNER JOIN {$methods} pm ON pm.id = o.payment_method_id
+                            SET o.committed_at = o.created_at
+                          WHERE pm.gateway = 'paypal'
+                            AND o.committed_at IS NULL"
+                    );
+                    // phpcs:enable
+                }
+                update_option( 'titancart_migration_version', 70, false );
+                // ⚠️ Adding Migration 71+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

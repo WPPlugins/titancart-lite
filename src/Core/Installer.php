@@ -529,6 +529,15 @@ class Installer {
         if ( ! wp_next_scheduled( \TitanCart\Modules\Orders\OrphanOrderCleanup::CRON_HOOK ) ) {
             wp_schedule_event( time() + ( 2 * HOUR_IN_SECONDS ), 'daily', \TitanCart\Modules\Orders\OrphanOrderCleanup::CRON_HOOK );
         }
+        // S504 (B26): settled-but-uncommitted payment reconciliation. Hourly on
+        // WP core's own 'hourly' recurrence — deliberately NOT the custom
+        // titancart_hourly, which is registered by other modules' filters and
+        // would make this cron depend on one of them being loaded. First run is
+        // offset by 10 minutes so activation work finishes first; that first run
+        // is also what sweeps up an upgrading store's existing backlog.
+        if ( ! wp_next_scheduled( \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK ) ) {
+            wp_schedule_event( time() + ( 10 * MINUTE_IN_SECONDS ), 'hourly', \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK );
+        }
     }
 
     /**

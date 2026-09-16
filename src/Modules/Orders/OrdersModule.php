@@ -44,6 +44,19 @@ class OrdersModule {
         // the PaymentIntent succeeds and the order has advanced to 'processing'.
         add_action( 'titancart_stripe_payment_intent_succeeded', [ $this, 'on_async_payment_confirmed' ], 10, 3 );
 
+        // KI-150 (S502): the PayPal family is async too. Venmo has returned
+        // requires_action=true since S490, so on_payment_processed() skipped its
+        // emails — and nothing else ever sent them: no Venmo order has ever
+        // produced a confirmation or an admin new-order notice. PayPal returns
+        // requires_action=true since S502 (KI-149) for the same reason — before
+        // that it emailed "Order Confirmed" at redirect time, before the buyer
+        // had approved anything. Both fire this action from the PayPal
+        // gateway's `capture_order()` with the same (array, array, int)
+        // shape as Stripe's, after the order has advanced to 'processing'.
+        // (Gateway named in prose only — the Lite build's forbidden-token
+        // scan reads comments too, and the class token would fail it: S505.)
+        add_action( 'titancart_paypal_capture_succeeded', [ $this, 'on_async_payment_confirmed' ], 10, 3 );
+
         // Email hook — fires after OrderManager::update_status().
         add_action( 'titancart_order_status_changed', [ $this, 'on_status_changed' ], 10, 4 );
 
@@ -242,18 +255,20 @@ class OrdersModule {
 
     /**
      * Hook: titancart_stripe_payment_intent_succeeded
+     *       titancart_paypal_capture_succeeded (PayPal + Venmo, S502 / KI-150)
      *
-     * KI-05 fix. For async gateways (Stripe Card Elements) on_payment_processed
-     * intentionally skips emails because success=true there only means the
-     * PaymentIntent was CREATED, not that the card cleared. This handler fires
-     * once the PaymentIntent actually succeeds (the order has advanced to
-     * 'processing'), which is the correct moment to send the customer
-     * confirmation + admin notification.
+     * KI-05 fix. For async gateways (Stripe Card Elements, PayPal, Venmo)
+     * on_payment_processed intentionally skips emails because success=true
+     * there only means the PaymentIntent / PayPal Order was CREATED, not that
+     * the money moved. This handler fires once the payment actually settles
+     * (the order has advanced to 'processing'), which is the correct moment to
+     * send the customer confirmation + admin notification.
      *
      * Idempotent: gated on the tc_order_confirm_sent transient so a duplicate
-     * Stripe webhook delivery (at-least-once) cannot double-send.
+     * Stripe webhook delivery (at-least-once) or a reloaded PayPal return page
+     * cannot double-send.
      *
-     * @param array $intent    The Stripe PaymentIntent object (unused).
+     * @param array $intent    The Stripe PaymentIntent / PayPal capture object (unused).
      * @param array $txn       The matching tc_payment_transactions row (unused).
      * @param int   $order_id  The order's primary key.
      */

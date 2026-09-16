@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.32
+Stable tag: 0.2.33
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,14 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 
 == Changelog ==
 
+= 0.2.33 =
+* Fixed: a card payment confirmed after the checkout tab had gone (3-D Secure, a dropped connection) left the order at Processing with stock untaken, the cart still full, gift cards unissued and the coupon unused. The Stripe webhook now completes the order itself, and an hourly reconciliation completes any order the gateway confirms as paid, even on a store with no webhook configured.
+* Fixed: a PayPal order took stock, used the coupon and issued gift cards the moment the buyer was sent to PayPal, before anything was paid. The order now completes only after the payment is captured.
+* Fixed: Venmo orders never sent the order confirmation email, and PayPal orders sent it before the buyer had approved the payment.
+* Fixed: searching Customers in the admin returned nothing for any term.
+* Payment Gateways: an enabled gateway that is missing a required credential now shows a "Needs setup" badge in the list.
+* Admin: the affiliate Conversions tab has its own Export CSV button, and the affiliate tier field is labelled "Min earned $" to match what it compares on.
+
 = 0.2.32 =
 * Fixed: on orders shipped to a different address, the shipping address carried the billing last name instead of the recipient's own.
 * Fixed: a PayPal capture attempted before the buyer had approved the payment marked the order as failed, so the buyer's real approval a moment later could not complete it. The order now simply waits.
@@ -240,6 +248,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.33 =
+Recommended for every store taking card or PayPal payments: orders confirmed by the gateway now complete even if the shopper's browser is gone, and PayPal orders no longer take stock before the buyer pays. Adds an hourly reconciliation task; no data changes.
 
 = 0.2.27 =
 Adds the per-device image control that TitanCart Prism 0.2.7 needs for its hero. No data changes.

@@ -862,8 +862,17 @@ class PaymentsController extends WP_REST_Controller {
      * pill. Computed server-side because the list endpoint strips settings
      * before responding (sensitive credentials never leave the server).
      *
-     * Currently audits Stripe's webhook_secret (Pattern #64, S133 fail-closed).
-     * Add new gateway checks here as additional fail-closed surfaces ship.
+     * Audits the credentials each gateway cannot run without (S504, B19).
+     * Before S504 this checked exactly one condition — an active Stripe row
+     * with an empty webhook_secret — and returned 'ok' for everything else, so
+     * an active PayPal row with no Client ID, a Square row with no Access Token
+     * or Location ID, and an Authorize.net row with no Transaction Key all
+     * rendered clean while the badge's own tooltip promised the opposite
+     * ("A required field is missing. Payments will silently break until
+     * configured."). A merchant reads a clean list as proof of configuration.
+     *
+     * Offline methods (COD, bank transfer, check) have no credential to miss
+     * and stay 'ok' by having no entry in the map.
      *
      * Mirrors PaymentsModule::stripe_webhook_secret_missing — must stay in
      * sync with the gating logic in StripeGateway::handle_webhook.
@@ -884,12 +893,30 @@ class PaymentsController extends WP_REST_Controller {
         }
 
         // ── Stripe: webhook_secret required (Pattern #64 fail-closed, S133) ──
-        if ( $gateway === 'stripe' ) {
-            // Dev override negates the fail-closed behavior.
-            if ( defined( 'TITANCART_ALLOW_UNSIGNED_WEBHOOKS' ) && TITANCART_ALLOW_UNSIGNED_WEBHOOKS ) {
-                return 'ok';
-            }
-            if ( empty( $settings['webhook_secret'] ) ) {
+        // Kept as its own branch because of the dev-constant escape hatch, which
+        // no other gateway has. The two API keys below it are checked by the map.
+        if ( $gateway === 'stripe'
+            && ! ( defined( 'TITANCART_ALLOW_UNSIGNED_WEBHOOKS' ) && TITANCART_ALLOW_UNSIGNED_WEBHOOKS )
+            && empty( $settings['webhook_secret'] ) ) {
+            return 'needs_setup';
+        }
+
+        // ── Per-gateway required credentials ──────────────────────────────────
+        // Keys are the `key` values from each gateway's get_settings_fields().
+        // A gateway missing any of these cannot transact: the checkout template
+        // will not mount its form, or the API call fails on the first order.
+        // sandbox_mode only swaps endpoints — there is one credential set per
+        // row either way, so nothing here is mode-dependent.
+        $required = [
+            'stripe'       => [ 'publishable_key', 'secret_key' ],
+            'paypal'       => [ 'client_id', 'client_secret' ],
+            'venmo'        => [ 'client_id', 'client_secret' ],
+            'square'       => [ 'application_id', 'access_token', 'location_id' ],
+            'authorize_net' => [ 'api_login_id', 'transaction_key', 'public_client_key' ],
+        ];
+
+        foreach ( $required[ $gateway ] ?? [] as $key ) {
+            if ( empty( $settings[ $key ] ) ) {
                 return 'needs_setup';
             }
         }

@@ -83,6 +83,12 @@ class PaymentsModule {
         //     smoke caught customers couldn't see bank details after checkout.
         add_action( 'titancart_order_received_payment_section', [ $instance, 'render_post_checkout_instructions' ], 10, 1 );
         add_action( 'titancart_order_detail_payment_section',   [ $instance, 'render_post_checkout_instructions' ], 10, 1 );
+
+        // 11. S504 (B26) — the commit backstop. Neither a returning browser nor
+        //     a configured webhook is guaranteed, so an hourly cron re-reads
+        //     settled-but-uncommitted orders from the gateway and commits them.
+        //     Registration is free; the handler honours its own kill switch.
+        PaymentReconciler::init();
     }
 
     // ══════════════════════════════════════════════════════════════════════════

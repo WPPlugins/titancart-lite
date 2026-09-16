@@ -100,8 +100,12 @@ class CustomerRepository {
         if ( ! empty( $args['search'] ) ) {
             // Database::escape() is private; escape_like() is the public API for LIKE escaping.
             // Calling $db->escape() here used to fatal on every customer search.
+            // S505: the placeholder was `?p` (RAW, unquoted — "trusted SQL fragments only"),
+            // so the clause rendered as `email LIKE %sean%` and MySQL rejected the whole
+            // query; every admin Customers search returned nothing, silently. `?s` escapes
+            // and quotes, which is what every other LIKE search in the tree uses.
             $like     = '%' . $db->escape_like( $args['search'] ) . '%';
-            $where   .= " AND (email LIKE ?p OR first_name LIKE ?p OR last_name LIKE ?p)";
+            $where   .= " AND (email LIKE ?s OR first_name LIKE ?s OR last_name LIKE ?s)";
             $params[] = $like;
             $params[] = $like;
             $params[] = $like;

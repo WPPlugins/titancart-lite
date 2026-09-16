@@ -1097,6 +1097,7 @@ class Schema {
             points_redeemed      INT UNSIGNED     NOT NULL DEFAULT 0,
             points_discount      DECIMAL(12,4)   NOT NULL DEFAULT 0.0000,
             stock_state          ENUM('none','reduced','restored') NOT NULL DEFAULT 'none',
+            committed_at         DATETIME         NULL,
             payment_method_id    BIGINT UNSIGNED  NULL,
             payment_info         JSON             NULL,
             shipping_method_id   BIGINT UNSIGNED  NULL,
