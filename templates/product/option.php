@@ -36,10 +36,20 @@ $_tc_deps = isset( $option['dependencies'] ) && is_array( $option['dependencies'
 // echo site can esc_attr inline — always emit the attribute; empty deps become
 // data-tc-deps="" which the JS already treats as no-deps.
 $_tc_deps_json = ! empty( $_tc_deps ) ? (string) wp_json_encode( $_tc_deps, JSON_UNESCAPED_SLASHES ) : '';
+
+// S513 — a Select / Radio / Checkbox option with no active value has nothing
+// to choose: render nothing rather than a bare label. The cart skips it the
+// same way (CartManager::check_required_options()); the editor now refuses
+// to save one, this covers options saved before that.
+if ( in_array( $type, [ 'S', 'R', 'C' ], true )
+     && ! in_array( 'active', array_column( (array) $variants, 'status' ), true ) ) {
+    return;
+}
 ?>
 <div class="tc-product-option tc-product-option--<?php echo esc_attr( strtolower( $type ) ); ?>"
      data-option-id="<?php echo esc_attr( $option_id ); ?>"
-     data-required="<?php echo $required ? '1' : '0'; ?>"<?php if ( $_tc_deps_json !== '' ) : ?> data-tc-deps="<?php echo esc_attr( $_tc_deps_json ); ?>"<?php endif; ?>>
+     data-required="<?php echo $required ? '1' : '0'; ?>"
+     data-compound="<?php echo empty( $option['compound_pricing'] ) ? '0' : '1'; ?>"<?php if ( $_tc_deps_json !== '' ) : ?> data-tc-deps="<?php echo esc_attr( $_tc_deps_json ); ?>"<?php endif; ?>>
 
     <label class="tc-product-option__label">
         <?php echo esc_html( $name ); ?>

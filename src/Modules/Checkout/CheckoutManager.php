@@ -68,7 +68,7 @@ class CheckoutManager {
     public function get_checkout_data( string $lang = 'en' ): array {
         $cart             = $this->cart_manager->get_cart( null, $lang );
         $saved_address    = $this->get_saved_address();
-        $payment_methods  = $this->get_active_payment_methods();
+        $payment_methods  = $this->filter_payable_methods( $this->get_active_payment_methods() );
 
         // KI-79 (S394): on a subscription cart, hide gateways that cannot vault
         // an off-session-chargeable token — offering COD here only to refuse it
@@ -782,6 +782,14 @@ class CheckoutManager {
             // reads it back and falls back to the caller's session when absent,
             // which is exactly the old behaviour for orders placed before this.
             'meta'               => [ 'cart_session' => CartSession::get() ],
+            // S506 (B24): explicit "does this order ship?" flag for gateways.
+            // Not a column — create_order() reads named keys only, so this rides
+            // along in $order_data to titancart_order_placed and drops out at
+            // insert. PayPal/Venmo read it to send NO_SHIPPING on an all-digital
+            // cart instead of asking a download buyer for a street address.
+            // (shipping_method_id / shipping_info are NULL in that case too, but
+            // an explicit bool beats inferring intent from two nullable fields.)
+            'needs_shipping'     => $cart_needs_shipping,
             // Nonce/token data from client-side tokenization (Accept.js / Square SDK).
             // Read by PaymentsModule::process_payment_for_order() → gateway->process_payment().
             // Not persisted — OrderRepository::create_order() allowlist drops it before insert.
@@ -1363,6 +1371,22 @@ class CheckoutManager {
         // Delegate to PaymentMethodRepository so column names and join
         // conditions stay consistent with Module 6 (Payments).
         return ( new \TitanCart\Modules\Payments\PaymentMethodRepository() )->get_active( 'en' );
+    }
+
+    /**
+     * Keep only the payment-method rows a shopper can actually pay with.
+     *
+     * S506 (B21/B25). Thin wrapper over GatewayRegistry::filter_payable() —
+     * the implementation lives there because the public
+     * GET /checkout/payment-methods route needs the same audit. See that
+     * method for the two failure shapes this closes and why it is a courtesy
+     * layer rather than the gate (same rule as the KI-79 filter below it).
+     *
+     * @param  array $methods  Decoded rows from PaymentMethodRepository::get_active().
+     * @return array
+     */
+    private function filter_payable_methods( array $methods ): array {
+        return GatewayRegistry::filter_payable( $methods );
     }
 
     /**

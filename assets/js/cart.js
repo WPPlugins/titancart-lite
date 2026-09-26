@@ -28,6 +28,111 @@
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
+    /**
+     * B41 step 4 (S512): everything the shopper chose inside `container` for
+     * one add-to-cart — the body fields POST /cart/items reads. Moved out of
+     * the delegated add handler unchanged so extension product pages (the
+     * marketplace sidebar) send exactly what core's product page sends.
+     * Exposed as window.titancartCollectSelection( container ).
+     *
+     * @param  {Element|null} container The product form / page wrapper.
+     * @return {{quantity:number, options:Object, variation_id?:number,
+     *           shared_variants?:Object, variation_combo?:Object}}
+     */
+    function collectSelection( container ) {
+        const form    = container || null;
+        const options = {};
+
+        if ( form ) {
+            // Each [data-option-id] wrapper is one product option (rendered by
+            // templates/product/option.php). Type may be Select / Radio /
+            // Checkbox / Input / Textarea / File. Collect by input shape so we
+            // stay tolerant of template overrides.
+            //
+            // Wire shapes (S137):
+            //   Select   → int variant_id
+            //   Radio    → int variant_id
+            //   Checkbox → array of int variant_ids (one entry per checked box)
+            //   Input    → string (free text, e.g. engraving)
+            //   Textarea → string (free text)
+            //   File     → not yet wired; multipart upload pipeline pending
+            form.querySelectorAll( '[data-option-id]' ).forEach( function ( wrapper ) {
+                const optId    = wrapper.dataset.optionId;
+                const select   = wrapper.querySelector( 'select' );
+                const radio    = wrapper.querySelector( 'input[type="radio"]:checked' );
+                const checks   = wrapper.querySelectorAll( 'input[type="checkbox"]:checked' );
+                const textIn   = wrapper.querySelector( 'input[type="text"]' );
+                const textarea = wrapper.querySelector( 'textarea' );
+
+                if ( select && select.value ) {
+                    options[ optId ] = parseInt( select.value, 10 );
+                } else if ( radio && radio.value ) {
+                    options[ optId ] = parseInt( radio.value, 10 );
+                } else if ( checks && checks.length ) {
+                    const ids = Array.from( checks )
+                        .map( function ( c ) { return parseInt( c.value, 10 ); } )
+                        .filter( function ( v ) { return v > 0; } );
+                    if ( ids.length ) options[ optId ] = ids;
+                } else if ( textIn && typeof textIn.value === 'string' && textIn.value.trim() !== '' ) {
+                    options[ optId ] = textIn.value;
+                } else if ( textarea && typeof textarea.value === 'string' && textarea.value.trim() !== '' ) {
+                    options[ optId ] = textarea.value;
+                }
+                // File-type options (type F) are deliberately not collected here —
+                // multipart upload + storage pipeline is a separate feature.
+            } );
+        }
+
+        // The theme's quick-view modal's .tc-qv-qty input was never read — S478.
+        const qtyInput = form?.querySelector( '.tc-qty-input, .tc-pdp__qty-input, #tc-pdp-qty, .tc-qv-qty' );
+        const quantity = qtyInput ? Math.max( 1, parseInt( qtyInput.value, 10 ) || 1 ) : 1;
+
+        // Get selected variation (for grouped products).
+        const variationId = form?.querySelector( '[data-selected-variation]' )?.dataset?.selectedVariation;
+        const out = { quantity, options };
+        if ( variationId ) out.variation_id = parseInt( variationId, 10 );
+
+        // Collect shared variation selections (e.g. Size: Medium on a single product).
+        if ( form ) {
+            const sharedVariants = {};
+            form.querySelectorAll( '.tc-pdp__shared-variation' ).forEach( function ( group ) {
+                const fid    = group.dataset.featureId;
+                // S478: display type "Dropdown" renders a <select> instead of buttons.
+                const select = group.querySelector( '.tc-pdp__shared-select' );
+                if ( fid && select && select.value ) {
+                    sharedVariants[ fid ] = parseInt( select.value, 10 );
+                    return;
+                }
+                const active = group.querySelector( '.tc-pdp__shared-btn--active' );
+                if ( fid && active && active.dataset.variantId ) {
+                    sharedVariants[ fid ] = parseInt( active.dataset.variantId, 10 );
+                }
+            } );
+            if ( Object.keys( sharedVariants ).length ) {
+                out.shared_variants = sharedVariants;
+            }
+        }
+
+        // Variation group (separate-product model, KI-21): thread the loaded
+        // member's combination so the server can confirm a deliberate PDP
+        // selection. #tc-variations[data-current] holds the member's
+        // {feature_id: variant_id} and is present on every member PDP. A card
+        // / quick-view "Add to cart" has no such element, so it sends nothing
+        // and is correctly rejected by the CartManager guard.
+        const varWrap = form?.querySelector( '#tc-variations' );
+        if ( varWrap && varWrap.dataset.current ) {
+            try {
+                const combo = JSON.parse( varWrap.dataset.current );
+                if ( combo && typeof combo === 'object' && Object.keys( combo ).length ) {
+                    out.variation_combo = combo;
+                }
+            } catch ( e ) { /* malformed — let the server guard reject */ }
+        }
+
+        return out;
+    }
+    window.titancartCollectSelection = collectSelection;
+
     function debounce( fn, wait ) {
         let timer;
         return function ( ...args ) {
@@ -287,95 +392,12 @@
             btn.disabled   = true;
             btn.innerHTML  = '&#8230; Adding';
 
-            // Collect quantity + options from product page form (or the theme's
-            // quick-view modal, whose .tc-qv-qty input was never read — S478).
-            const form    = btn.closest( '.tc-pdp' ) || btn.closest( '.tc-product' ) || btn.closest( '.tc-qv-modal' );
-            const options = {};
-
-            if ( form ) {
-                // Each [data-option-id] wrapper is one product option (rendered by
-                // templates/product/option.php). Type may be Select / Radio /
-                // Checkbox / Input / Textarea / File. Collect by input shape so we
-                // stay tolerant of template overrides.
-                //
-                // Wire shapes (S137):
-                //   Select   → int variant_id
-                //   Radio    → int variant_id
-                //   Checkbox → array of int variant_ids (one entry per checked box)
-                //   Input    → string (free text, e.g. engraving)
-                //   Textarea → string (free text)
-                //   File     → not yet wired; multipart upload pipeline pending
-                form.querySelectorAll( '[data-option-id]' ).forEach( function ( wrapper ) {
-                    const optId    = wrapper.dataset.optionId;
-                    const select   = wrapper.querySelector( 'select' );
-                    const radio    = wrapper.querySelector( 'input[type="radio"]:checked' );
-                    const checks   = wrapper.querySelectorAll( 'input[type="checkbox"]:checked' );
-                    const textIn   = wrapper.querySelector( 'input[type="text"]' );
-                    const textarea = wrapper.querySelector( 'textarea' );
-
-                    if ( select && select.value ) {
-                        options[ optId ] = parseInt( select.value, 10 );
-                    } else if ( radio && radio.value ) {
-                        options[ optId ] = parseInt( radio.value, 10 );
-                    } else if ( checks && checks.length ) {
-                        const ids = Array.from( checks )
-                            .map( function ( c ) { return parseInt( c.value, 10 ); } )
-                            .filter( function ( v ) { return v > 0; } );
-                        if ( ids.length ) options[ optId ] = ids;
-                    } else if ( textIn && typeof textIn.value === 'string' && textIn.value.trim() !== '' ) {
-                        options[ optId ] = textIn.value;
-                    } else if ( textarea && typeof textarea.value === 'string' && textarea.value.trim() !== '' ) {
-                        options[ optId ] = textarea.value;
-                    }
-                    // File-type options (type F) are deliberately not collected here —
-                    // multipart upload + storage pipeline is a separate feature.
-                } );
-            }
-
-            const qtyInput = form?.querySelector( '.tc-qty-input, .tc-pdp__qty-input, #tc-pdp-qty, .tc-qv-qty' );
-            const quantity = qtyInput ? Math.max( 1, parseInt( qtyInput.value, 10 ) || 1 ) : 1;
-
-            // Get selected variation (for grouped products).
-            const variationId = form?.querySelector( '[data-selected-variation]' )?.dataset?.selectedVariation;
-            const body = { product_id: productId, quantity, options };
-            if ( variationId ) body.variation_id = parseInt( variationId, 10 );
-
-            // Collect shared variation selections (e.g. Size: Medium on a single product).
-            if ( form ) {
-                const sharedVariants = {};
-                form.querySelectorAll( '.tc-pdp__shared-variation' ).forEach( function ( group ) {
-                    const fid    = group.dataset.featureId;
-                    // S478: display type "Dropdown" renders a <select> instead of buttons.
-                    const select = group.querySelector( '.tc-pdp__shared-select' );
-                    if ( fid && select && select.value ) {
-                        sharedVariants[ fid ] = parseInt( select.value, 10 );
-                        return;
-                    }
-                    const active = group.querySelector( '.tc-pdp__shared-btn--active' );
-                    if ( fid && active && active.dataset.variantId ) {
-                        sharedVariants[ fid ] = parseInt( active.dataset.variantId, 10 );
-                    }
-                } );
-                if ( Object.keys( sharedVariants ).length ) {
-                    body.shared_variants = sharedVariants;
-                }
-            }
-
-            // Variation group (separate-product model, KI-21): thread the loaded
-            // member's combination so the server can confirm a deliberate PDP
-            // selection. #tc-variations[data-current] holds the member's
-            // {feature_id: variant_id} and is present on every member PDP. A card
-            // / quick-view "Add to cart" has no such element, so it sends nothing
-            // and is correctly rejected by the CartManager guard.
-            const varWrap = form?.querySelector( '#tc-variations' );
-            if ( varWrap && varWrap.dataset.current ) {
-                try {
-                    const combo = JSON.parse( varWrap.dataset.current );
-                    if ( combo && typeof combo === 'object' && Object.keys( combo ).length ) {
-                        body.variation_combo = combo;
-                    }
-                } catch ( e ) { /* malformed — let the server guard reject */ }
-            }
+            // Collect quantity + options + shared variations + the variation-group
+            // combination from the product page form (or the theme's quick-view
+            // modal). B41 step 4 (S512): one collector, also used by extension
+            // product pages — collectSelection() in Helpers, exposed on window.
+            const form = btn.closest( '.tc-pdp' ) || btn.closest( '.tc-product' ) || btn.closest( '.tc-qv-modal' );
+            const body = Object.assign( { product_id: productId }, collectSelection( form ) );
 
             // JFY deal discount — validated server-side against Customizer config.
             const jfyDiscount = parseInt( btn.dataset.jfyDiscount, 10 );

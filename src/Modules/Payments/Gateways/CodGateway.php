@@ -68,12 +68,17 @@ class CodGateway extends AbstractGateway {
             [ 'note' => 'Cash on delivery — awaiting collection.' ]
         );
 
-        // Advance the order to the configured post-COD status.
+        // Advance the order to the configured post-COD status. No status e-mail
+        // (S509, with B22): the order confirmation is sent in this same request
+        // and already shows the status, so `true` here put a bare "Order Update —
+        // Status: On Hold" in the customer's inbox a moment before it. When the
+        // setting is 'processing' nothing changes — that first transition never
+        // sent a status mail (OrdersModule::on_status_changed).
         $this->set_order_status(
             $order_id,
             $post_status,
             __( 'Order placed via Cash on Delivery.', 'titancart-lite' ),
-            true    // Notify customer of the status change.
+            false
         );
 
         return $this->success_result(

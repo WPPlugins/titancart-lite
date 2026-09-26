@@ -23,9 +23,13 @@ class Installer {
      * Creates DB tables, inserts seed data, sets version option.
      */
     public static function activate(): void {
-        if ( ! current_user_can( 'activate_plugins' ) ) {
-            return;
-        }
+        // S514: no capability check here. WordPress already gates activation
+        // by capability wherever a user exists; under WP-CLI, Playground
+        // blueprints and host one-click installers there is NO current user,
+        // and the guard that used to sit here returned before create_tables(),
+        // the seeders, set_version() and schedule_cron() ran. Proven live:
+        // `wp plugin activate` on the Lite test site re-armed no cron at all,
+        // the same activation from the Plugins screen re-armed every one.
 
         // Capture fresh-install flag BEFORE create_tables() sets titancart_db_version.
         $is_fresh = ! get_option( 'titancart_db_version' );
@@ -533,8 +537,9 @@ class Installer {
         // WP core's own 'hourly' recurrence — deliberately NOT the custom
         // titancart_hourly, which is registered by other modules' filters and
         // would make this cron depend on one of them being loaded. First run is
-        // offset by 10 minutes so activation work finishes first; that first run
-        // is also what sweeps up an upgrading store's existing backlog.
+        // offset by 10 minutes so activation work finishes first. There is NO
+        // backlog sweep: the reconciler never looks past its install floor
+        // (withdrawn S504 — see PaymentReconciler::FLOOR_OPTION, KI-151).
         if ( ! wp_next_scheduled( \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK ) ) {
             wp_schedule_event( time() + ( 10 * MINUTE_IN_SECONDS ), 'hourly', \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK );
         }
@@ -556,6 +561,10 @@ class Installer {
             wp_clear_scheduled_hook( \TitanCart\Core\LicenseManager::CRON_HOOK );
         }
         wp_clear_scheduled_hook( \TitanCart\Modules\Orders\OrphanOrderCleanup::CRON_HOOK );
+        // S508: the reconciler self-arms in init(), so deactivation has to be
+        // what disarms it — this line was missing since S504 and left an hourly
+        // event with no handler behind. Ships in Lite, so no class_exists guard.
+        wp_clear_scheduled_hook( \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK );
         // class_exists: Lite strips the RewardPoints module (R1 §🅰). The hook
         // string is inlined as a literal fallback so uninstall still clears a
         // stale cron left by a Pro→Lite downgrade (const value:

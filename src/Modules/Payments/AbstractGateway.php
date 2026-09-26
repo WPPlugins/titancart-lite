@@ -135,6 +135,16 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
     /**
      * Transition the order to a new status and log the change.
      *
+     * A transition that does not happen is written to System Logs. Until S509
+     * this method discarded `OrderManager::update_status()`'s return value, so a
+     * handle that does not exist left the order where it was with no history
+     * row, no note and no log line — which is how Check and Bank Transfer asked
+     * for a status called 'open' from launch until S509 without anyone seeing
+     * it, while the unpaid-order cleanup cancelled their orders. `false` means
+     * the order was not found or the status handle does not resolve (a typo,
+     * or a status the merchant has deleted); an unchanged status returns true
+     * and is not logged.
+     *
      * @param int    $order_id
      * @param string $status_handle   e.g. 'processing', 'failed'
      * @param string $comment         Staff-visible note.
@@ -146,7 +156,28 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
         string $comment          = '',
         bool   $notify_customer  = false
     ): void {
-        $this->order_manager->update_status( $order_id, $status_handle, $comment, $notify_customer );
+        $ok = $this->order_manager->update_status( $order_id, $status_handle, $comment, $notify_customer );
+
+        if ( ! $ok ) {
+            LogService::warning(
+                'payments',
+                'status_transition_failed',
+                sprintf(
+                    'A payment gateway could not move order #%1$d to the "%2$s" status — the order was not found or that status does not exist. The order has been left on its current status.',
+                    $order_id,
+                    $status_handle
+                ),
+                [
+                    'object_type'   => 'order',
+                    'object_id'     => $order_id,
+                    'status_handle' => $status_handle,
+                    'gateway'       => static::class,
+                    // A silent failure is what this line exists to end — it must
+                    // not be dropped by a log-level or per-type toggle.
+                    'skip_check'    => true,
+                ]
+            );
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════

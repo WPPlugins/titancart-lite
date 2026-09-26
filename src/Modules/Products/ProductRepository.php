@@ -556,10 +556,21 @@ class ProductRepository {
      * without disturbing positional args.
      *
      * Representative = the group member with the lowest `position`, ties broken
-     * by the lowest `product_id` (ORDER BY position ASC, product_id ASC LIMIT 1).
-     * No window functions, so it runs identically on MySQL 5.7 and 8.0. Members
-     * of groups with display_as_single = 0, and all non-grouped products, are
-     * never excluded.
+     * by the lowest `product_id` (ORDER BY position ASC, product_id ASC LIMIT 1),
+     * chosen ONLY among members that can be listed: not soft-deleted and status
+     * 'active'. No window functions, so it runs identically on MySQL 5.7 and 8.0.
+     * Members of groups with display_as_single = 0, and all non-grouped
+     * products, are never excluded.
+     *
+     * S511 fix: the representative used to be picked from ALL membership rows.
+     * A soft delete keeps its tc_product_group_products row on purpose (restore
+     * must put the product back in its group), so a deleted member at the top
+     * of the order became the representative — it can never be listed, and
+     * every live member was excluded in its favour: the whole group vanished
+     * from every listing (demoxpert, Ceramic Travel Mug: deleted 221 at
+     * position 0 hid 299…306). A disabled/hidden member at the top did the same.
+     * When no member is listable the subquery yields NULL, `<> NULL` is never
+     * true, and nothing is excluded — harmless, since none of them list.
      *
      * @param  string $alias Outer product-table alias.
      * @return string        A ready-to-AND WHERE fragment.
@@ -568,6 +579,7 @@ class ProductRepository {
         $db = titancart_db();
         $gp = $db->table( 'product_group_products' );
         $g  = $db->table( 'product_groups' );
+        $pt = $db->table( 'products' );
 
         return "{$alias}.id NOT IN (
             SELECT sgp.product_id
@@ -578,6 +590,10 @@ class ProductRepository {
             WHERE sgp.product_id <> (
                 SELECT rgp.product_id
                 FROM {$gp} rgp
+                INNER JOIN {$pt} rp
+                        ON rp.id = rgp.product_id
+                       AND rp.deleted_at IS NULL
+                       AND rp.status = 'active'
                 WHERE rgp.group_id = sgp.group_id
                 ORDER BY rgp.position ASC, rgp.product_id ASC
                 LIMIT 1
@@ -1061,9 +1077,16 @@ class ProductRepository {
         // Code Generation) and a product is saved with no code, derive one from
         // the configured source and guarantee uniqueness across tc_products.sku.
         // Runs after the row is persisted so the "Product ID" source has a real
-        // id to use. Products that already carry a code never reach this branch.
-        $incoming_sku = isset( $data['sku'] ) ? trim( (string) $data['sku'] ) : '';
-        if ( $incoming_sku === ''
+        // id to use.
+        //
+        // S513 — on UPDATE, an ABSENT code is not a blank one (the KI-55 slug
+        // rule above): sanitize_product_input() only sets 'sku' when the caller
+        // sent it, so a partial PUT (e.g. only max_quantity) used to reach this
+        // branch and REPLACE the merchant's code (57 codes on the Lite demo
+        // store). Generate on create, or when the caller explicitly sends ''.
+        $sku_sent     = array_key_exists( 'sku', $data );
+        $incoming_sku = $sku_sent ? trim( (string) $data['sku'] ) : '';
+        if ( ( $is_new || $sku_sent ) && $incoming_sku === ''
             && \TitanCart\Services\SettingsService::bool( 'general', 'product_code_autogenerate', false ) ) {
             $generated = $this->generate_product_code( $product_id, $translation, $categories, $lang );
             if ( $generated !== '' ) {

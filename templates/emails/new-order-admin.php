@@ -58,7 +58,7 @@ $currency  = $order['currency'] ?? 'USD';
             <td>
                 <strong><?php echo esc_html( $item['name'] ); ?></strong>
                 <?php if ( ! empty( $item['sku'] ) ) : ?>
-                    <br><span style="font-size:11px;color:#5A6270;">SKU: <?php echo esc_html( $item['sku'] ); ?></span>
+                    <br><span style="font-size:11px;color:#5A6270;">Product Code: <?php echo esc_html( $item['sku'] ); ?></span>
                 <?php endif; ?>
                 <?php if ( ! empty( $item['options'] ) ) : ?>
                     <br><span style="font-size:11px;color:#5A6270;">

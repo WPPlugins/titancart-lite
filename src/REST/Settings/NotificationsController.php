@@ -700,7 +700,7 @@ class NotificationsController {
                 . '<p style="margin:0 0 16px;">The following product is running low on stock:</p>'
                 . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0;border:1px solid #e5e7eb;border-radius:6px;overflow:hidden;">'
                 . '<tr><td style="padding:12px 16px;font-size:13px;">Product:</td><td style="padding:12px 16px;font-size:13px;font-weight:600;">{product_name}</td></tr>'
-                . '<tr><td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">SKU:</td><td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">{product_code}</td></tr>'
+                . '<tr><td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">Product Code:</td><td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">{product_code}</td></tr>'
                 . '<tr><td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">Current Stock:</td><td style="padding:12px 16px;font-size:13px;font-weight:700;color:#dc2626;border-top:1px solid #e5e7eb;">{stock_amount}</td></tr>'
                 . '</table>'
                 . '<p style="margin:0;font-size:13px;color:#6b7280;">Please restock this item to avoid losing sales.</p>'

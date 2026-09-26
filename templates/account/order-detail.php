@@ -88,7 +88,7 @@ $my_orders_url = get_permalink() ?: home_url( '/my-orders/' );
                 <td>
                     <strong><?php echo esc_html( $item['name'] ); ?></strong>
                     <?php if ( ! empty( $item['sku'] ) ) : ?>
-                        <br><small class="tc-muted">SKU: <?php echo esc_html( $item['sku'] ); ?></small>
+                        <br><small class="tc-muted">Product Code: <?php echo esc_html( $item['sku'] ); ?></small>
                     <?php endif; ?>
                     <?php if ( ! empty( $item['options'] ) ) : ?>
                         <br><small class="tc-muted">

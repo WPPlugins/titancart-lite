@@ -417,6 +417,10 @@ class DemoImportService {
 					delete_option( self::OPT_LOCK_NOTICE );
 					$job['status'] = 'done';
 					$this->purgeCache(); // Package JSON is only needed while a job is running.
+					// S513 — products were written without save hooks; let
+					// extensions re-apply per-store rules (the marketplace's
+					// one-per-order cap on a digital marketplace).
+					do_action( 'titancart_demo_installed', (string) $job['preset'] );
 					break;
 
 				default:
@@ -685,7 +689,13 @@ class DemoImportService {
 		$preset = (string) $job['preset'];
 		$id     = $this->local( $preset, 'product', $pr['key'] );
 
-		$skip = [ 'key', 'brand', 'translations', 'categories', 'tags', 'images', 'prices', 'feature_values', 'options' ];
+		// S513 — `max_quantity` is store policy, not demo content: a package
+		// built from a capped catalogue shipped every product one-per-order
+		// (all 57 hosted products, KI-120 residue on the demo-source store).
+		// A fresh install gets the column default (NULL = unlimited); a
+		// repair keeps whatever limit the store set. Extensions that impose a
+		// cap re-apply it on `titancart_demo_installed` (below, phase finish).
+		$skip = [ 'key', 'brand', 'translations', 'categories', 'tags', 'images', 'prices', 'feature_values', 'options', 'max_quantity' ];
 		$data = [];
 		foreach ( $pr as $col => $val ) {
 			if ( ! in_array( $col, $skip, true ) ) {

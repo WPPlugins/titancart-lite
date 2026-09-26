@@ -267,8 +267,11 @@ class PaymentReconciler {
 	}
 
 	/**
-	 * Read a positive integer setting from the `orders` section (the row is
-	 * SQL-only until B32 gives that section a schema and an admin card).
+	 * Read a positive integer setting from the `orders` section. Editable at
+	 * Settings → General Settings → Order Automation since B32 (S508), except
+	 * `reconcile_delay_minutes`, which is deliberately not on the card — it is
+	 * the margin that keeps this pass clear of the browser's and the webhook's
+	 * own commit, so it stays SQL-only.
 	 *
 	 * @param  string $key
 	 * @param  int    $default

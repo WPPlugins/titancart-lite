@@ -183,7 +183,7 @@ $tc_has_shipping_addr = ! empty( $order['shipping_address_1'] )
                     <tr>
                         <td>
                             <span class="tc-inv__pname"><?php echo esc_html( $item['name'] ?? '' ); ?></span>
-                            <?php if ( ! empty( $item['sku'] ) ) : ?><span class="tc-inv__psku"><?php echo esc_html( sprintf( /* translators: %s = SKU */ __( 'SKU: %s', 'titancart-lite' ), $item['sku'] ) ); ?></span><?php endif; ?>
+                            <?php if ( ! empty( $item['sku'] ) ) : ?><span class="tc-inv__psku"><?php echo esc_html( sprintf( /* translators: %s = the item's product code (S506 B29: the house label is "Product Code", not "SKU") */ __( 'Product Code: %s', 'titancart-lite' ), $item['sku'] ) ); ?></span><?php endif; ?>
                             <?php if ( ! empty( $item['options_summary'] ) ) : ?><span class="tc-inv__popts"><?php echo esc_html( $item['options_summary'] ); ?></span><?php endif; ?>
                         </td>
                         <td class="tc-num"><?php echo esc_html( (int) ( $item['quantity'] ?? 1 ) ); ?></td>

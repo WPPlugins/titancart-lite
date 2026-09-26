@@ -541,6 +541,11 @@ class PaymentsController extends WP_REST_Controller {
         $lang    = sanitize_text_field( $request->get_param( 'lang' ) ?? 'en' );
         $methods = $this->repo->get_active( $lang );
 
+        // S506 (B21/B25): same payable-row audit the rendered checkout applies
+        // (credential map + one row per inline-form gateway) so this public
+        // list never offers a row the page itself would not.
+        $methods = GatewayRegistry::filter_payable( $methods );
+
         // Edition gate (seam #2): never offer a Pro gateway to shoppers on a Lite
         // install, even if one is still marked active from a prior Pro period.
         // Closes the "usable at checkout" leak the write gate alone would miss.
@@ -902,23 +907,14 @@ class PaymentsController extends WP_REST_Controller {
         }
 
         // ── Per-gateway required credentials ──────────────────────────────────
-        // Keys are the `key` values from each gateway's get_settings_fields().
-        // A gateway missing any of these cannot transact: the checkout template
-        // will not mount its form, or the API call fails on the first order.
-        // sandbox_mode only swaps endpoints — there is one credential set per
-        // row either way, so nothing here is mode-dependent.
-        $required = [
-            'stripe'       => [ 'publishable_key', 'secret_key' ],
-            'paypal'       => [ 'client_id', 'client_secret' ],
-            'venmo'        => [ 'client_id', 'client_secret' ],
-            'square'       => [ 'application_id', 'access_token', 'location_id' ],
-            'authorize_net' => [ 'api_login_id', 'transaction_key', 'public_client_key' ],
-        ];
-
-        foreach ( $required[ $gateway ] ?? [] as $key ) {
-            if ( empty( $settings[ $key ] ) ) {
-                return 'needs_setup';
-            }
+        // S506 (B21/B25): the map moved to GatewayRegistry::required_credentials()
+        // so the storefront picker audits rows against the SAME list this badge
+        // does — a row missing a transacting credential is no longer offered at
+        // checkout. (The Stripe webhook_secret branch above is badge-only on
+        // purpose: a Stripe row without a secret can still take a payment.)
+        // Do not re-inline the map here.
+        if ( ! GatewayRegistry::has_required_credentials( $gateway, $settings ) ) {
+            return 'needs_setup';
         }
 
         return 'ok';

@@ -351,6 +351,31 @@ class CartManager {
             return $this->error( __( 'Downloadable products are temporarily unavailable. Please contact the store for assistance.', 'titancart-lite' ) );
         }
 
+        // ── Extension refusal point (B41, S511) ──────────────────────────────
+        // `titancart_add_to_cart_pre` is an ACTION — it can change price and
+        // meta but cannot say no. This filter is the one place an extension
+        // may refuse an add, with the reason the customer sees. Placed after
+        // core's own product guards (status, group combo, shared axes, $0,
+        // downloads switch) so an extension never pre-empts a core message,
+        // and before stock / quantity so a refused add touches nothing.
+        //
+        // Canonical use: the Marketplace extension in digital mode refuses a
+        // product with nothing to deliver, or one carrying shared variations.
+        //
+        // @param string $refusal   '' = allow. Any non-empty string = refuse,
+        //                          and that string is the error message.
+        // @param array  $product   Product row (the variation's row when a
+        //                          legacy $variation_id was given).
+        // @param array  $meta      Cart item meta, as passed to add_item().
+        // @param int    $target_id The id the line will carry (variation id
+        //                          or product id).
+        // @param int    $quantity  Requested quantity.
+        // @since 0.2.34
+        $tc_refusal = apply_filters( 'titancart_cart_add_refusal', '', $product, $meta, (int) ( $variation_id ?? $product_id ), $quantity );
+        if ( is_string( $tc_refusal ) && '' !== trim( $tc_refusal ) ) {
+            return $this->error( $tc_refusal );
+        }
+
         // ── Stock check ───────────────────────────────────────────────────────
         // Digital products (is_downloadable=1) have infinite supply by definition —
         // they're file downloads or licenses generated per-sale, never depleted.
@@ -1817,6 +1842,13 @@ class CartManager {
             // Treating them as "required" against a customer who couldn't see
             // them would create an undismissable error from their POV.
             if ( isset( $locked[ (int) $opt['id'] ] ) ) {
+                continue;
+            }
+            // S513 — a Select / Radio / Checkbox option with no active value
+            // renders nothing on the product page (templates/product/option.php),
+            // so the shopper has nothing to choose: never block the add on it.
+            if ( in_array( (string) ( $opt['type'] ?? 'S' ), [ 'S', 'R', 'C' ], true )
+                 && ! in_array( 'active', array_column( (array) ( $opt['variants'] ?? [] ), 'status' ), true ) ) {
                 continue;
             }
 

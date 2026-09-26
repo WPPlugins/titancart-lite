@@ -128,6 +128,17 @@ class SettingsController extends WP_REST_Controller {
             }
         }
 
+        // B32 (S508) — validate BEFORE any write. Number fields that declare
+        // `min` / `max` / `integer` are range-checked, and a section may add a
+        // cross-field rule (see validate_body()). Nothing is written when the
+        // check fails, so a rejected save never leaves half a section stored.
+        // Fields that declare none of the three are untouched — that is every
+        // field that existed before S508.
+        $invalid = self::validate_body( $section, $body, $valid_keys );
+        if ( $invalid !== '' ) {
+            return new WP_REST_Response( [ 'code' => 'invalid_value', 'message' => $invalid ], 400 );
+        }
+
         // Capture the active preset BEFORE saving so the shape sync below can
         // detect a genuine preset CHANGE (and not re-pin the global product image
         // shape on every theme_options save, e.g. when only a hero image changed).
@@ -245,6 +256,109 @@ class SettingsController extends WP_REST_Controller {
     // ══════════════════════════════════════════════════════════════════════════
     // VALUE SANITIZATION
     // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Pre-write validation (B32, S508). Returns '' when the body may be saved,
+     * or a merchant-readable sentence naming the field when it may not.
+     *
+     * WHY THIS EXISTS: sanitize_value() turns a number into floatval() and
+     * nothing else, so a blank or a 0 saved happily while the reader of that
+     * setting fell back to its built-in default — the card showed 0 and the
+     * store behaved as 24. A control that displays one value and acts on
+     * another is the defect class B32 was filed for, so ranged fields are
+     * REJECTED here rather than silently clamped (the SPA does not re-read
+     * values after a save, so a clamp would leave the wrong number on screen).
+     *
+     * Opt-in per field: `min`, `max`, `integer`. A number field declaring none
+     * of them is skipped.
+     *
+     * @param  string $section
+     * @param  array  $body        Raw request body (key => value).
+     * @param  array  $valid_keys  key => schema field.
+     * @return string
+     */
+    private static function validate_body( string $section, array $body, array $valid_keys ): string {
+        $numbers = [];
+
+        foreach ( $body as $key => $value ) {
+            $key = sanitize_key( $key );
+            if ( ! isset( $valid_keys[ $key ] ) ) {
+                continue;
+            }
+
+            $field = $valid_keys[ $key ];
+            if ( ( $field['type'] ?? 'text' ) !== 'number' ) {
+                continue;
+            }
+
+            $has_min = isset( $field['min'] );
+            $has_max = isset( $field['max'] );
+            $integer = ! empty( $field['integer'] );
+            if ( ! $has_min && ! $has_max && ! $integer ) {
+                continue;
+            }
+
+            $label = (string) ( $field['label'] ?? $key );
+            $raw   = is_scalar( $value ) ? trim( (string) $value ) : '';
+
+            if ( $raw === '' || ! is_numeric( $raw ) ) {
+                return sprintf( '"%s" needs a number.', $label );
+            }
+
+            $num = (float) $raw;
+
+            if ( $integer && floor( $num ) !== $num ) {
+                return sprintf( '"%s" must be a whole number.', $label );
+            }
+
+            $below = $has_min && $num < (float) $field['min'];
+            $above = $has_max && $num > (float) $field['max'];
+            if ( $below || $above ) {
+                if ( $has_min && $has_max ) {
+                    return sprintf( '"%s" must be between %s and %s.', $label, $field['min'], $field['max'] );
+                }
+                return $has_min
+                    ? sprintf( '"%s" must be at least %s.', $label, $field['min'] )
+                    : sprintf( '"%s" must be at most %s.', $label, $field['max'] );
+            }
+
+            $numbers[ $key ] = $num;
+        }
+
+        // Order Automation: payment checks must not stop before an unpaid order
+        // is old enough to be cancelled. The reconciler only re-asks the gateway
+        // about a still-pending payment for `reconcile_inflight_hours`; the
+        // cleanup cancels at `orphan_cleanup_age_hours` WITHOUT asking the
+        // gateway. With the check window shorter than the cancel age there is a
+        // stretch where nobody is looking and the next event is a cancel. A key
+        // absent from this request falls back to what the job itself would read.
+        if ( $section === 'orders' ) {
+            $age = $numbers['orphan_cleanup_age_hours']
+                ?? self::effective_int( 'orphan_cleanup_age_hours', \TitanCart\Modules\Orders\OrphanOrderCleanup::DEFAULT_AGE_HOURS );
+            $inflight = $numbers['reconcile_inflight_hours']
+                ?? self::effective_int( 'reconcile_inflight_hours', \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_INFLIGHT_HOURS );
+
+            if ( $inflight < $age ) {
+                return sprintf(
+                    '"Keep checking unpaid orders for" (%d h) cannot be shorter than "Cancel after" (%d h).',
+                    (int) $inflight,
+                    (int) $age
+                );
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * The value a background job would actually act on for an `orders` key:
+     * the stored integer, or the job's default when the row is missing or
+     * below 1 — the same rule OrphanOrderCleanup and PaymentReconciler apply.
+     */
+    private static function effective_int( string $key, int $default ): int {
+        $value = (int) SettingsService::get( 'orders', $key, (string) $default );
+        return $value < 1 ? $default : $value;
+    }
 
     private static function sanitize_value( $value, array $field ): string {
         $type = $field['type'] ?? 'text';
@@ -1036,6 +1150,67 @@ class SettingsController extends WP_REST_Controller {
                         [ 'key' => 'log_general_deprecated',  'label' => 'Deprecated features',  'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_general_settings',    'label' => 'Settings changes',     'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_general_extensions',  'label' => 'Extension toggles',    'type' => 'checkbox', 'default' => '1' ],
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // 9 — ORDER AUTOMATION  (section key: `orders`)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * B32 (S508). The `orders` section has been READ since S116
+     * (OrphanOrderCleanup) and S504 (PaymentReconciler) but had no schema, so
+     * GET /settings/orders 404'd and both kill switches were SQL-only.
+     *
+     * The section key stays `orders` — both jobs read it, and stores that set a
+     * row by SQL during the S504 incident keep their value. Only the label is
+     * "Order Automation": the page is two background jobs, not order settings.
+     *
+     * Defaults come from the jobs' own constants so the card can never show a
+     * default the job does not use.
+     *
+     * ⚠ NOT SURFACED, deliberately:
+     *   - `reconcile_delay_minutes` — the grace that keeps the hourly pass out
+     *     of the browser's and the webhook's own commit. A safety margin, not
+     *     a preference. Still honoured if set by SQL.
+     *   - the install floor (`tc_payments_reconcile_floor`) — a safety
+     *     boundary; see PaymentReconciler::FLOOR_OPTION and KI-151.
+     */
+    private static function schema_orders(): array {
+        $age_default      = (string) \TitanCart\Modules\Orders\OrphanOrderCleanup::DEFAULT_AGE_HOURS;
+        $inflight_default = (string) \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_INFLIGHT_HOURS;
+        $lookback_default = (string) \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_LOOKBACK_DAYS;
+
+        return [
+            'section' => 'orders',
+            'title'   => 'Order Automation',
+            'groups'  => [
+                [
+                    'id'     => 'unpaid_cleanup',
+                    'title'  => 'Unpaid Order Cleanup',
+                    'fields' => [
+                        [ 'key' => 'orphan_cleanup_enabled', 'label' => 'Cancel unpaid orders automatically', 'type' => 'checkbox', 'default' => '1',
+                          'hint' => 'Once a day, cancels orders that are still Pending and have no completed payment - what a declined card or an abandoned checkout leaves behind. The customer is not e-mailed. It looks only at what this store has recorded; it does not ask the payment gateway. When off, those orders stay Pending until you cancel them yourself.' ],
+                        [ 'key' => 'orphan_cleanup_age_hours', 'label' => 'Cancel after (hours)', 'type' => 'number', 'default' => $age_default,
+                          'min' => 1, 'max' => 720, 'integer' => true,
+                          'hint' => 'How old a Pending order must be before it is cancelled. The job runs once a day, so the cancel can land up to a day after this age. Cannot be longer than "Keep checking unpaid orders for" below.' ],
+                    ],
+                ],
+                [
+                    'id'     => 'payment_reconciliation',
+                    'title'  => 'Payment Reconciliation',
+                    'fields' => [
+                        [ 'key' => 'reconcile_enabled', 'label' => 'Complete paid orders the checkout page never finished', 'type' => 'checkbox', 'default' => '1',
+                          'hint' => 'Every hour, asks the payment gateway about orders that were placed but never completed - the shopper paid and the tab closed, or the connection dropped. When the gateway confirms the money, the order is completed exactly as if the shopper had come back: stock, gift cards, coupons, points and e-mails. A cancelled, refunded or failed order is never completed; if one turns out to be paid it is written to System Logs for you to review. When off, a paid order is completed only by the shopper\'s browser or a Stripe webhook.' ],
+                        [ 'key' => 'reconcile_inflight_hours', 'label' => 'Keep checking unpaid orders for (hours)', 'type' => 'number', 'default' => $inflight_default,
+                          'min' => 1, 'max' => 720, 'integer' => true,
+                          'hint' => 'How long an order whose payment still reads as pending is re-checked with the gateway, once an hour. Longer suits payment types that settle slowly; each extra hour is one more gateway call for every abandoned checkout that has not been cancelled yet. Cannot be shorter than "Cancel after" above.' ],
+                        [ 'key' => 'reconcile_lookback_days', 'label' => 'Look back for paid orders (days)', 'type' => 'number', 'default' => $lookback_default,
+                          'min' => 1, 'max' => 90, 'integer' => true,
+                          'hint' => 'How far back to look for orders whose payment is recorded as completed but which were never completed themselves. Never reaches back past the day this feature was installed.' ],
                     ],
                 ],
             ],

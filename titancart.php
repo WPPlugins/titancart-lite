@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.33
+ * Version:     0.2.34
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.33' );
+define( 'TITANCART_VERSION',     '0.2.34' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -698,6 +698,165 @@ if ( ! function_exists( 'titancart_product_shared_variation_prices' ) ) {
     }
 }
 
+if ( ! function_exists( 'titancart_pdp_quantity_context' ) ) {
+    /**
+     * Everything the product-page quantity control needs (B41 step 4, S512).
+     *
+     * Moved out of templates/product/single.php unchanged so core's product page
+     * and extension product pages (templates/product/quantity.php) build the
+     * same control from one copy of the rules. KI-123 (S478): the ceiling is
+     * what the cart will actually accept — the per-product / global max AND,
+     * when inventory is tracked with no backorders, the units in stock. Mirrors
+     * CartManager::add_item()'s clamp so the customer can't ask for 3 and
+     * silently receive 1. 0 = no ceiling.
+     *
+     * @param  array $product Product array from StorefrontModule::build_template_data().
+     * @return array{min_qty:int,max_qty:int,qty_step:int,qty_ceiling:int,stock_cap:bool,stock_qty:int,show_stock:bool,qty_changer:bool,qty_dropdown_count:int}
+     */
+    function titancart_pdp_quantity_context( array $product ): array {
+        $stock_qty  = (int) ( $product['stock_quantity'] ?? 0 );
+        $min_qty    = max( 1, (int) ( $product['min_quantity'] ?? 1 ) );
+        $max_qty    = (int) ( $product['max_quantity'] ?? 0 );
+        $qty_step   = max( 1, (int) ( $product['quantity_step'] ?? 1 ) );
+        $g_max_qty  = \TitanCart\Services\SettingsService::int( 'checkout', 'max_qty_per_product', 0 );
+        $ceiling    = $max_qty > 0 ? $max_qty : $g_max_qty;
+        $stock_cap  = \TitanCart\Services\SettingsService::bool( 'general', 'catalog_track_inventory', true )
+            && ! empty( $product['track_inventory'] )
+            && empty( $product['is_downloadable'] )
+            && empty( $product['allow_backorders'] )
+            && ! \TitanCart\Services\SettingsService::bool( 'general', 'catalog_allow_negative_inventory', false )
+            && ( $product['out_of_stock_actions'] ?? 'none' ) !== 'buy'
+            && $stock_qty > 0;
+        if ( $stock_cap ) {
+            $ceiling = $ceiling > 0 ? min( $ceiling, $stock_qty ) : $stock_qty;
+        }
+
+        return [
+            'min_qty'            => $min_qty,
+            'max_qty'            => $max_qty,
+            'qty_step'           => $qty_step,
+            'qty_ceiling'        => max( $ceiling, 0 ),
+            'stock_cap'          => $stock_cap,
+            'stock_qty'          => $stock_qty,
+            'show_stock'         => \TitanCart\Services\SettingsService::bool( 'appearance', 'show_number_available', false ),
+            'qty_changer'        => \TitanCart\Services\SettingsService::bool( 'appearance', 'use_qty_value_changer', true ),
+            'qty_dropdown_count' => \TitanCart\Services\SettingsService::int( 'checkout', 'number_available_quantities', 0 ),
+        ];
+    }
+}
+
+if ( ! function_exists( 'titancart_effective_shelf_price' ) ) {
+    /**
+     * Effective shelf price for the current viewer at qty 1 (roadmap #4 / KI-08).
+     *
+     * Lowest of {manual list-price sale, Bulk-Buys tier, active catalog promo},
+     * for the viewer's customer groups — the same resolver the cart charges
+     * with. Identical to the raw price / list_price when nothing applies. The
+     * base row is passed through to skip a redundant SELECT on listing pages.
+     *
+     * S513 — one copy for core's product page + card and for extension pages
+     * (the marketplace product page and cards used the raw price, so a running
+     * promotion showed full price there and charged less at the cart).
+     * class_exists: the Lite build has no promotions module — base price shape.
+     *
+     * @param  array $product Product row (id, price, list_price).
+     * @return array{price:float,list_price:float,on_sale:bool} list_price is the
+     *         "was" price: the promo's compare-at when on sale, else the row's.
+     */
+    function titancart_effective_shelf_price( array $product ): array {
+        $raw_price = (float) ( $product['price'] ?? 0 );
+        $raw_list  = (float) ( $product['list_price'] ?? 0 );
+        if ( class_exists( \TitanCart\Modules\Promotions\CatalogPromotionService::class ) ) {
+            $ep = \TitanCart\Modules\Promotions\CatalogPromotionService::instance()
+                      ->effective_price_for_viewer( (int) ( $product['id'] ?? 0 ), 1, [
+                          'price'      => $raw_price,
+                          'list_price' => $raw_list,
+                      ] );
+        } else {
+            $ep = [ 'price' => $raw_price, 'on_sale' => false, 'compare_at' => $raw_list ];
+        }
+        $on_sale = ! empty( $ep['on_sale'] );
+        return [
+            'price'      => (float) $ep['price'],
+            'list_price' => $on_sale ? (float) $ep['compare_at'] : $raw_list,
+            'on_sale'    => $on_sale,
+        ];
+    }
+}
+
+if ( ! function_exists( 'titancart_enqueue_pdp_price_preview' ) ) {
+    /**
+     * Product-page price preview (S513) — ONE copy, enqueued by both
+     * templates/product/attributes.php and templates/product/options.php.
+     *
+     * Rewrites #tc-pdp-price from its data-base-price (the effective price for
+     * one) plus the active shared-variation modifiers plus every checked,
+     * enabled Option — the same arithmetic as CartTotals::calculate_line_item():
+     * options in page order (topo order, as the cart stores them), fixed
+     * modifiers add, percent modifiers apply to the base or, when the option's
+     * wrapper says data-compound="1", to the running total. Options that
+     * Sequential Options locked are disabled and cleared, so they drop out.
+     *
+     * Before S513 the preview lived in attributes.php and counted shared
+     * variations only: gift wrap +$3 showed $5.00 and charged $8.00.
+     *
+     * Reruns on any change / click inside the price's column, deferred so the
+     * attribute buttons' active class and Sequential Options' locks land first.
+     * Quantity-tier prices are not previewed (the price shown is for one).
+     */
+    function titancart_enqueue_pdp_price_preview(): void {
+        if ( wp_script_is( 'titancart-price-preview-inline', 'enqueued' ) ) {
+            return;
+        }
+        $js = <<<'JS'
+(function() {
+  var priceEl = document.getElementById('tc-pdp-price');
+  if (!priceEl || !priceEl.dataset.basePrice) return;
+  var scope = priceEl.closest('.tc-pdp__info, .tcm-pdp-sidebar') || document;
+
+  function mod(el) { return parseFloat(el.dataset.modifier) || 0; }
+
+  function refresh() {
+    var base = parseFloat(priceEl.dataset.basePrice) || 0;
+    scope.querySelectorAll('.tc-pdp__shared-variation').forEach(function(g) {
+      var sel = g.querySelector('.tc-pdp__shared-select');
+      var a = sel ? sel.options[sel.selectedIndex] : g.querySelector('.tc-pdp__shared-btn--active');
+      if (a) base += parseFloat(a.dataset.priceModifier) || 0;
+    });
+    base = Math.max(0, base);
+    var running = base;
+    scope.querySelectorAll('[data-option-id]').forEach(function(w) {
+      var compound = w.dataset.compound === '1';
+      var picked = [];
+      w.querySelectorAll('select:not(:disabled)').forEach(function(s) {
+        var o = s.options[s.selectedIndex];
+        if (o && o.value) picked.push(o);
+      });
+      w.querySelectorAll('input[type="radio"]:checked:not(:disabled), input[type="checkbox"]:checked:not(:disabled)').forEach(function(i) {
+        picked.push(i);
+      });
+      picked.forEach(function(el) {
+        var m = mod(el);
+        if (!m) return;
+        if (el.dataset.modifierType === 'P') running += (compound ? running : base) * (m / 100);
+        else running += m;
+      });
+    });
+    priceEl.textContent = (priceEl.dataset.symbol || '') + Math.max(0, running).toFixed(2);
+  }
+
+  function later() { setTimeout(refresh, 0); }
+  scope.addEventListener('change', later);
+  scope.addEventListener('click', later);
+  refresh();
+})();
+JS;
+        wp_register_script( 'titancart-price-preview-inline', false, array(), TITANCART_VERSION, true );
+        wp_enqueue_script( 'titancart-price-preview-inline' );
+        wp_add_inline_script( 'titancart-price-preview-inline', $js );
+    }
+}
+
 if ( ! function_exists( 'titancart_shared_variation_modifier_total' ) ) {
     /**
      * Sum of the modifiers for a chosen set of shared variants (S478).
@@ -789,13 +948,18 @@ if ( ! function_exists( 'titancart_product_has_required_option' ) ) {
         }
 
         $db  = titancart_db();
+        // S513 — a Select / Radio / Checkbox option with no active value is not
+        // rendered and never blocks the add (CartManager), so it does not count.
         $hit = $db->getField(
             "SELECT 1
-             FROM {$db->table( 'product_options' )}
-             WHERE product_id = ?i
-               AND required = 1
-               AND status = ?s
-               AND type <> ?s
+             FROM {$db->table( 'product_options' )} o
+             WHERE o.product_id = ?i
+               AND o.required = 1
+               AND o.status = ?s
+               AND o.type <> ?s
+               AND ( o.type NOT IN ('S','R','C') OR EXISTS (
+                     SELECT 1 FROM {$db->table( 'product_option_variants' )} v
+                     WHERE v.option_id = o.id AND v.status = 'active' ) )
              LIMIT 1",
             $product_id,
             'active',
@@ -821,13 +985,17 @@ if ( ! function_exists( 'titancart_required_option_product_ids' ) ) {
         }
 
         $db  = titancart_db();
+        // S513 — same empty-option exclusion as titancart_product_has_required_option().
         $col = $db->getColumn(
-            "SELECT DISTINCT product_id
-             FROM {$db->table( 'product_options' )}
-             WHERE product_id IN (?a)
-               AND required = 1
-               AND status = ?s
-               AND type <> ?s",
+            "SELECT DISTINCT o.product_id
+             FROM {$db->table( 'product_options' )} o
+             WHERE o.product_id IN (?a)
+               AND o.required = 1
+               AND o.status = ?s
+               AND o.type <> ?s
+               AND ( o.type NOT IN ('S','R','C') OR EXISTS (
+                     SELECT 1 FROM {$db->table( 'product_option_variants' )} v
+                     WHERE v.option_id = o.id AND v.status = 'active' ) )",
             $ids,
             'active',
             'F'

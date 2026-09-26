@@ -48,7 +48,15 @@ class CheckGateway extends AbstractGateway {
 
     /**
      * Check payments are always available.
-     * Order is placed in 'open' (awaiting check receipt) status.
+     * The order is moved to 'on_hold' (awaiting check receipt).
+     *
+     * S509 (B22): this asked for a status called 'open', which has never
+     * existed — the transition failed silently, the order stayed 'pending'
+     * with a pending charge row, and the unpaid-order cleanup cancelled it a
+     * day later although it had fully committed (stock, coupons, confirmation
+     * mail). 'on_hold' is a seeded status the cleanup never touches, and what
+     * Cash on Delivery has always used. No status e-mail here: the order
+     * confirmation goes out in this same request and already shows the status.
      *
      * {@inheritdoc}
      */
@@ -67,9 +75,9 @@ class CheckGateway extends AbstractGateway {
 
         $this->set_order_status(
             $order_id,
-            'open',
+            'on_hold',
             __( 'Order placed via Check. Awaiting receipt of check.', 'titancart-lite' ),
-            true
+            false
         );
 
         return $this->success_result(

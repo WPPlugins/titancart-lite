@@ -87,6 +87,15 @@ $same_as_bill_def   = ! empty( $ck_settings['same_as_billing_default'] ) || $shi
 // If a Stripe payment method is active, extract ONLY its publishable_key
 // server-side so the frontend can initialize Stripe Elements. The secret_key
 // and webhook_secret are never exposed to the browser.
+//
+// S506 (B21/B25): every credential loop below binds its form to the FIRST
+// row that carries the credentials, not the first row of the gateway — the
+// `break` sits inside the credential branch. Before S506 it sat outside, so
+// an incomplete row ahead of a complete one (rows arrive ORDER BY position)
+// left the key empty and the form never mounted, with the method still
+// selectable. CheckoutManager::filter_payable_methods() now also drops such
+// rows from $payment_methods before they reach here; this is the second
+// guard, kept so the template stays correct on its own.
 $stripe_pk    = '';
 $stripe_pm_id = 0;
 foreach ( $payment_methods as $pm ) {
@@ -97,8 +106,8 @@ foreach ( $payment_methods as $pm ) {
     if ( ! empty( $pm_settings['publishable_key'] ) ) {
         $stripe_pk    = (string) $pm_settings['publishable_key'];
         $stripe_pm_id = (int) ( $pm['id'] ?? 0 );
+        break;
     }
-    break;
 }
 
 

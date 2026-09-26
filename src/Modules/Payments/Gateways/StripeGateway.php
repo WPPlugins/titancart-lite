@@ -182,6 +182,9 @@ class StripeGateway extends AbstractGateway {
         }
 
         // ── Vault-only ($0) orders → SetupIntent, not PaymentIntent (S278, B2) ──
+        // ("B2" here and in the SetupIntent methods below is the Subscriptions
+        // track's preorder id, not audit §11's B2 — the other gateways' stubs of
+        // this same path are tracked as §11 B36; Stripe is the one that is built.)
         // Stripe rejects a $0 PaymentIntent. When the payable total is $0 but a
         // subscription line still needs a card vaulted for a deferred first charge
         // (e.g. a beta "preorder" subscription whose billing starts on a future
@@ -782,12 +785,24 @@ class StripeGateway extends AbstractGateway {
     public function handle_webhook( \WP_REST_Request $request ): \WP_REST_Response|\WP_Error {
         // Retrieve the raw body BEFORE WordPress decodes it.
         $payload        = $request->get_body();
-        $sig_header     = $request->get_header( 'stripe_signature' );
+        // (string) cast, S506: get_header() returns null when the header is absent,
+        // and verify_stripe_signature() takes a string — a bare POST with no
+        // Stripe-Signature used to be a TypeError, now it is the 400 it should be.
+        $sig_header     = (string) $request->get_header( 'stripe_signature' );
 
         // We need the webhook_secret from the payment method settings.
-        $webhook_secret = $this->get_webhook_secret();
+        //
+        // S506 (B21): a store may carry more than one active Stripe row (two
+        // accounts, or a stale row beside a live one), and each row's endpoint
+        // signs with its own secret. The old lookup took ONE row with no
+        // ORDER BY, so with two rows the secret used was whichever MySQL
+        // returned — every event signed by the other row failed with 403.
+        // Now every active row's secret is tried in position order and the
+        // first that verifies wins. Zero secrets anywhere ⇒ the same fail-closed
+        // 401 as before.
+        $webhook_secrets = $this->get_webhook_secrets();
 
-        if ( ! $webhook_secret ) {
+        if ( ! $webhook_secrets ) {
             // SECURITY: With no signing secret configured, the only thing protecting
             // this endpoint from forged events is… nothing. Because the PaymentIntent
             // id is returned to the checkout page, an attacker who scrapes one off
@@ -809,7 +824,18 @@ class StripeGateway extends AbstractGateway {
             }
             $event = json_decode( $payload, true );
         } else {
-            $event = $this->verify_stripe_signature( $payload, $sig_header, $webhook_secret );
+            $event = null;
+            foreach ( $webhook_secrets as $webhook_secret ) {
+                $event = $this->verify_stripe_signature( $payload, $sig_header, $webhook_secret );
+                if ( ! is_wp_error( $event ) ) {
+                    break;
+                }
+                // A malformed or stale header fails identically for every secret —
+                // no point trying the rest; only a signature mismatch moves on.
+                if ( $event->get_error_code() !== 'tc_stripe_sig_invalid' ) {
+                    break;
+                }
+            }
             if ( is_wp_error( $event ) ) {
                 return $event;
             }
@@ -1066,23 +1092,34 @@ class StripeGateway extends AbstractGateway {
     }
 
     /**
-     * Retrieve the webhook_secret from the active Stripe payment method settings.
+     * Every non-empty webhook_secret across the active Stripe payment-method
+     * rows, in position order, de-duplicated.
      *
-     * @return string Empty string if not configured.
+     * S506 (B21): replaces a single-row `LIMIT 1` with no ORDER BY, which on a
+     * store with two active Stripe rows returned an arbitrary one — so the
+     * signing secret used was whichever MySQL felt like, and half the events
+     * were rejected. handle_webhook() tries each of these until one verifies.
+     *
+     * @return string[] Empty array if no row carries a secret.
      */
-    private function get_webhook_secret(): string {
-        $row = $this->db->getRow(
+    private function get_webhook_secrets(): array {
+        $rows = $this->db->getArray(
             "SELECT settings FROM {$this->db->table('payment_methods')}
-             WHERE gateway = ?s AND status = 'active' LIMIT 1",
+             WHERE gateway = ?s AND status = 'active'
+             ORDER BY position ASC, id ASC",
             self::SLUG
         );
 
-        if ( ! $row ) {
-            return '';
+        $secrets = [];
+        foreach ( $rows ?: [] as $row ) {
+            $settings = json_decode( (string) ( $row['settings'] ?? '{}' ), true );
+            $secret   = is_array( $settings ) ? (string) ( $settings['webhook_secret'] ?? '' ) : '';
+            if ( $secret !== '' && ! in_array( $secret, $secrets, true ) ) {
+                $secrets[] = $secret;
+            }
         }
 
-        $settings = json_decode( $row['settings'] ?? '{}', true );
-        return $settings['webhook_secret'] ?? '';
+        return $secrets;
     }
 
     // ══════════════════════════════════════════════════════════════════════════

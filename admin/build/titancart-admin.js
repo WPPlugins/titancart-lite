@@ -19903,6 +19903,7 @@
             var [statusFilter, setStatusFilter] = useState('');
             var [search, setSearch] = useState('');
             var [page, setPage] = useState(1);
+            var [tokenMissingCount, setTokenMissingCount] = useState(0); // S506 (B30)
             var PER = TC_PER_PAGE || 20;
 
             function load() {
@@ -19913,6 +19914,7 @@
                 subsApiFetch('/subscriptions' + q).then(function(d) {
                     setItems(d.data || d.items || d || []);
                     setTotal((d.meta && d.meta.total) || d.total || 0);
+                    setTokenMissingCount((d.meta && d.meta.token_missing_count) || 0);
                     setLoading(false);
                 }).catch(function() { setLoading(false); });
             }
@@ -19921,6 +19923,13 @@
             var statTabs = ['', 'active', 'pending', 'on_hold', 'past_due', 'cancelled', 'expired'];
 
             return h('div', null,
+                /* S506 (B30): standing "cannot renew" banner — the count is across
+                   every subscription, not this page, so it stays visible on any tab. */
+                tokenMissingCount > 0 && h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm, padding:'10px 14px', marginBottom:S.lg, borderRadius:8,
+                        background:dark?'rgba(220,38,38,.12)':'#FEF2F2', border:'1px solid '+(dark?'rgba(220,38,38,.35)':'#FECACA'), color:dark?'#FCA5A5':'#991B1B', fontSize:13 } },
+                    h('span', { style:{ fontWeight:600 } }, tokenMissingCount + (tokenMissingCount === 1 ? ' subscription has' : ' subscriptions have') + ' no renewal token'),
+                    h('span', { style:{ opacity:.85 } }, '— paid and active, but no payment method was saved, so the next renewal will fail. Look for the red badge on the rows below.')
+                ),
                 /* Status filter tabs */
                 h('div', { style:{ display:'flex', gap:S.xs, marginBottom:S.lg, flexWrap:'wrap' } },
                     statTabs.map(function(st) {
@@ -19959,7 +19968,13 @@
                                 onMouseLeave:function(e){ e.currentTarget.style.background = 'transparent'; }
                             },
                                 h('span', { style:{ fontSize:12, fontWeight:500, color:TC.accent } }, '#' + s.id),
-                                h('span', { style:{ fontSize:12 } }, s.customer_name || s.customer_email || 'Customer #' + s.customer_id),
+                                h('span', { style:{ fontSize:12, display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' } },
+                                    s.customer_name || s.customer_email || 'Customer #' + s.customer_id,
+                                    /* S506 (B30): red pill when billable with no token — never for a sub that cannot bill again. */
+                                    s.token_missing && h('span', { title:'No payment method was saved for this subscription. It cannot renew until the customer adds one.',
+                                        style:{ fontSize:10, fontWeight:600, textTransform:'uppercase', letterSpacing:'.4px', padding:'2px 7px', borderRadius:10,
+                                            background:dark?'rgba(220,38,38,.18)':'#FEE2E2', color:dark?'#FCA5A5':'#B91C1C', whiteSpace:'nowrap' } }, 'No renewal token')
+                                ),
                                 h('span', { style:{ fontSize:12 } }, s.plan_name || 'Plan #' + s.plan_id),
                                 h('span', { style:{ fontSize:12, color:mutedColor } }, billingDesc(s.billing_amount, s.billing_period, s.billing_interval, s.currency)),
                                 StatusBadge(s.status),
@@ -20062,7 +20077,7 @@
                                 : h('div', { style:{ position:'relative', paddingLeft:24 } },
                                     h('div', { style:{ position:'absolute', left:7, top:8, bottom:8, width:2, background:borderColor } }),
                                     events.map(function(ev, i) {
-                                        var evColor = { created:'#2563EB', activated:'#16A34A', renewed:'#16A34A', payment_failed:'#DC2626', paused:'#D97706', resumed:'#2563EB', cancelled:'#71797E', expired:'#9CA3AF', plan_changed:'#8B5CF6', payment_method_updated:'#06B6D4' };
+                                        var evColor = { created:'#2563EB', activated:'#16A34A', renewed:'#16A34A', payment_failed:'#DC2626', paused:'#D97706', resumed:'#2563EB', cancelled:'#71797E', expired:'#9CA3AF', plan_changed:'#8B5CF6', payment_method_updated:'#06B6D4', token_missing:'#DC2626' /* S506 B30 */ };
                                         var c = evColor[ev.event] || '#71797E';
                                         return h('div', { key:ev.id || i, style:{ position:'relative', paddingBottom:16, paddingLeft:20 } },
                                             h('div', { style:{ position:'absolute', left:-2, top:4, width:16, height:16, borderRadius:'50%', background:c+'20', border:'3px solid '+c, boxSizing:'border-box' } }),
@@ -20107,7 +20122,14 @@
                             h('h4', { style:{ fontSize:14, fontWeight:600, marginBottom:S.md } }, 'Payment'),
                             sub.payment_token_last_four
                                 ? h('div', { style:{ fontSize:13 } }, (sub.payment_token_card_type||'Card') + ' ending in ' + sub.payment_token_last_four)
-                                : h('div', { style:{ fontSize:12, color:mutedColor } }, 'No payment method on file')
+                                : sub.token_missing
+                                    /* S506 (B30): billable with no token is a fault, not a state — say so in red.
+                                       The grey line below is for subs that will never bill again (cancelled/expired). */
+                                    ? h('div', { style:{ padding:'10px 12px', borderRadius:8, background:dark?'rgba(220,38,38,.12)':'#FEF2F2',
+                                            border:'1px solid '+(dark?'rgba(220,38,38,.35)':'#FECACA'), color:dark?'#FCA5A5':'#991B1B', fontSize:12, lineHeight:1.5 } },
+                                        h('div', { style:{ fontWeight:600, marginBottom:2 } }, 'No renewal token — this subscription cannot bill'),
+                                        'The customer paid and the subscription is active, but no payment method was saved for renewals. Ask them to add one under My Account → Subscriptions, or collect the next cycle manually. See the order notes and the timeline below for what happened.')
+                                    : h('div', { style:{ fontSize:12, color:mutedColor } }, 'No payment method on file')
                         )
                     )
                 )
@@ -23291,6 +23313,9 @@
         { slug:'appearance',    label:'Appearance' },
         { slug:'company',       label:'Company' },
         { slug:'checkout',      label:'Checkout' },
+        // B32 (S508) — schema-driven; section key is `orders` (what the cleanup
+        // and reconciliation jobs read), the label is TitanCart's own.
+        { slug:'orders',        label:'Order Automation' },
         { slug:'emails',        label:'E-mails' },
         { slug:'thumbnails',    label:'Thumbnails' },
         { slug:'security',      label:'Security' },
@@ -25306,6 +25331,12 @@
                 value: val,
                 autoComplete: field.type === 'password' ? 'new-password' : undefined,
                 placeholder: field.type === 'password' ? 'Leave blank to keep current' : undefined,
+                /* B32 (S508) — a number field may declare min / max / integer in its
+                   schema. The server rejects an out-of-range save by name; these
+                   attributes just make the spinner and the browser hint agree. */
+                min:  (field.type === 'number' && field.min != null) ? field.min : undefined,
+                max:  (field.type === 'number' && field.max != null) ? field.max : undefined,
+                step: (field.type === 'number' && field.integer) ? 1 : undefined,
                 onChange: function(e){ onChange(field.key, e.target.value); },
                 style: Object.assign({}, fs, { maxWidth: field.type === 'number' ? 180 : 'none' }),
             });
@@ -31593,7 +31624,7 @@
             if (!subId) return null;
             const subLabels = {
                 'general':'General Settings','appearance':'Appearance','company':'Company',
-                'checkout':'Checkout','emails':'E-mails','thumbnails':'Thumbnails',
+                'checkout':'Checkout','orders':'Order Automation','emails':'E-mails','thumbnails':'Thumbnails',
                 'security':'Security','logging':'Logging',
                 'currencies':'Currencies','storage':'Site Backup','account':'Account & License',
                 'profile-fields':'Customer Fields','statuses':'Order Statuses',

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.33
+Stable tag: 0.2.34
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,23 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 
 == Changelog ==
 
+= 0.2.34 =
+* Fixed: Check and Bank Transfer orders are now placed On Hold; previously they stayed Pending Payment and were cancelled automatically as unpaid after a day. Orders still waiting are moved to On Hold by this update, and any that were already cancelled are listed in System Logs.
+* Fixed: Cash on Delivery, Check and Bank Transfer no longer send a separate On Hold status e-mail alongside the order confirmation.
+* Settings: new Order Automation card controls the unpaid-order cleanup and payment reconciliation, including how long to wait before an unpaid order is cancelled. These settings were previously reachable only in the database.
+* Fixed: with two payment methods on the same card gateway, checkout could show no card form and Stripe webhooks could be checked against the wrong signing secret. Checkout now lists only fully configured methods, and webhooks are verified against every active method's secret.
+* PayPal and Venmo: the "send shipping address" preference is honoured, and orders with nothing to ship no longer ask PayPal for a shipping address.
+* Product Code replaces "SKU" on the customer invoice, the My Account order detail, the admin new-order e-mail and the low-stock notification template.
+* Fixed: the product page price now includes the cost of the Options you choose, so the price shown matches the price charged.
+* Fixed: a Select, Radio or Checkbox option can no longer be saved without a value; an option left empty no longer shows a bare label or stops the product from being added to the cart.
+* Fixed: saving a product without its Product Code no longer replaces the code when Product Code auto-generation is on.
+* Fixed: a variation group shown as a single product no longer disappears from the shop when one of its members is deleted or disabled.
+* Fixed: activating the plugin from WP-CLI, a WordPress Playground blueprint or a host's one-click installer now creates tables, defaults and scheduled tasks exactly as activating from the Plugins screen does.
+* A payment gateway that cannot change an order's status now writes a warning to System Logs.
+* Subscriptions: a subscription that could not store a renewal token is flagged in the admin instead of failing silently at its first renewal.
+* Demo stores: the demo import no longer copies a one-per-order quantity limit onto products.
+* Developers: the product page's variation-group selector, attribute indicators, Options and quantity blocks are shared template partials; new filter titancart_cart_add_refusal, new action titancart_demo_installed, new helper titancart_effective_shelf_price().
+
 = 0.2.33 =
 * Fixed: a card payment confirmed after the checkout tab had gone (3-D Secure, a dropped connection) left the order at Processing with stock untaken, the cart still full, gift cards unissued and the coupon unused. The Stripe webhook now completes the order itself, and an hourly reconciliation completes any order the gateway confirms as paid, even on a store with no webhook configured.
 * Fixed: a PayPal order took stock, used the coupon and issued gift cards the moment the buyer was sent to PayPal, before anything was paid. The order now completes only after the payment is captured.
@@ -248,6 +265,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.34 =
+Recommended for every store accepting Check, Bank Transfer or Cash on Delivery: those orders now go On Hold instead of being auto-cancelled as unpaid. Orders still waiting are moved On Hold by this update, once. Adds the Order Automation settings card.
 
 = 0.2.33 =
 Recommended for every store taking card or PayPal payments: orders confirmed by the gateway now complete even if the shopper's browser is gone, and PayPal orders no longer take stock before the buyer pays. Adds an hourly reconciliation task; no data changes.

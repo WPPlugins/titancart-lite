@@ -34,23 +34,11 @@ $is_variation = $product_id > 0
 // the current viewer at qty 1. With no tier/promo this equals the raw
 // price/list_price, so behaviour is unchanged until a catalog promo exists. The
 // base row is passed through to skip a redundant SELECT on listing pages.
-// class_exists: Lite strips the Promotions module (R1 §🅰) — base price shape.
-if ( class_exists( \TitanCart\Modules\Promotions\CatalogPromotionService::class ) ) {
-    $tc_ep = \TitanCart\Modules\Promotions\CatalogPromotionService::instance()
-                  ->effective_price_for_viewer( $product_id, 1, [
-                      'price'      => (float) ( $product['price'] ?? 0 ),
-                      'list_price' => (float) ( $product['list_price'] ?? 0 ),
-                  ] );
-} else {
-    $tc_ep = [
-        'price'      => (float) ( $product['price'] ?? 0 ),
-        'on_sale'    => false,
-        'compare_at' => (float) ( $product['list_price'] ?? 0 ),
-    ];
-}
-$price       = (float) $tc_ep['price'];
-$on_sale     = (bool) $tc_ep['on_sale'];
-$list_price  = $on_sale ? (float) $tc_ep['compare_at'] : (float) ( $product['list_price'] ?? 0 );
+// S513: resolver moved to titancart_effective_shelf_price() (titancart.php).
+$tc_ep       = titancart_effective_shelf_price( $product );
+$price       = $tc_ep['price'];
+$on_sale     = $tc_ep['on_sale'];
+$list_price  = $tc_ep['list_price'];
 
 $in_stock    = ( $product['stock_status'] ?? 'out_of_stock' ) === 'in_stock';
 $stock_qty   = (int) ( $product['stock_quantity'] ?? 0 );

@@ -813,7 +813,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 70;
+    public const MIGRATION_LATEST = 72;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3189,7 +3189,215 @@ JS;
                     // phpcs:enable
                 }
                 update_option( 'titancart_migration_version', 70, false );
-                // ⚠️ Adding Migration 71+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 71 (S506 — audit B29): the seeded low-stock admin email
+            // printed "SKU:" where the house label is "Product Code". The code
+            // default in NotificationsController::seed_default_templates() is
+            // fixed for new stores; this moves the ONE label cell on existing
+            // rows and nothing else — a merchant who customised the rest of the
+            // body keeps every edit. Rows that no longer contain the exact
+            // seeded cell (label already changed by hand) are untouched.
+            // Data-only, no DDL; tc_email_templates is created by Schema.
+            if ( $migration_version < 71 ) {
+                global $wpdb;
+                $templates = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'email_templates';
+                $exists    = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $templates ) );
+                if ( $exists ) {
+                    $old_cell = '<td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">SKU:</td>';
+                    $new_cell = '<td style="padding:12px 16px;font-size:13px;border-top:1px solid #e5e7eb;">Product Code:</td>';
+                    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix . constant.
+                    $wpdb->query(
+                        $wpdb->prepare(
+                            "UPDATE {$templates}
+                                SET body_html = REPLACE( body_html, %s, %s )
+                              WHERE slug = 'low_stock'
+                                AND body_html LIKE %s",
+                            $old_cell,
+                            $new_cell,
+                            '%' . $wpdb->esc_like( $old_cell ) . '%'
+                        )
+                    );
+                    // phpcs:enable
+                }
+                update_option( 'titancart_migration_version', 71, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────────
+            // Migration 72 (S509 — audit B22): rescue the Check / Bank Transfer
+            // orders the 'open' bug left on Pending Payment.
+            // ─────────────────────────────────────────────────────────────────
+            // Both offline gateways asked for an order status called 'open',
+            // which has never existed. The transition failed silently, the
+            // order stayed `pending` with a `charge` / `pending` transaction,
+            // and the daily unpaid-order cleanup — which cancels exactly that
+            // shape — cancelled it a day later with the customer e-mail
+            // suppressed, although the order had fully committed at placement.
+            // Confirmed live on demoxpert, S509 (TC-20260919-0001).
+            //
+            // The gateways now use `on_hold`, but that only protects NEW
+            // orders: every cheque / wire order already in flight on a store
+            // that installs this update is still `pending` and still in the
+            // cleanup's path. This moves them, once.
+            //
+            // HOW THEY ARE TOLD APART from an abandoned card checkout (which
+            // must stay where the cleanup can reach it): the transaction row
+            // carries the gateway slug the gateway itself wrote — 'check' or
+            // 'bank_transfer'. An abandoned Stripe / PayPal checkout carries
+            // 'stripe' / 'paypal'. The NOT EXISTS is a belt: an order with a
+            // completed charge is not waiting for money.
+            //
+            // WHY RAW SQL AND NOT update_status(): migrations run at
+            // plugins_loaded priority 0, before any module has registered a
+            // listener and before translations may load. A data repair should
+            // not depend on either. The history row and the system note are
+            // written in the same shape update_status() writes them; no
+            // status-changed action fires, so no e-mail can go out — and
+            // Pending → On Hold has no other listener (stock action 'none').
+            //
+            // PART 2 cannot be repaired, only reported: orders the cleanup has
+            // ALREADY cancelled had their stock returned and their customers
+            // were never told. They are listed once in System Logs so the
+            // merchant can look at them.
+            //
+            // Data-only, no DDL. Re-entry safe: the version gate, and the
+            // UPDATE re-checks `status_id` so a row that moved in between is
+            // left alone.
+            if ( $migration_version < 72 ) {
+                global $wpdb;
+                $pfx      = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+                $orders   = $pfx . 'orders';
+                $statuses = $pfx . 'order_statuses';
+                $txns     = $pfx . 'payment_transactions';
+                $history  = $pfx . 'order_history';
+                $notes    = $pfx . 'order_notes';
+                $exists   = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $orders ) );
+                $has_txns = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $txns ) );
+
+                if ( $exists && $has_txns ) {
+                    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names are prefix . constant; ids are cast to int; every other value is a literal.
+                    $pending_id   = (int) $wpdb->get_var( "SELECT id FROM {$statuses} WHERE handle = 'pending' LIMIT 1" );
+                    $on_hold_id   = (int) $wpdb->get_var( "SELECT id FROM {$statuses} WHERE handle = 'on_hold' LIMIT 1" );
+                    $cancelled_id = (int) $wpdb->get_var( "SELECT id FROM {$statuses} WHERE handle = 'cancelled' LIMIT 1" );
+
+                    // ── Part 1 — move the orders still waiting ───────────────
+                    if ( $pending_id > 0 && $on_hold_id > 0 ) {
+                        $rows = $wpdb->get_results(
+                            "SELECT o.id, o.order_number
+                               FROM {$orders} o
+                              WHERE o.status_id = {$pending_id}
+                                AND o.deleted_at IS NULL
+                                AND EXISTS (
+                                      SELECT 1 FROM {$txns} t
+                                       WHERE t.order_id = o.id
+                                         AND t.gateway IN ('check','bank_transfer')
+                                         AND t.type    = 'charge'
+                                         AND t.status  = 'pending'
+                                    )
+                                AND NOT EXISTS (
+                                      SELECT 1 FROM {$txns} t2
+                                       WHERE t2.order_id = o.id
+                                         AND t2.type   IN ('charge','capture')
+                                         AND t2.status = 'completed'
+                                    )
+                              ORDER BY o.id ASC",
+                            ARRAY_A
+                        );
+
+                        $moved_numbers = [];
+                        $comment       = 'Moved by a TitanCart update. This Check / Bank Transfer order had been left on Pending Payment by a bug and was in line to be cancelled automatically as unpaid. It is waiting for the customer\'s payment — move it to Processing when the money arrives.';
+                        $note          = 'Status changed from "pending" to "on_hold". ' . $comment;
+
+                        foreach ( (array) $rows as $row ) {
+                            $oid = (int) $row['id'];
+                            if ( $oid <= 0 ) {
+                                continue;
+                            }
+                            $changed = $wpdb->query(
+                                "UPDATE {$orders} SET status_id = {$on_hold_id}
+                                  WHERE id = {$oid} AND status_id = {$pending_id}"
+                            );
+                            if ( 1 !== (int) $changed ) {
+                                continue; // Moved by someone else in between — leave it.
+                            }
+                            $wpdb->insert( $history, [
+                                'order_id'    => $oid,
+                                'from_status' => 'pending',
+                                'to_status'   => 'on_hold',
+                                'changed_by'  => null,
+                                'comment'     => $comment,
+                            ] );
+                            $wpdb->insert( $notes, [
+                                'order_id'  => $oid,
+                                'author_id' => null,
+                                'note'      => $note,
+                                'type'      => 'system',
+                            ] );
+                            $moved_numbers[] = (string) $row['order_number'];
+                        }
+
+                        if ( $moved_numbers ) {
+                            LogService::notice(
+                                'payments',
+                                'offline_orders_rescued',
+                                sprintf(
+                                    '%1$d Check / Bank Transfer order(s) were moved from Pending Payment to On Hold so the unpaid-order cleanup does not cancel them: %2$s%3$s',
+                                    count( $moved_numbers ),
+                                    implode( ', ', array_slice( $moved_numbers, 0, 50 ) ),
+                                    count( $moved_numbers ) > 50 ? ' …' : ''
+                                ),
+                                [ 'count' => count( $moved_numbers ), 'user_id' => 0, 'skip_check' => true ]
+                            );
+                        }
+                    }
+
+                    // ── Part 2 — report the ones already cancelled ───────────
+                    if ( $cancelled_id > 0 ) {
+                        $lost = $wpdb->get_col(
+                            "SELECT o.order_number
+                               FROM {$orders} o
+                              WHERE o.status_id = {$cancelled_id}
+                                AND o.deleted_at IS NULL
+                                AND EXISTS (
+                                      SELECT 1 FROM {$history} h
+                                       WHERE h.order_id  = o.id
+                                         AND h.to_status = 'cancelled'
+                                         AND h.comment LIKE 'Auto-cancelled by cleanup cron%'
+                                    )
+                                AND EXISTS (
+                                      SELECT 1 FROM {$txns} t
+                                       WHERE t.order_id = o.id
+                                         AND t.gateway IN ('check','bank_transfer')
+                                         AND t.type    = 'charge'
+                                    )
+                              ORDER BY o.id DESC
+                              LIMIT 201"
+                        );
+
+                        if ( $lost ) {
+                            $more = count( $lost ) > 200;
+                            $lost = array_slice( $lost, 0, 200 );
+                            LogService::warning(
+                                'payments',
+                                'offline_orders_auto_cancelled',
+                                sprintf(
+                                    '%1$s Check / Bank Transfer order(s) were cancelled automatically as unpaid before this update fixed the bug behind it. Their stock was returned and the customers were NOT e-mailed. If any of these customers paid, contact them: %2$s',
+                                    $more ? 'More than 200' : (string) count( $lost ),
+                                    implode( ', ', $lost )
+                                ),
+                                // skip_check: this line is the ONLY signal the merchant
+                                // gets about these orders — it must not be dropped by a
+                                // log-level or per-type toggle in Settings → System Logs.
+                                [ 'count' => count( $lost ), 'truncated' => $more, 'user_id' => 0, 'skip_check' => true ]
+                            );
+                        }
+                    }
+                    // phpcs:enable
+                }
+
+                update_option( 'titancart_migration_version', 72, false );
+                // ⚠️ Adding Migration 73+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

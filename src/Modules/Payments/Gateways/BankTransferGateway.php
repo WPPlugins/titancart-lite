@@ -60,7 +60,12 @@ class BankTransferGateway extends AbstractGateway {
 
     /**
      * Bank transfer is always available — no external charge is taken here.
-     * The order is placed in 'open' (awaiting payment) status.
+     * The order is moved to 'on_hold' (awaiting payment).
+     *
+     * S509 (B22): see CheckGateway::process_payment() — same defect, same fix.
+     * The handle used to be 'open', which does not exist; the order stayed
+     * 'pending' and the unpaid-order cleanup cancelled it while the customer's
+     * transfer was in flight.
      *
      * {@inheritdoc}
      */
@@ -78,12 +83,14 @@ class BankTransferGateway extends AbstractGateway {
             [ 'note' => 'Bank transfer — awaiting manual payment.' ]
         );
 
-        // Leave order in 'open' status; admin will manually mark as paid.
+        // Hold the order until the merchant sees the money and moves it to
+        // Processing by hand. No status e-mail: the order confirmation is sent
+        // in this same request and already shows the status.
         $this->set_order_status(
             $order_id,
-            'open',
+            'on_hold',
             __( 'Order placed via Bank Transfer. Awaiting receipt of payment.', 'titancart-lite' ),
-            true
+            false
         );
 
         return $this->success_result(
