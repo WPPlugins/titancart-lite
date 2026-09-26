@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.34
+Stable tag: 0.2.35
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -137,6 +137,18 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 
 == Changelog ==
 
+= 0.2.35 =
+* Attributes: "Show in product comparison" now controls the compare table. Every attribute already in your store stays ticked by this update, so nothing disappears; untick an attribute to keep it out of the comparison.
+* Product Filters: a filter whose attribute has been disabled no longer appears in the storefront sidebar.
+* Product Filters: "Round To" now sets the step of the price slider and the min-max boxes, as its hint always said.
+* Product Filters: Slider and Range are offered for the Price source only; Color swatches and Size pills for attribute sources only. A slider on an attribute drew a broken second price control.
+* Attributes: "Show in storefront filters" is now "Available as a Product Filter" and links to Products > Product Filters, where the storefront filter is created. List Display offers Text chip, Color swatches and Hidden; "Number slider" and "Size pills" never changed a product card and are gone (existing attributes keep working).
+* Attributes: the "All Groups" and "Group" dropdowns are removed; nothing could create a group.
+* Fixed: a color value with no hex code now gets a distinct swatch on the product page instead of grey, and a variation with no image shows its initials and name in the image tile instead of the first two letters.
+* Fixed: the unpaid-order cleanup task re-arms itself on stores that lost it, and deactivating the plugin now removes every scheduled task it created.
+* Fixed: an expired admin session in a long-open Settings tab now says so instead of "Section not found".
+* Fixed: the cleanup note reads "1 hour", not "1 hours".
+
 = 0.2.34 =
 * Fixed: Check and Bank Transfer orders are now placed On Hold; previously they stayed Pending Payment and were cancelled automatically as unpaid after a day. Orders still waiting are moved to On Hold by this update, and any that were already cancelled are listed in System Logs.
 * Fixed: Cash on Delivery, Check and Bank Transfer no longer send a separate On Hold status e-mail alongside the order confirmation.
@@ -265,6 +277,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.35 =
+Recommended for every store: the compare table now follows "Show in product comparison" (attributes already in your store stay shown), a disabled attribute leaves the sidebar, and the price slider's Round To works. One data update, no table changes.
 
 = 0.2.34 =
 Recommended for every store accepting Check, Bank Transfer or Cash on Delivery: those orders now go On Hold instead of being auto-cancelled as unpaid. Orders still waiting are moved On Hold by this update, once. Adds the Order Automation settings card.

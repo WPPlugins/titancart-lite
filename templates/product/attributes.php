@@ -184,7 +184,7 @@ if ( empty( $visual_groups ) ) {
               <?php if ( $vi_url ) : ?>
                 <img src="<?php echo esc_url( $vi_url ); ?>" alt="<?php echo esc_attr( $_va['variant_name'] ); ?>" loading="lazy" />
               <?php else : ?>
-                <span class="tc-pdp__var-img-placeholder"><?php echo esc_html( mb_substr( $_va['variant_name'], 0, 2 ) ); ?></span>
+                <span class="tc-pdp__var-img-placeholder"><b><?php echo esc_html( titancart_variant_initials( $_va['variant_name'] ) ); ?></b><small><?php echo esc_html( $_va['variant_name'] ); ?></small></span>
               <?php endif; ?>
             </button>
           <?php elseif ( $_vg['type'] === 'E' ) : ?>
@@ -194,7 +194,7 @@ if ( empty( $visual_groups ) ) {
                     data-variant-name="<?php echo esc_attr( $_va['variant_name'] ); ?>"
                     data-price-modifier="<?php echo esc_attr( $_mod ); ?>"
                     title="<?php echo esc_attr( $_va['variant_name'] . ( $_mod_label ? ' (' . $_mod_label . ')' : '' ) ); ?>">
-              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( $_va['color_hex'] ?: '#ccc' ); ?>"></span>
+              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( titancart_card_swatch_hex( $_va['variant_name'], $_va['color_hex'] ?? '' ) ); ?>"></span>
             </button>
           <?php else : ?>
             <button type="button"
@@ -217,12 +217,12 @@ if ( empty( $visual_groups ) ) {
               <?php if ( $vi_url ) : ?>
                 <img src="<?php echo esc_url( $vi_url ); ?>" alt="<?php echo esc_attr( $_va['variant_name'] ); ?>" loading="lazy" />
               <?php else : ?>
-                <span class="tc-pdp__var-img-placeholder"><?php echo esc_html( mb_substr( $_va['variant_name'], 0, 2 ) ); ?></span>
+                <span class="tc-pdp__var-img-placeholder"><b><?php echo esc_html( titancart_variant_initials( $_va['variant_name'] ) ); ?></b><small><?php echo esc_html( $_va['variant_name'] ); ?></small></span>
               <?php endif; ?>
             </span>
           <?php elseif ( $_vg['type'] === 'E' ) : ?>
             <span class="tc-pdp__attr-swatch" title="<?php echo esc_attr( $_va['variant_name'] ); ?>">
-              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( $_va['color_hex'] ?: '#ccc' ); ?>"></span>
+              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( titancart_card_swatch_hex( $_va['variant_name'], $_va['color_hex'] ?? '' ) ); ?>"></span>
             </span>
           <?php elseif ( $_vg['type'] === 'brand' ) : ?>
             <span class="tc-pdp__attr-brand"><?php echo esc_html( $_va['variant_name'] ); ?></span>

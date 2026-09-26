@@ -279,11 +279,17 @@ class StorefrontApiController {
             $tFT  = $this->t( 'product_feature_translations' );
             $tFVT = $this->t( 'product_feature_variant_translations' );
 
+            // S515 (B43): only attributes with "Show in product comparison"
+            // ticked, and only active ones. Before S515 `compareable` had no
+            // reader anywhere and the table listed every attribute of every
+            // status. Migration 73 ticks the box on every pre-existing
+            // attribute so an upgrading store's compare table does not empty.
             $feat_rows = $db->getArray(
                 "SELECT fv.product_id, ft.name AS feature_name, vt.name AS variant_name,
                         fv.value_str, fv.value_text, fv.value_int, fv.value_float
                  FROM {$tFV} fv
                  INNER JOIN {$tF} f ON f.id = fv.feature_id
+                    AND f.compareable = 1 AND f.status = 'active'
                  LEFT JOIN {$tFT} ft ON ft.feature_id = fv.feature_id AND ft.language_code = 'en'
                  LEFT JOIN {$tFVT} vt ON vt.variant_id = fv.variant_id AND vt.language_code = 'en'
                  WHERE fv.product_id IN (?a)",
@@ -980,6 +986,9 @@ class StorefrontApiController {
                      FROM {$tP} WHERE status = 'active' AND deleted_at IS NULL"
                 );
                 $price_display = in_array( $display, [ 'slider', 'range' ], true ) ? $display : 'range';
+                // S515 (B43): "Round To" was stored and selected but never sent.
+                // It is the slider / min-max step ("10 for $10 steps", as the
+                // editor's hint promises). 0 = the storefront's default step.
                 $filters[] = [
                     'key'            => 'price',
                     'name'           => $name,
@@ -987,6 +996,7 @@ class StorefrontApiController {
                     'start_expanded' => $expanded,
                     'min'  => (float) ( $price_row['min_price'] ?? 0 ),
                     'max'  => (float) ( $price_row['max_price'] ?? 1000 ),
+                    'step' => max( 0.0, (float) ( $row['round_to'] ?? 0 ) ),
                 ];
                 continue;
             }
@@ -1071,6 +1081,9 @@ class StorefrontApiController {
             }
 
             // ── Attribute-based: feature:123 ──
+            // S515 (B43): the join carries `fsm.status = 'active'`, so a Product
+            // Filters row whose attribute has been disabled yields no variants
+            // and is skipped below — before, a disabled attribute kept its filter.
             if ( strpos( $filter_by, 'feature:' ) === 0 ) {
                 $fid  = (int) substr( $filter_by, 8 );
                 $tF   = $this->t( 'product_features' );
@@ -1087,7 +1100,7 @@ class StorefrontApiController {
                              WHERE pfv.feature_id = ?i AND pfv.variant_id = v.id
                             ) AS product_count
                      FROM {$tFV} v
-                     INNER JOIN {$tF} fsm ON fsm.id = v.feature_id
+                     INNER JOIN {$tF} fsm ON fsm.id = v.feature_id AND fsm.status = 'active'
                      LEFT JOIN {$tFVT} vt ON vt.variant_id = v.id AND vt.language_code = ?s
                      WHERE v.feature_id = ?i AND v.status = 'active'
                      ORDER BY " . \TitanCart\Modules\Products\FeatureValueOrder::clause( 'fsm', 'v', 'vt' ),

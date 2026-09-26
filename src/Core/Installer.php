@@ -511,12 +511,12 @@ class Installer {
      * Register WP Cron events for background jobs.
      */
     private static function schedule_cron(): void {
-        if ( ! wp_next_scheduled( 'titancart_process_jobs' ) ) {
-            wp_schedule_event( time(), 'every_minute', 'titancart_process_jobs' );
-        }
-        if ( ! wp_next_scheduled( 'titancart_daily_snapshot' ) ) {
-            wp_schedule_event( time(), 'daily', 'titancart_daily_snapshot' );
-        }
+        // S515 (B46): `titancart_process_jobs` and `titancart_daily_snapshot`
+        // are no longer scheduled here. Neither hook has a handler anywhere in
+        // the plugin, and `every_minute` is a recurrence TitanCart never
+        // registers — both events only ever fired into the void. clear_cron()
+        // still removes them so stores that carry the stale events lose them
+        // on the next deactivate.
         // LicenseManager is STRIPPED from the Lite package (build/manifest.php
         // $lite_exclude). Its cron only checks paid-extension/core entitlement
         // against the marketplace — meaningless in Lite, which has nothing to
@@ -549,30 +549,42 @@ class Installer {
      * Clear WP Cron events on deactivation.
      */
     private static function clear_cron(): void {
-        wp_clear_scheduled_hook( 'titancart_process_jobs' );
-        wp_clear_scheduled_hook( 'titancart_daily_snapshot' );
-        // LicenseManager is stripped from Lite (KI-103). An unguarded static
-        // reference here fatals on DEACTIVATION — and a plugin that fatals while
-        // deactivating gets force-removed by WP, which is the "deactivate
-        // self-deleted the plugin" behaviour observed on the Lite test site.
-        // wp_clear_scheduled_hook() needs only the hook STRING, so on Lite
-        // (where the event was never scheduled) there is simply nothing to clear.
-        if ( class_exists( \TitanCart\Core\LicenseManager::class ) ) {
-            wp_clear_scheduled_hook( \TitanCart\Core\LicenseManager::CRON_HOOK );
-        }
-        wp_clear_scheduled_hook( \TitanCart\Modules\Orders\OrphanOrderCleanup::CRON_HOOK );
-        // S508: the reconciler self-arms in init(), so deactivation has to be
-        // what disarms it — this line was missing since S504 and left an hourly
-        // event with no handler behind. Ships in Lite, so no class_exists guard.
-        wp_clear_scheduled_hook( \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK );
-        // class_exists: Lite strips the RewardPoints module (R1 §🅰). The hook
-        // string is inlined as a literal fallback so uninstall still clears a
-        // stale cron left by a Pro→Lite downgrade (const value:
-        // RewardPointsModule.php 'titancart_rewards_birthday_scan' — keep in sync).
-        if ( class_exists( \TitanCart\Modules\RewardPoints\RewardPointsModule::class ) ) {
-            wp_clear_scheduled_hook( \TitanCart\Modules\RewardPoints\RewardPointsModule::BIRTHDAY_CRON_HOOK );
-        } else {
-            wp_clear_scheduled_hook( 'titancart_rewards_birthday_scan' );
+        // S515 (B46): every hook this plugin ever schedules, cleared by its
+        // hook STRING. wp_clear_scheduled_hook() needs only the string, so no
+        // class reference is required — which is what keeps this safe on Lite,
+        // where several scheduling modules (or their cron regions) are
+        // physically absent from the package: a static reference to a missing
+        // class fatals on DEACTIVATION, and a plugin that fatals while
+        // deactivating gets force-removed by WP (KI-103, S508). Hooks that Lite
+        // never schedules are simply nothing to clear.
+        //
+        // Before S515 only the first six were cleared; the rest were left
+        // scheduled after deactivation (S514 Lite listing) and the modules'
+        // own unschedulers had no callers.
+        $hooks = [
+            // Scheduled by this file (schedule_cron) or by a module's init()
+            'titancart_process_jobs',          // legacy — no handler, see schedule_cron()
+            'titancart_daily_snapshot',        // legacy — no handler, see schedule_cron()
+            'titancart_license_heartbeat',     // Core\LicenseManager (Pro only)
+            'tc_orders_cleanup',               // Modules\Orders\OrphanOrderCleanup
+            'tc_payments_reconcile',           // Modules\Payments\PaymentReconciler
+            'titancart_rewards_birthday_scan', // loyalty-rewards birthday scan (Pro only)
+            'titancart_gdpr_erasure_tick',     // Plugin::init_gdpr (Extensions\GdprExtension)
+            'titancart_downloadable_daily',    // Modules\Downloadables\DownloadableModule
+            'titancart_export_cleanup',        // revenue-reports export cleanup (Pro only)
+            'titancart_export_cleanup_ie',     // Modules\ImportExport\ImportExportModule
+            'tc_cart_cleanup',                 // Modules\Cart\CartValidator
+            'tc_newsletter_send_tick',         // email-campaigns send tick (Pro only)
+            // Pre-prefix-migration names (the one-shot prefix migration clears
+            // them once, behind the titancart_prefix_migrated option; a store
+            // that set the option before that list gained a name keeps the event).
+            'tc_gdpr_erasure_tick',
+            'tc_export_cleanup',
+            'tc_export_cleanup_ie',
+            'tc_rewards_birthday_scan',
+        ];
+        foreach ( $hooks as $hook ) {
+            wp_clear_scheduled_hook( $hook );
         }
     }
 }

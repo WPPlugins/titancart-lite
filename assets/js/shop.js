@@ -265,13 +265,16 @@
             html += '<div class="tc-filter-card__body"' + (expanded ? '' : ' style="display:none"') + '>';
 
             // ── Range: min/max number inputs (price) ──
+            // S515 (B43): the Product Filter's "Round To" arrives as def.step and is
+            // the input / slider increment ("10 for $10 steps"); 0 or absent = 1.
+            var priceStep = (def.step > 0) ? def.step : 1;
             if (def.type === 'range') {
                 var curMin = filters.price_min != null ? filters.price_min : def.min;
                 var curMax = filters.price_max != null ? filters.price_max : def.max;
                 html += '<div class="tc-filter-range">';
-                html += '<input type="number" class="tc-input tc-input--sm" data-filter="price_min" value="' + curMin + '" min="' + def.min + '" max="' + def.max + '" step="1" placeholder="Min">';
+                html += '<input type="number" class="tc-input tc-input--sm" data-filter="price_min" value="' + curMin + '" min="' + def.min + '" max="' + def.max + '" step="' + priceStep + '" placeholder="Min">';
                 html += '<span class="tc-filter-range__sep">\u2013</span>';
-                html += '<input type="number" class="tc-input tc-input--sm" data-filter="price_max" value="' + curMax + '" min="' + def.min + '" max="' + def.max + '" step="1" placeholder="Max">';
+                html += '<input type="number" class="tc-input tc-input--sm" data-filter="price_max" value="' + curMax + '" min="' + def.min + '" max="' + def.max + '" step="' + priceStep + '" placeholder="Max">';
                 html += '</div>';
 
             // ── Slider: dual range slider (price) ──
@@ -284,8 +287,8 @@
                 html += '<span class="tc-filter-slider__val" id="tc-slider-max-val">' + SYMBOL + sMax + '</span>';
                 html += '</div>';
                 html += '<div class="tc-filter-slider__track">';
-                html += '<input type="range" class="tc-filter-slider__input" data-filter="price_min" min="' + def.min + '" max="' + def.max + '" value="' + sMin + '" step="1">';
-                html += '<input type="range" class="tc-filter-slider__input" data-filter="price_max" min="' + def.min + '" max="' + def.max + '" value="' + sMax + '" step="1">';
+                html += '<input type="range" class="tc-filter-slider__input" data-filter="price_min" min="' + def.min + '" max="' + def.max + '" value="' + sMin + '" step="' + priceStep + '">';
+                html += '<input type="range" class="tc-filter-slider__input" data-filter="price_max" min="' + def.min + '" max="' + def.max + '" value="' + sMax + '" step="' + priceStep + '">';
                 html += '</div>';
                 html += '</div>';
 

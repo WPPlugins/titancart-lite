@@ -57,6 +57,15 @@ class OrphanOrderCleanup {
      */
     public static function init(): void {
         add_action( self::CRON_HOOK, [ self::class, 'run_cleanup' ] );
+
+        // S515 (B46): re-arm for stores that UPGRADE into this version or lost
+        // the event (Installer::schedule_cron() only runs on activation). Same
+        // self-arming pattern as PaymentReconciler::init(); a no-op once
+        // scheduled. The kill switch is honoured inside run_cleanup(), so an
+        // armed event on a store with cleanup OFF still does nothing.
+        if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
+            wp_schedule_event( time() + ( 2 * HOUR_IN_SECONDS ), 'daily', self::CRON_HOOK );
+        }
     }
 
     /**
@@ -123,7 +132,12 @@ class OrphanOrderCleanup {
         $om   = new OrderManager();
         $note = sprintf(
             /* translators: %d: hours */
-            __( 'Auto-cancelled by cleanup cron — no completed payment after %d hours.', 'titancart-lite' ),
+            _n(
+                'Auto-cancelled by cleanup cron — no completed payment after %d hour.',
+                'Auto-cancelled by cleanup cron — no completed payment after %d hours.',
+                $age_hours,
+                'titancart-lite'
+            ),
             $age_hours
         );
 
@@ -148,10 +162,11 @@ class OrphanOrderCleanup {
                     'orders',
                     'auto_cancelled',
                     sprintf(
-                        'Auto-cancelled orphan pending order #%d (%s) — no completed payment after %d hours.',
+                        'Auto-cancelled orphan pending order #%d (%s) — no completed payment after %d %s.',
                         $order_id,
                         $row['order_number'] ?? '',
-                        $age_hours
+                        $age_hours,
+                        1 === $age_hours ? 'hour' : 'hours'
                     ),
                     [
                         'object_type' => 'order',

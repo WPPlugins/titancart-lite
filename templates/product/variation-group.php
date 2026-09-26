@@ -64,7 +64,7 @@ $current_combo = $vg['current_combo'] ?? [];
                     data-variant="<?php echo esc_attr( $v['id'] ); ?>"
                     data-hex="<?php echo esc_attr( $hex ); ?>"
                     title="<?php echo esc_attr( $v['name'] ); ?>">
-              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( $hex ?: '#ccc' ); ?>"></span>
+              <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( titancart_card_swatch_hex( $v['name'], $hex ) ); ?>"></span>
             </button>
           <?php endforeach; ?>
         </div>
@@ -92,7 +92,7 @@ $current_combo = $vg['current_combo'] ?? [];
               <?php if ( $img_url ) : ?>
                 <img src="<?php echo esc_url( $img_url ); ?>" alt="<?php echo esc_attr( $v['name'] ); ?>" loading="lazy" />
               <?php else : ?>
-                <span class="tc-pdp__var-img-placeholder"><?php echo esc_html( mb_substr( $v['name'], 0, 2 ) ); ?></span>
+                <span class="tc-pdp__var-img-placeholder"><b><?php echo esc_html( titancart_variant_initials( $v['name'] ) ); ?></b><small><?php echo esc_html( $v['name'] ); ?></small></span>
               <?php endif; ?>
             </button>
           <?php endforeach; ?>

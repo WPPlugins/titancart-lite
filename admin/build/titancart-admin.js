@@ -9628,8 +9628,6 @@
         const [features, setFeatures] = useState([]);
         const [loading,  setLoading]  = useState(true);
         const [search,   setSearch]   = useState('');
-        const [fGroup,   setFGroup]   = useState('');
-        const [groups,   setGroups]   = useState([]);
 
         // Modal state
         const [showModal,  setShowModal]  = useState(false);
@@ -9678,13 +9676,22 @@
             brand:            [{ v:'E', l:'Brand' }],
             info:             [{ v:'T', l:'Text or number' }],
         };
+        // S515 (B44): List Display is how the value shows on PRODUCT CARDS
+        // (card.php / shop.js honour exactly three states: 'color' = swatch
+        // dots, 'none' = hidden, anything else = text chip). "Number slider"
+        // and "Size pills" never did anything on a card — and 'size_pills'
+        // is not in the column's ENUM, so it saved as blank — both removed.
+        var CARD_DISPLAY = [{ v:'checkbox', l:'Text chip' }, { v:'color', l:'Color swatches' }, { v:'none', l:'Hidden' }];
         var FILTER_BY_PURPOSE = {
-            filter:           [{ v:'checkbox', l:'Checkbox' }, { v:'slider', l:'Number slider' }, { v:'color', l:'Color swatches' }, { v:'size_pills', l:'Size pills' }],
-            variation_split:  [{ v:'checkbox', l:'Checkbox' }, { v:'slider', l:'Number slider' }, { v:'color', l:'Color swatches' }, { v:'size_pills', l:'Size pills' }],
-            variation_shared: [{ v:'checkbox', l:'Checkbox' }, { v:'slider', l:'Number slider' }, { v:'color', l:'Color swatches' }, { v:'size_pills', l:'Size pills' }],
-            brand:            [{ v:'checkbox', l:'Checkbox' }],
+            filter:           CARD_DISPLAY,
+            variation_split:  CARD_DISPLAY,
+            variation_shared: CARD_DISPLAY,
+            brand:            [{ v:'checkbox', l:'Text chip' }, { v:'none', l:'Hidden' }],
             info:             [],  // no filter for additional info
         };
+        // Rows saved before S515 may hold 'slider', 'range' or '' — cards
+        // render all of those as a text chip, so the editor shows them as one.
+        function normalizeCardDisplay(v) { return (v === 'color' || v === 'none') ? v : 'checkbox'; }
         var STYLE_DEFAULTS  = { filter:'T', variation_split:'E', variation_shared:'E', brand:'E', info:'T' };
         var FILTER_DEFAULTS = { filter:'checkbox', variation_split:'checkbox', variation_shared:'checkbox', brand:'checkbox', info:'none' };
 
@@ -9697,19 +9704,17 @@
             setLoading(true);
             var q = new URLSearchParams();
             if (search) q.set('search', search);
-            if (fGroup) q.set('group', fGroup);
             apiFetch('/product-features?' + q.toString()).then(function(d) {
                 setFeatures(Array.isArray(d) ? d : []);
                 setLoading(false);
             }).catch(function(){ setLoading(false); });
         }
-        useEffect(load, [search, fGroup]);
-
-        useEffect(function() {
-            apiFetch('/product-features/groups').then(function(d) {
-                setGroups(Array.isArray(d) ? d : []);
-            }).catch(function(){});
-        }, []);
+        useEffect(load, [search]);
+        // S515 (B45): the "All Groups / Ungrouped" toolbar select and the modal's
+        // "Group" select were removed — nothing can create a group (type G is not
+        // offered by any purpose) and no storefront surface reads parent_id.
+        // The schema, the /product-features/groups route and parent_id stay, so
+        // a real attribute-groups build (queued) is additive.
 
         // ── Modal open/close ──
         function openNew() {
@@ -9722,7 +9727,7 @@
             setEditing(f);
             setForm({
                 name: f.name||'', feature_type: f.feature_type||f.type||'T',
-                filter_type: f.filter_type||'checkbox',
+                filter_type: normalizeCardDisplay(f.filter_type),
                 purpose: f.purpose||'filter', feature_code: f.feature_code||'',
                 parent_id: parseInt(f.parent_id)||0, filterable: !!parseInt(f.filterable),
                 compareable: !!parseInt(f.compareable),
@@ -9771,10 +9776,6 @@
                     }).catch(function(){});
                 }
                 setSaving(false); setShowModal(false); load();
-                // Refresh groups if we saved a group type
-                if (form.feature_type === 'G') {
-                    apiFetch('/product-features/groups').then(function(g) { setGroups(Array.isArray(g)?g:[]); }).catch(function(){});
-                }
             }).catch(function(){ setSaving(false); });
         }
 
@@ -9974,19 +9975,13 @@
             h('div', { style:{ display:'flex', gap:S.md, marginBottom:S.lg, alignItems:'center' } },
                 h('input', { type:'text', value:search, onChange:function(e){ setSearch(e.target.value); },
                     placeholder:'Search attributes\u2026', style:Object.assign({}, fs, { maxWidth:280, fontSize:13 }) }),
-                h('select', { value:fGroup, onChange:function(e){ setFGroup(e.target.value); },
-                    style:Object.assign({}, fs, { maxWidth:200, fontSize:13 }) },
-                    h('option', { value:'' }, 'All Groups'),
-                    h('option', { value:'0' }, 'Ungrouped'),
-                    groups.map(function(g) { return h('option', { key:g.id, value:g.id }, g.name||'Group #'+g.id); })
-                )
             ),
 
             // Table
             h(Card, { cardBg, borderColor, dark, pad:0 },
                 h('div', { style:{ display:'grid', gridTemplateColumns:cols, padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor } }),
-                    ['Attribute Name','Display','List Display','Purpose','Filterable','Status','Actions'].map(function(col) {
+                    ['Attribute Name','Display','List Display','Purpose','Filter source','Status','Actions'].map(function(col) {
                         return h('span', { key:col, style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
                     })
                 ),
@@ -9995,7 +9990,7 @@
                     sub:'Create product attributes like Color, Size, Brand, or Material to organize and filter your catalog.' }),
                 !loading && features.map(function(f, i) {
                     var purposeLabel = (PURPOSE_OPTIONS.find(function(p){ return p.v === f.purpose; }) || {}).l || f.purpose || '—';
-                    var listDisplayLabel = ({checkbox:'Checkbox',slider:'Number slider',color:'Color swatches',size_pills:'Size pills',range:'Range',none:'—'})[f.filter_type] || f.filter_type || '—';
+                    var listDisplayLabel = ({checkbox:'Text chip',color:'Color swatches',none:'Hidden'})[normalizeCardDisplay(f.filter_type)];
                     return h('div', { key:f.feature_id||f.id||i,
                         draggable:true,
                         onDragStart:function(){ handleDragStart(i); },
@@ -10107,16 +10102,6 @@
                                     )
                                 )
                             ),
-                            // Group row
-                            h('div', { style:{ marginBottom:S.lg } },
-                                h('label', { style:labelSty }, 'Group'),
-                                h('select', { value:form.parent_id,
-                                    onChange:function(e){ setForm(function(p){ return Object.assign({},p,{parent_id:parseInt(e.target.value)||0}); }); },
-                                    style:Object.assign({}, fs, { maxWidth:300 }) },
-                                    h('option', { value:'0' }, '\u2014 None \u2014'),
-                                    groups.map(function(g) { return h('option', { key:g.id, value:g.id }, g.name||'Group #'+g.id); })
-                                )
-                            ),
                             // Attribute code
                             h('div', { style:{ marginBottom:S.lg } },
                                 h('label', { style:labelSty }, 'Attribute Code'),
@@ -10167,7 +10152,14 @@
                                         h('input', { type:'checkbox', checked:form.filterable,
                                             onChange:function(e){ setForm(function(p){ return Object.assign({},p,{filterable:e.target.checked}); }); },
                                             style:{ accentColor:TC.accent } }),
-                                        'Show in storefront filters'
+                                        'Available as a Product Filter'
+                                    ),
+                                    // S515 (B43): this flag only lists the attribute as a SOURCE under
+                                    // Products → Product Filters; the sidebar is built from that page.
+                                    h('p', { style:{ fontSize:11, color:mutedColor, margin:'-4px 0 0 22px' } },
+                                        'Lists it as a source under ',
+                                        h('a', { href:'#/filters', style:{ color:TC.accent, textDecoration:'none' } }, 'Products \u2192 Product Filters'),
+                                        '. The storefront filter itself is created there.'
                                     ),
                                     h('label', { style:{ display:'flex', alignItems:'center', gap:S.sm, fontSize:13, cursor:'pointer' } },
                                         h('input', { type:'checkbox', checked:form.compareable,
@@ -10590,14 +10582,18 @@
                             h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:S.lg, marginBottom:S.lg } },
                                 h('div', null,
                                     h('label', { style:labelSty }, 'Display Type'),
+                                    // S515 (B43): slider / range are wired to price only, and
+                                    // swatches / pills only make sense for an attribute — offering
+                                    // slider on an attribute drew a broken second price control.
                                     h('select', { value:form.display_type,
                                         onChange:function(e){ setForm(function(p){ return Object.assign({},p,{display_type:e.target.value}); }); },
                                         style:fs },
-                                        h('option', { value:'checkbox' }, 'Checkbox'),
-                                        h('option', { value:'slider' }, 'Slider'),
-                                        h('option', { value:'color' }, 'Color swatches'),
-                                        h('option', { value:'size_pills' }, 'Size pills'),
-                                        h('option', { value:'range' }, 'Range (min\u2013max)')
+                                        (form.filter_by === 'price'
+                                            ? [ { v:'slider', l:'Slider' }, { v:'range', l:'Range (min\u2013max)' } ]
+                                            : (String(form.filter_by).indexOf('feature:') === 0
+                                                ? [ { v:'checkbox', l:'Checkbox' }, { v:'color', l:'Color swatches' }, { v:'size_pills', l:'Size pills' } ]
+                                                : [ { v:'checkbox', l:'Checkbox' } ])
+                                        ).map(function(o) { return h('option', { key:o.v, value:o.v }, o.l); })
                                     )
                                 ),
                                 (form.display_type === 'slider' || form.display_type === 'range') && h('div', null,
@@ -25192,14 +25188,23 @@
             setSaved(false);
             setError('');
             fetch(Config.apiUrl + '/settings/' + activeSub, { headers:{ 'X-WP-Nonce':Config.nonce } })
-                .then(function(r){ return r.json(); })
-                .then(function(data){
+                .then(function(r){ return r.json().then(function(data){ return { status:r.status, data:data }; }); })
+                .then(function(res){
+                    var data = res.data;
                     if (data && data.schema) {
                         setSchema(data.schema);
                         setValues(data.values || {});
                     } else {
+                        // S515 (B47): a 401/403 here is a stale nonce in a long-open
+                        // tab, not a missing section — say so instead of "not found".
                         setSchema(null);
-                        setError('Section not found.');
+                        if (res.status === 401 || res.status === 403) {
+                            setError('Your session has expired \u2014 reload the page and try again.');
+                        } else if (res.status === 404) {
+                            setError('Section not found.');
+                        } else {
+                            setError('Failed to load settings.');
+                        }
                     }
                     setLoading(false);
                 })

@@ -1763,12 +1763,26 @@ body.admin-bar .sticky-top {
     width: 100%;
     height: 100%;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 2px;
+    padding: 0 3px;
+    box-sizing: border-box;
     font-size: 14px;
     font-weight: 600;
     color: var(--tc-text-muted, #737373);
     aspect-ratio: var(--tc-img-ratio, 3/4);
+    overflow: hidden;
+}
+/* S515 (B47): a tile without an image shows word initials plus the value name. */
+.tc-pdp__var-img-placeholder b { font-weight: 700; line-height: 1; }
+.tc-pdp__var-img-placeholder small {
+    font-size: 9px;
+    font-weight: 500;
+    line-height: 1.1;
+    text-align: center;
+    word-break: break-word;
 }
 
 /* Dropdown variation */

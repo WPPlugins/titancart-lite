@@ -813,7 +813,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 72;
+    public const MIGRATION_LATEST = 73;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3397,7 +3397,30 @@ JS;
                 }
 
                 update_option( 'titancart_migration_version', 72, false );
-                // ⚠️ Adding Migration 73+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ──────────────────────────────────────────────────────────────
+            // Migration 73 (S515 — audit B43): "Show in product comparison"
+            // becomes real, so every attribute that exists today is ticked.
+            // ──────────────────────────────────────────────────────────────
+            // Until 0.2.35 `product_features.compareable` had no reader: the
+            // compare table listed every attribute of every product, and the
+            // editor's checkbox (default OFF) changed nothing. From 0.2.35 the
+            // compare endpoint only lists attributes with compareable = 1. An
+            // upgrading store would therefore see its compare table empty —
+            // this keeps what the merchant sees today (everything) and lets
+            // them untick from there. New attributes follow the checkbox.
+            // Data-only, re-entry safe (version gate + idempotent UPDATE).
+            if ( $migration_version < 73 ) {
+                global $wpdb;
+                $features = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'product_features';
+                $exists   = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $features ) );
+                if ( $exists ) {
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is prefix . constant; no user input.
+                    $wpdb->query( "UPDATE {$features} SET compareable = 1 WHERE compareable = 0" );
+                }
+                update_option( 'titancart_migration_version', 73, false );
+                // ⚠️ Adding Migration 74+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

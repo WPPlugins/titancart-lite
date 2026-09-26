@@ -179,43 +179,8 @@ if ( $ppu_on && ! $hide_price && $price > 0 ) {
              Mirrors assets/js/shop.js COLOR_MAP / buildCardsHtml so the PHP initial-load
              cards and the AJAX-rendered cards look identical. -->
         <?php
-        if ( ! function_exists( 'titancart_card_swatch_hex' ) ) {
-            /**
-             * Resolve a colour-variant label (+ optional stored hex) to a CSS colour.
-             * Map values are byte-identical to shop.js COLOR_MAP; unmapped names fall
-             * back to a deterministic HSL hash (same algorithm as colorNameToHex()).
-             */
-            function titancart_card_swatch_hex( $name, $hex = '' ) {
-                if ( $hex && preg_match( '/^#[0-9A-Fa-f]{3,6}$/', (string) $hex ) ) {
-                    return $hex;
-                }
-                static $map = [
-                    'red'=>'#EF4444','blue'=>'#3B82F6','green'=>'#22C55E','yellow'=>'#EAB308',
-                    'orange'=>'#F97316','purple'=>'#A855F7','pink'=>'#EC4899','black'=>'#171717',
-                    'white'=>'#FAFAFA','gray'=>'#6B7280','grey'=>'#6B7280','brown'=>'#92400E',
-                    'navy'=>'#1E3A5F','beige'=>'#D4B896','cream'=>'#FFFDD0','gold'=>'#D4AF37',
-                    'silver'=>'#C0C0C0','teal'=>'#14B8A6','coral'=>'#F87171','indigo'=>'#6366F1',
-                    'maroon'=>'#7F1D1D','olive'=>'#84CC16','tan'=>'#D2B48C','turquoise'=>'#06B6D4',
-                    'burgundy'=>'#800020','charcoal'=>'#36454F','ivory'=>'#FFFFF0','lavender'=>'#C4B5FD',
-                    'mint'=>'#A7F3D0','peach'=>'#FDBA74','rust'=>'#B91C1C','sage'=>'#9CA38F',
-                    'slate'=>'#64748B','wine'=>'#722F37','khaki'=>'#C3B091','mauve'=>'#E0B0FF',
-                    'mustard'=>'#CEAB07','plum'=>'#7B2D8B','taupe'=>'#483C32',
-                ];
-                $k = strtolower( trim( (string) $name ) );
-                if ( isset( $map[ $k ] ) ) {
-                    return $map[ $k ];
-                }
-                if ( preg_match( '/^#[0-9a-f]{3,6}$/i', $k ) ) {
-                    return $k;
-                }
-                $hash = 0;
-                $len  = strlen( $k );
-                for ( $i = 0; $i < $len; $i++ ) {
-                    $hash = ( ord( $k[ $i ] ) + ( ( $hash << 5 ) - $hash ) ) & 0xFFFFFFFF;
-                }
-                return 'hsl(' . ( abs( $hash ) % 360 ) . ',55%,50%)';
-            }
-        }
+        // titancart_card_swatch_hex() lives in titancart.php (S515, B47): the
+        // product page's swatch selectors share it, so it is no longer defined here.
 
         // Split into colour-swatch groups (filter_type='color') vs text chips.
         $color_groups = [];

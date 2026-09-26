@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.34
+ * Version:     0.2.35
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.34' );
+define( 'TITANCART_VERSION',     '0.2.35' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -742,6 +742,68 @@ if ( ! function_exists( 'titancart_pdp_quantity_context' ) ) {
             'qty_changer'        => \TitanCart\Services\SettingsService::bool( 'appearance', 'use_qty_value_changer', true ),
             'qty_dropdown_count' => \TitanCart\Services\SettingsService::int( 'checkout', 'number_available_quantities', 0 ),
         ];
+    }
+}
+
+if ( ! function_exists( 'titancart_card_swatch_hex' ) ) {
+    /**
+     * S515 (B47): moved here from templates/product/card.php so the product
+     * page's colour swatches (variation-group.php, attributes.php) share it.
+     * Resolve a colour-variant label (+ optional stored hex) to a CSS colour.
+     * Map values are byte-identical to shop.js COLOR_MAP; unmapped names fall
+     * back to a deterministic HSL hash (same algorithm as colorNameToHex()).
+     */
+    function titancart_card_swatch_hex( $name, $hex = '' ) {
+        if ( $hex && preg_match( '/^#[0-9A-Fa-f]{3,6}$/', (string) $hex ) ) {
+            return $hex;
+        }
+        static $map = [
+            'red'=>'#EF4444','blue'=>'#3B82F6','green'=>'#22C55E','yellow'=>'#EAB308',
+            'orange'=>'#F97316','purple'=>'#A855F7','pink'=>'#EC4899','black'=>'#171717',
+            'white'=>'#FAFAFA','gray'=>'#6B7280','grey'=>'#6B7280','brown'=>'#92400E',
+            'navy'=>'#1E3A5F','beige'=>'#D4B896','cream'=>'#FFFDD0','gold'=>'#D4AF37',
+            'silver'=>'#C0C0C0','teal'=>'#14B8A6','coral'=>'#F87171','indigo'=>'#6366F1',
+            'maroon'=>'#7F1D1D','olive'=>'#84CC16','tan'=>'#D2B48C','turquoise'=>'#06B6D4',
+            'burgundy'=>'#800020','charcoal'=>'#36454F','ivory'=>'#FFFFF0','lavender'=>'#C4B5FD',
+            'mint'=>'#A7F3D0','peach'=>'#FDBA74','rust'=>'#B91C1C','sage'=>'#9CA38F',
+            'slate'=>'#64748B','wine'=>'#722F37','khaki'=>'#C3B091','mauve'=>'#E0B0FF',
+            'mustard'=>'#CEAB07','plum'=>'#7B2D8B','taupe'=>'#483C32',
+        ];
+        $k = strtolower( trim( (string) $name ) );
+        if ( isset( $map[ $k ] ) ) {
+            return $map[ $k ];
+        }
+        if ( preg_match( '/^#[0-9a-f]{3,6}$/i', $k ) ) {
+            return $k;
+        }
+        $hash = 0;
+        $len  = strlen( $k );
+        for ( $i = 0; $i < $len; $i++ ) {
+            $hash = ( ord( $k[ $i ] ) + ( ( $hash << 5 ) - $hash ) ) & 0xFFFFFFFF;
+        }
+        return 'hsl(' . ( abs( $hash ) % 360 ) . ',55%,50%)';
+    }
+}
+
+if ( ! function_exists( 'titancart_variant_initials' ) ) {
+    /**
+     * Placeholder text for an image tile whose value has no image (S515, B47):
+     * the first letter of each word ("MW" for Matte White, "MB" for Matte
+     * Black) instead of the first two characters, which read "Ma" for both.
+     */
+    function titancart_variant_initials( $name ): string {
+        $words = preg_split( '/[\s\-\/]+/u', trim( (string) $name ) ) ?: [];
+        $out   = '';
+        foreach ( $words as $w ) {
+            if ( $w !== '' ) {
+                $out .= mb_strtoupper( mb_substr( $w, 0, 1 ) );
+            }
+            if ( mb_strlen( $out ) >= 3 ) break;
+        }
+        if ( mb_strlen( $out ) < 2 ) {
+            $out = mb_strtoupper( mb_substr( trim( (string) $name ), 0, 2 ) );
+        }
+        return $out;
     }
 }
 
