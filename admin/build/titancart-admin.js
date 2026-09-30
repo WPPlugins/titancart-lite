@@ -23307,6 +23307,9 @@
     var SETTINGS_SUB_PAGES = [
         { slug:'general',       label:'General' },
         { slug:'appearance',    label:'Appearance' },
+        // 0.2.36 — storefront page-header banner (hero / compact, per-page and
+        // per-category images). Schema-driven; uses collapsible groups + image fields.
+        { slug:'page_header',   label:'Page Header' },
         { slug:'company',       label:'Company' },
         { slug:'checkout',      label:'Checkout' },
         // B32 (S508) — schema-driven; section key is `orders` (what the cleanup
@@ -25178,6 +25181,10 @@
         var _testTo     = useState('');    var testTo     = _testTo[0];     var setTestTo     = _testTo[1];
         var _testing    = useState(false); var testing    = _testing[0];    var setTesting    = _testing[1];
         var _testResult = useState(null);  var testResult = _testResult[0]; var setTestResult = _testResult[1];
+        // 0.2.36 — open/closed state of collapsible schema groups (Page Header's
+        // per-page and per-category accordions). Keyed by group id; a group
+        // absent here follows its schema `collapsed` flag.
+        var _openGrp    = useState({});    var openGrp    = _openGrp[0];    var setOpenGrp    = _openGrp[1];
 
         var fs = fieldSty(dark, borderColor);
         var selSty = Object.assign({}, fs, { cursor:'pointer' });
@@ -25329,6 +25336,38 @@
                 );
             }
 
+            /* 0.2.36 — image: media-library picker storing the URL (same contract as
+               Theme Options' 'image' field / SettingsController sanitize 'image'). */
+            if (field.type === 'image') {
+                var pick = function(){
+                    if (window.wp && window.wp.media) {
+                        var frame = window.wp.media({ title:'Select image', multiple:false, library:{ type:'image' } });
+                        frame.on('select', function(){
+                            var att = frame.state().get('selection').first().toJSON();
+                            onChange(field.key, att.url || '');
+                        });
+                        frame.open();
+                    } else {
+                        var url = window.prompt('Image URL', val || '');
+                        if (url !== null) { onChange(field.key, url.trim()); }
+                    }
+                };
+                return h('div', { style:{ display:'flex', alignItems:'center', gap:12, flexWrap:'wrap' } },
+                    h('div', { onClick:pick, title:val ? 'Change image' : 'Choose image',
+                        style:{ width:132, height:74, borderRadius:8, border:'1px dashed '+borderColor, background:dark?'#1f1f1f':'#FAFAFA',
+                                backgroundImage: val ? 'url('+val+')' : 'none', backgroundSize:'cover', backgroundPosition:'center',
+                                display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:mutedColor, fontSize:12, flexShrink:0 } },
+                        !val && 'No image'),
+                    h('div', { style:{ display:'flex', flexDirection:'column', gap:6 } },
+                        h('div', { style:{ display:'flex', gap:8 } },
+                            h(Btn, { onClick:pick, mutedColor:mutedColor, borderColor:borderColor }, val ? 'Change' : 'Choose image'),
+                            val && h(Btn, { onClick:function(){ onChange(field.key, ''); }, mutedColor:mutedColor, borderColor:borderColor }, 'Remove')
+                        ),
+                        val && h('div', { style:{ fontSize:11, color:mutedColor, maxWidth:360, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, val)
+                    )
+                );
+            }
+
             /* text, number, password */
             var inputType = field.type === 'number' ? 'number' : (field.type === 'password' ? 'password' : 'text');
             return h('input', {
@@ -25379,17 +25418,64 @@
         } else if (!schema) {
             rightContent = h(EmptyState, { mutedColor:mutedColor, icon:'🚧', title: currentSubLabel + ' Settings', sub: error || 'This settings section will be built in a future session.' });
         } else {
+            /* 0.2.36 — show_if: hide a field unless another field in the section
+               currently holds one of the listed values (e.g. a page's image
+               pickers only when its mode is "custom"). */
+            function fieldVisible(field) {
+                if (!field.show_if) { return true; }
+                var ok = true;
+                Object.keys(field.show_if).forEach(function(k){
+                    var want = field.show_if[k];
+                    var cur  = values[k] != null ? String(values[k]) : '';
+                    if (Array.isArray(want)) { if (want.map(String).indexOf(cur) === -1) { ok = false; } }
+                    else if (String(want) !== cur) { ok = false; }
+                });
+                return ok;
+            }
+            function groupOpen(group) {
+                if (!group.collapsible) { return true; }
+                if (openGrp[group.id] !== undefined) { return !!openGrp[group.id]; }
+                return !group.collapsed;
+            }
+            function toggleGroup(group) {
+                setOpenGrp(function(prev){ var n = {}; for (var k in prev) n[k] = prev[k]; n[group.id] = !groupOpen(group); return n; });
+            }
+            /* A collapsed accordion whose values differ from the defaults gets a
+               dot so the owner can see which pages/categories carry overrides. */
+            function groupTouched(group) {
+                return (group.fields || []).some(function(f){
+                    var v = values[f.key] != null ? String(values[f.key]) : '';
+                    return v !== String(f.default != null ? f.default : '');
+                });
+            }
             rightContent = h('div', null,
                 schema.groups.map(function(group) {
-                    var useGrid = group.fields.length >= 3;
-                    return h('div', { key:group.id, style:{ marginBottom:S.xxl } },
-                        h('h3', { style:{ fontSize:15, fontWeight:600, color:textColor, marginBottom:S.lg,
+                    var visibleFields = group.fields.filter(fieldVisible);
+                    var useGrid = visibleFields.length >= 3;
+                    var isAcc   = !!group.collapsible;
+                    var open    = groupOpen(group);
+                    var header  = isAcc
+                        ? h('div', { onClick:function(){ toggleGroup(group); },
+                                style:{ display:'flex', alignItems:'center', gap:10, padding:'11px 14px', cursor:'pointer', userSelect:'none',
+                                        borderRadius: open ? '10px 10px 0 0' : 10, border:'1px solid '+borderColor,
+                                        background: open ? (dark?'rgba(37,99,235,.08)':'rgba(37,99,235,.04)') : (dark?'rgba(255,255,255,.02)':'#FAFAFA') } },
+                            h('span', { style:{ fontSize:11, color:mutedColor, transition:'transform .15s', transform: open ? 'rotate(90deg)' : 'rotate(0)', display:'inline-block' } }, '\u25B6'),
+                            h('span', { style:{ fontSize:14, fontWeight:600, color:textColor, flex:1, whiteSpace:'pre' } }, group.title),
+                            groupTouched(group) && h('span', { title:'Has its own settings', style:{ width:8, height:8, borderRadius:4, background:TC.accent, flexShrink:0 } }),
+                            group.badge && h('span', { style:{ fontSize:11, color:mutedColor, padding:'2px 8px', borderRadius:999, border:'1px solid '+borderColor } }, group.badge)
+                          )
+                        : h('h3', { style:{ fontSize:15, fontWeight:600, color:textColor, marginBottom:S.lg,
                                           paddingBottom:S.sm, borderBottom:`1px solid ${borderColor}` } },
                             group.title
-                        ),
-                        h('div', { style:{ display:'grid', gridTemplateColumns: useGrid ? '1fr 1fr' : '1fr', gap:'16px 24px' } },
-                            group.fields.map(function(field) {
-                                var spanFull = field.type === 'textarea';
+                          );
+                    return h('div', { key:group.id, style:{ marginBottom: isAcc ? S.sm : S.xxl } },
+                        header,
+                        open && h('div', { style: isAcc
+                                ? { display:'grid', gridTemplateColumns: useGrid ? '1fr 1fr' : '1fr', gap:'16px 24px', padding:'16px 14px 18px',
+                                    border:'1px solid '+borderColor, borderTop:'none', borderRadius:'0 0 10px 10px' }
+                                : { display:'grid', gridTemplateColumns: useGrid ? '1fr 1fr' : '1fr', gap:'16px 24px' } },
+                            visibleFields.map(function(field) {
+                                var spanFull = field.type === 'textarea' || field.type === 'image';
                                 var baseWrap = { display:'flex', flexDirection:'column', gap:5 };
                                 var wrapStyle = spanFull && useGrid ? Object.assign({}, baseWrap, { gridColumn:'1 / -1' }) : baseWrap;
                                 /* Checkboxes render inline (toggle + label) */

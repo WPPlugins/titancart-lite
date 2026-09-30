@@ -114,47 +114,20 @@ foreach ( $payment_methods as $pm ) {
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
 ?>
 
-<?php if ( $_tc_is_theme ) :
-  $_b_cls = 'tc-shop__banner tc-shop__banner--theme';
-  $_b_sty = ''; $_b_ov = '';
-  $_b_img      = get_theme_mod( 'tct_shop_banner_image' );
-  $_b_img_dark = get_theme_mod( 'tct_shop_banner_image_dark' );
-  if ( $_b_img ) {
-      $_b_url      = wp_get_attachment_image_url( (int) $_b_img, 'full' );
-      $_b_url_dark = $_b_img_dark ? wp_get_attachment_image_url( (int) $_b_img_dark, 'full' ) : '';
-      if ( $_b_url ) {
-          $_b_pos = get_theme_mod( 'tct_shop_banner_position', 'center center' );
-          $_b_ht  = get_theme_mod( 'tct_shop_banner_height', 280 );
-          $_b_ov  = get_theme_mod( 'tct_shop_banner_overlay', 'rgba(0,0,0,0.45)' );
-          $_b_sty = sprintf( 'background-image:url(%s);background-size:cover;background-position:%s;height:%dpx;',
-              esc_url( $_b_url ), esc_attr( $_b_pos ), (int) $_b_ht );
-          $_b_cls .= ' tc-shop__banner--has-image';
-          // Dark-mode banner image: append --tc-banner-img-dark CSS variable
-          // and add the dark-image class. Pattern #97 from S150 R3 — mirrors
-          // archive.php / single.php / dashboard.php / cart.php so all pages
-          // share tct_shop_banner_image_dark Customizer setting.
-          if ( $_b_url_dark ) {
-              $_b_sty .= sprintf( '--tc-banner-img-dark:url(%s);', esc_url( $_b_url_dark ) );
-              $_b_cls .= ' tc-shop__banner--has-dark-image';
-          }
-      }
-  }
+<?php
+// ── Page header (0.2.36: Storefront\PageHeader — Settings → General → Page Header).
+// Returns false only for style "auto" on a non-TitanCart theme; then the plain
+// in-container <h1> below prints, exactly as before.
+$_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
+    'page'   => 'checkout',
+    'title'  => __( 'Checkout', 'titancart-lite' ),
+    'crumbs' => [
+        [ 'label' => __( 'Home', 'titancart-lite' ),     'url' => home_url( '/' ) ],
+        [ 'label' => __( 'Cart', 'titancart-lite' ),     'url' => home_url( '/cart/' ) ],
+        [ 'label' => __( 'Checkout', 'titancart-lite' ) ],
+    ],
+] );
 ?>
-<!-- ═══ Full-Width Page Header Banner (Theme) ═══ -->
-<section class="<?php echo esc_attr( $_b_cls ); ?>" style="<?php echo esc_attr( $_b_sty ); ?>">
-  <?php if ( $_b_ov ) : ?><div class="tc-shop__banner-overlay" style="background:<?php echo esc_attr( $_b_ov ); ?>;position:absolute;top:0;left:0;right:0;bottom:0;"></div><?php endif; ?>
-  <div class="tc-shop__banner-inner">
-    <h2 class="tc-shop__banner-title"><?php esc_html_e( 'Checkout', 'titancart-lite' ); ?></h2>
-    <nav class="tc-breadcrumb tc-breadcrumb--centered">
-      <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
-      <i class="bi bi-chevron-right"></i>
-      <a href="<?php echo esc_url( home_url( '/cart/' ) ); ?>">Cart</a>
-      <i class="bi bi-chevron-right"></i>
-      <span class="tc-breadcrumb__current">Checkout</span>
-    </nav>
-  </div>
-</section>
-<?php endif; ?>
 
 <div class="tc-checkout" id="tc-checkout"
      data-api="<?php echo esc_url( $api_url ); ?>"
@@ -162,7 +135,7 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
      data-ship-to-bill-only="<?php echo $ship_to_bill_only ? '1' : '0'; ?>"
      data-same-as-billing="<?php echo $same_as_bill_def ? '1' : '0'; ?>">
 
-    <?php if ( ! $_tc_is_theme ) : ?>
+    <?php if ( ! $_ph_rendered ) : ?>
     <h1 class="tc-checkout__title"><?php esc_html_e( 'Checkout', 'titancart-lite' ); ?></h1>
     <?php endif; ?>
 

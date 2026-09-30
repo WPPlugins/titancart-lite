@@ -153,42 +153,19 @@ $sc = $status_colors[ $status ] ?? [ '#f5f5f5', '#737373', '#e5e5e5' ];
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
 ?>
 
-<?php if ( $_tc_is_theme ) :
-  $_b_cls = 'tc-shop__banner tc-shop__banner--theme';
-  $_b_sty = ''; $_b_ov = '';
-  $_b_img      = get_theme_mod( 'tct_shop_banner_image' );
-  $_b_img_dark = get_theme_mod( 'tct_shop_banner_image_dark' );
-  if ( $_b_img ) {
-      $_b_url      = wp_get_attachment_image_url( (int) $_b_img, 'full' );
-      $_b_url_dark = $_b_img_dark ? wp_get_attachment_image_url( (int) $_b_img_dark, 'full' ) : '';
-      if ( $_b_url ) {
-          $_b_pos = get_theme_mod( 'tct_shop_banner_position', 'center center' );
-          $_b_ht  = get_theme_mod( 'tct_shop_banner_height', 280 );
-          $_b_ov  = get_theme_mod( 'tct_shop_banner_overlay', 'rgba(0,0,0,0.45)' );
-          $_b_sty = sprintf( 'background-image:url(%s);background-size:cover;background-position:%s;height:%dpx;',
-              esc_url( $_b_url ), esc_attr( $_b_pos ), (int) $_b_ht );
-          $_b_cls .= ' tc-shop__banner--has-image';
-          // Pattern #97 — dark-mode banner image variable + class.
-          if ( $_b_url_dark ) {
-              $_b_sty .= sprintf( '--tc-banner-img-dark:url(%s);', esc_url( $_b_url_dark ) );
-              $_b_cls .= ' tc-shop__banner--has-dark-image';
-          }
-      }
-  }
+<?php
+// ── Page header (0.2.36: Storefront\PageHeader — Settings → General → Page Header).
+// No in-container fallback here (the success banner below is the page's own
+// heading), so style "auto" on a non-TitanCart theme prints nothing, as before.
+\TitanCart\Storefront\PageHeader::render( [
+    'page'   => 'order_received',
+    'title'  => __( 'Order Received', 'titancart-lite' ),
+    'crumbs' => [
+        [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( '/' ) ],
+        [ 'label' => __( 'Order Received', 'titancart-lite' ) ],
+    ],
+] );
 ?>
-<!-- ═══ Full-Width Page Header Banner (Theme) ═══ -->
-<section class="<?php echo esc_attr( $_b_cls ); ?>" style="<?php echo esc_attr( $_b_sty ); ?>">
-  <?php if ( $_b_ov ) : ?><div class="tc-shop__banner-overlay" style="background:<?php echo esc_attr( $_b_ov ); ?>;position:absolute;top:0;left:0;right:0;bottom:0;"></div><?php endif; ?>
-  <div class="tc-shop__banner-inner">
-    <h2 class="tc-shop__banner-title"><?php esc_html_e( 'Order Received', 'titancart-lite' ); ?></h2>
-    <nav class="tc-breadcrumb tc-breadcrumb--centered">
-      <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
-      <i class="bi bi-chevron-right"></i>
-      <span class="tc-breadcrumb__current"><?php esc_html_e( 'Order Received', 'titancart-lite' ); ?></span>
-    </nav>
-  </div>
-</section>
-<?php endif; ?>
 
 <div class="tc-order-received">
 

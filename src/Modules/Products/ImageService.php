@@ -87,6 +87,66 @@ class ImageService {
     }
 
     /**
+     * wp_handle_upload filter (0.2.36) — when Thumbnails → "Convert new uploads
+     * to WebP" is on, a freshly uploaded JPEG/PNG is re-encoded as WebP at the
+     * store's JPEG quality and the original is replaced, dimensions unchanged.
+     * Moved here from TitanCart Essentials' Image Optimizer. Pure GD, guarded:
+     * any failure returns the original upload untouched.
+     *
+     * @param  array  $upload  [ file, url, type ]
+     * @param  string $context 'upload' | 'sideload'
+     * @return array
+     */
+    public static function maybe_convert_upload_to_webp( $upload, $context = '' ) {
+        if ( ! is_array( $upload ) || empty( $upload['file'] ) || empty( $upload['type'] ) ) {
+            return $upload;
+        }
+        if ( ! \TitanCart\Services\SettingsService::bool( 'thumbnails', 'convert_webp', false ) ) {
+            return $upload;
+        }
+        if ( ! function_exists( 'imagewebp' ) || ! function_exists( 'imagecreatefromjpeg' ) ) {
+            return $upload;
+        }
+        $type = (string) $upload['type'];
+        if ( ! in_array( $type, [ 'image/jpeg', 'image/jpg', 'image/png' ], true ) ) {
+            return $upload;
+        }
+        $file = (string) $upload['file'];
+        if ( ! is_readable( $file ) ) {
+            return $upload;
+        }
+        $quality = \TitanCart\Services\SettingsService::int( 'thumbnails', 'jpeg_quality', 80 );
+        $quality = ( $quality > 0 && $quality <= 100 ) ? $quality : 80;
+
+        try {
+            $img = $type === 'image/png' ? @imagecreatefrompng( $file ) : @imagecreatefromjpeg( $file );
+            if ( ! $img ) {
+                return $upload;
+            }
+            // Preserve transparency through the encode (PNG with alpha).
+            imagepalettetotruecolor( $img );
+            imagealphablending( $img, false );
+            imagesavealpha( $img, true );
+
+            $new_file = preg_replace( '/\.(jpe?g|png)$/i', '.webp', $file );
+            if ( ! $new_file || $new_file === $file || ! @imagewebp( $img, $new_file, $quality ) ) {
+                imagedestroy( $img );
+                return $upload;
+            }
+            imagedestroy( $img );
+            @unlink( $file );
+            $upload['file'] = $new_file;
+            $upload['url']  = preg_replace( '/\.(jpe?g|png)$/i', '.webp', (string) $upload['url'] );
+            $upload['type'] = 'image/webp';
+        } catch ( \Throwable $e ) {
+            if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
+                error_log( '[TitanCart] WebP conversion failed: ' . $e->getMessage() );
+            }
+        }
+        return $upload;
+    }
+
+    /**
      * Handle an uploaded file, generate thumbnails, and create a tc_images record.
      *
      * @param array $file  A single entry from $_FILES, i.e. ['name'=>..., 'tmp_name'=>..., etc.]

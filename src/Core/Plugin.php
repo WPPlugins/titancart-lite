@@ -439,6 +439,38 @@ class Plugin {
             return ( $configured > 0 && $configured <= 100 ) ? $configured : $quality;
         }, 10, 2 );
 
+        // ── Convert new uploads to WebP (0.2.36) — moved here from TitanCart
+        // Essentials' Image Optimizer. That feature also registered its own
+        // jpeg_quality / wp_editor_set_quality filters, so with it enabled its
+        // quality silently overrode the Thumbnails setting above; now there is
+        // one quality (thumbnails.jpeg_quality) and one switch (thumbnails.convert_webp).
+        add_filter( 'wp_handle_upload', [ \TitanCart\Modules\Products\ImageService::class, 'maybe_convert_upload_to_webp' ], 10, 2 );
+
+        // One-time carry-over: a store that had Essentials' "Convert new uploads
+        // to WebP" switched on keeps converting after Essentials drops the
+        // feature. Runs once (option flag), only in admin, never rewrites a
+        // value the merchant already saved in core.
+        if ( is_admin() && ! get_option( 'titancart_webp_migrated' ) ) {
+            try {
+                $tce = get_option( 'tce_settings', [] );
+                $on  = is_array( $tce ) && (string) ( $tce['image_optimizer']['convert_webp'] ?? '0' ) === '1'
+                    && (string) ( $tce['image_optimizer']['enabled'] ?? '0' ) === '1';
+                $db  = titancart_db();
+                $has = $db->getField( "SELECT COUNT(*) FROM {$db->table( 'settings' )} WHERE section = 'thumbnails' AND `key` = 'convert_webp'" );
+                if ( $on && ! (int) $has ) {
+                    $now = titancart_now_utc();
+                    $db->query(
+                        "INSERT INTO {$db->table( 'settings' )} (section, `key`, value, autoload, updated_at) VALUES ('thumbnails', 'convert_webp', '1', 1, ?s)",
+                        $now
+                    );
+                    \TitanCart\Services\SettingsService::flush( 'thumbnails' );
+                }
+                update_option( 'titancart_webp_migrated', 1, false );
+            } catch ( \Throwable $e ) {
+                // Table not ready (first activation) — try again next admin load.
+            }
+        }
+
         // ── Email transport (SMTP / Sendmail config from Settings → E-mails) ─
         EmailTransport::init();
 

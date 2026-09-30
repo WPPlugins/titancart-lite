@@ -127,76 +127,32 @@ $page_title = (string) apply_filters( 'titancart_shop_banner_title', $page_title
 
 if ( ! $is_shortcode ) { get_header(); }
 
-// ── Banner data (used by both theme and plugin versions) ──
-$banner_classes = 'tc-shop__banner';
-$banner_style   = '';
-$banner_overlay = '';
-$banner_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
-
-if ( $banner_is_theme ) {
-    $banner_classes .= ' tc-shop__banner--theme';
-    $banner_image_id      = get_theme_mod( 'tct_shop_banner_image' );
-    $banner_image_dark_id = get_theme_mod( 'tct_shop_banner_image_dark' );
-    $banner_overlay       = get_theme_mod( 'tct_shop_banner_overlay', 'rgba(0,0,0,0.45)' );
-    $banner_height        = get_theme_mod( 'tct_shop_banner_height', 280 );
-    $banner_position      = get_theme_mod( 'tct_shop_banner_position', 'center center' );
-
-    if ( $banner_image_id ) {
-        $banner_url      = wp_get_attachment_image_url( (int) $banner_image_id, 'full' );
-        $banner_url_dark = $banner_image_dark_id ? wp_get_attachment_image_url( (int) $banner_image_dark_id, 'full' ) : '';
-        if ( $banner_url ) {
-            $banner_style = sprintf(
-                'background-image:url(%s);background-size:cover;background-position:%s;height:%dpx;',
-                esc_url( $banner_url ),
-                esc_attr( $banner_position ),
-                (int) $banner_height
-            );
-            $banner_classes .= ' tc-shop__banner--has-image';
-            // Optional dark-mode banner: when the user sets BOTH a light and
-            // dark banner image in the Customizer, store the dark URL in a
-            // CSS custom property on this section. shop.css swaps
-            // `background-image` to that variable when [data-theme="dark"]
-            // is active. Inline style is required because the light URL is
-            // also inline (otherwise specificity wouldn't match).
-            if ( $banner_url_dark ) {
-                $banner_style   .= sprintf( '--tc-banner-img-dark:url(%s);', esc_url( $banner_url_dark ) );
-                $banner_classes .= ' tc-shop__banner--has-dark-image';
-            }
-        }
-    }
+// ── Page header (0.2.36) ─────────────────────────────────────────────────
+// ONE renderer for every storefront page: Storefront\PageHeader, driven by
+// Settings → General → Page Header (hero / compact, per-page + per-category
+// images, legacy titancart-theme Customizer mods as the last fallback).
+// render() returns false only for style "auto" on a non-TitanCart theme —
+// then the compact in-container strip below is printed, exactly as before.
+$_ph_crumbs = [ [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( '/' ) ] ];
+if ( $category ) {
+    $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ), 'url' => titancart_shop_url() ];
+    $_ph_crumbs[] = [ 'label' => $category->name ];
+} elseif ( $tag ) {
+    $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ), 'url' => titancart_shop_url() ];
+    $_ph_crumbs[] = [ 'label' => sprintf( /* translators: %s = tag name */ __( 'Tag: %s', 'titancart-lite' ), $tag->name ) ];
+} elseif ( $active_filter ) {
+    $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ), 'url' => titancart_shop_url() ];
+    $_ph_crumbs[] = [ 'label' => $active_filter['title'] ];
+} else {
+    $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ) ];
 }
+$_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
+    'page'        => 'shop',
+    'title'       => $page_title,
+    'crumbs'      => $_ph_crumbs,
+    'category_id' => (int) $category_id,
+] );
 ?>
-
-<?php if ( $banner_is_theme ) : ?>
-<!-- ═══ Full-Width Page Header Banner (Theme) ═══ -->
-<section class="<?php echo esc_attr( $banner_classes ); ?>" style="<?php echo esc_attr( $banner_style ); ?>">
-  <?php if ( strpos( $banner_classes, '--has-image' ) !== false ) : ?>
-  <div class="tc-shop__banner-overlay" style="background:<?php echo esc_attr( $banner_overlay ); ?>;position:absolute;top:0;left:0;right:0;bottom:0;"></div>
-  <?php endif; ?>
-  <div class="tc-shop__banner-inner">
-    <h2 class="tc-shop__banner-title"><?php echo esc_html( $page_title ); ?></h2>
-    <nav class="tc-breadcrumb tc-breadcrumb--centered" aria-label="Breadcrumb">
-      <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
-      <i class="bi bi-chevron-right"></i>
-      <?php if ( $category ) : ?>
-        <a href="<?php echo esc_url( titancart_shop_url() ); ?>">Shop</a>
-        <i class="bi bi-chevron-right"></i>
-        <span class="tc-breadcrumb__current"><?php echo esc_html( $category->name ); ?></span>
-      <?php elseif ( $tag ) : ?>
-        <a href="<?php echo esc_url( titancart_shop_url() ); ?>">Shop</a>
-        <i class="bi bi-chevron-right"></i>
-        <span class="tc-breadcrumb__current"><?php echo esc_html( sprintf( /* translators: %s = tag name */ __( 'Tag: %s', 'titancart-lite' ), $tag->name ) ); ?></span>
-      <?php elseif ( $active_filter ) : ?>
-        <a href="<?php echo esc_url( titancart_shop_url() ); ?>">Shop</a>
-        <i class="bi bi-chevron-right"></i>
-        <span class="tc-breadcrumb__current"><?php echo esc_html( $active_filter['title'] ); ?></span>
-      <?php else : ?>
-        <span class="tc-breadcrumb__current">Shop</span>
-      <?php endif; ?>
-    </nav>
-  </div>
-</section>
-<?php endif; ?>
 
 <div class="tc-shop" id="tc-shop-app"
      data-api="<?php echo esc_url( rest_url( 'titancart/v1/store' ) ); ?>"
@@ -214,8 +170,8 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
      data-total-pages="<?php echo (int) $params['total_pages']; ?>"
      style="--tc-grid-cols: <?php echo (int) $grid_columns; ?>">
 
-  <?php if ( ! $banner_is_theme ) : ?>
-  <!-- ═══ Page Header Banner (Plugin — inside container) ═══ -->
+  <?php if ( ! $_ph_rendered ) : ?>
+  <!-- ═══ Page Header Banner (Plugin — inside container; style "auto" on a non-TitanCart theme) ═══ -->
   <section class="tc-shop__banner">
     <div class="tc-shop__banner-inner">
       <h2 class="tc-shop__banner-title"><?php echo esc_html( $page_title ); ?></h2>

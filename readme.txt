@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.35
+Stable tag: 0.2.36
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,14 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.36 =
+* New: Settings > General > Page Header. Choose the storefront page header style: Automatic (what your theme did before), Hero (a full-width banner with an image, on any theme) or Compact (a slim breadcrumb strip). Set a default banner image, a dark-mode image, height, focal point, overlay and title alignment.
+* New: each storefront page (shop, product, cart, checkout, account, search, gift cards, order received) can use the default header, its own image and title, or no header at all.
+* New: each top-level category can have its own banner image; subcategories inherit it.
+* New: Thumbnails > "Convert new uploads to WebP" saves new JPEG and PNG uploads as WebP at your JPEG quality setting, dimensions unchanged.
+* Fixed: the dark-mode banner image is now swapped in when the storefront is in dark mode; the stylesheet rule that did this was missing.
+* Fixed: the page header on the cart and order-received pages now follows the same settings as every other page.
 
 = 0.2.35 =
 * Attributes: "Show in product comparison" now controls the compare table. Every attribute already in your store stays ticked by this update, so nothing disappears; untick an attribute to keep it out of the comparison.
@@ -277,6 +285,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.36 =
+Adds Settings > General > Page Header (hero or compact storefront headers, per-page and per-category banner images) and a "Convert new uploads to WebP" option. Nothing changes on your storefront until you choose a style. No table changes.
 
 = 0.2.35 =
 Recommended for every store: the compare table now follows "Show in product comparison" (attributes already in your store stay shown), a disabled attribute leaves the sidebar, and the price slider's Round To works. One data update, no table changes.

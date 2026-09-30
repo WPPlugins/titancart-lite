@@ -302,6 +302,43 @@ body.admin-bar .sticky-top {
 }
 .tc-breadcrumb--centered .bi { font-size: 10px; color: #b0b0b0; }
 
+/* ── 0.2.36 Page Header (Settings → General → Page Header) ──
+   PageHeader::render() emits --hero (full band, any theme) or --compact
+   (slim strip). --theme / --has-image above still style the hero. */
+.tc-shop__banner--hero { width: 100%; }
+.tc-shop__banner--hero .tc-shop__banner-title { margin: 0 0 8px; }
+.tc-shop__banner--left { justify-content: flex-start; text-align: left; }
+.tc-shop__banner--left .tc-shop__banner-inner { padding: 0 max(24px, calc((100% - 1280px) / 2)); width: 100%; }
+.tc-shop__banner--left .tc-breadcrumb--centered { justify-content: flex-start; }
+.tc-shop__banner--compact {
+    /* Breadcrumb trail only — no title. !important: theme presets (Prism)
+       style `.tc-shop__banner` with image + height at higher specificity. */
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 10px 24px !important;
+    background: transparent !important;
+    background-image: none !important;
+    border-bottom: 1px solid var(--tc-border, #e5e5e5);
+    justify-content: flex-start;
+    text-align: left;
+}
+.tc-shop__banner--compact::before,
+.tc-shop__banner--compact .tc-shop__banner-overlay,
+.tc-shop__banner--compact .tc-shop__banner-title { display: none !important; }
+/* Inner sits in the same column as the page content (--tc-container), left. */
+.tc-shop__banner--compact .tc-shop__banner-inner {
+    width: 100%;
+    max-width: var(--tc-container, 1280px);
+    margin: 0 auto;
+    padding: 0;
+}
+.tc-shop__banner--compact .tc-breadcrumb--centered { justify-content: flex-start; font-size: 12.5px; margin: 0; }
+.tc-shop__banner--compact .tc-breadcrumb a { color: var(--tc-muted, #737373); }
+.tc-shop__banner--compact .tc-breadcrumb__current { color: var(--tc-text, #0a0a0a); }
+/* Dark-mode banner image: the swap the templates always referenced but no
+   stylesheet ever shipped (found 0.2.36). */
+[data-theme="dark"] .tc-shop__banner--has-dark-image { background-image: var(--tc-banner-img-dark) !important; }
+
 /* ── Shop content wrapper ── */
 .tc-shop__content {
     max-width: var(--tc-container);

@@ -246,62 +246,28 @@ $_acct_section_label  = ! empty( $logged_in ) && $section !== 'dashboard'
     : '';
 ?>
 
-<?php if ( $_tc_is_theme ) :
-  $_b_cls = 'tc-shop__banner tc-shop__banner--theme';
-  $_b_sty = ''; $_b_ov = '';
-  $_b_img      = get_theme_mod( 'tct_shop_banner_image' );
-  $_b_img_dark = get_theme_mod( 'tct_shop_banner_image_dark' );
-  if ( $_b_img ) {
-      $_b_url      = wp_get_attachment_image_url( (int) $_b_img, 'full' );
-      $_b_url_dark = $_b_img_dark ? wp_get_attachment_image_url( (int) $_b_img_dark, 'full' ) : '';
-      if ( $_b_url ) {
-          $_b_pos = get_theme_mod( 'tct_shop_banner_position', 'center center' );
-          $_b_ht  = get_theme_mod( 'tct_shop_banner_height', 280 );
-          $_b_ov  = get_theme_mod( 'tct_shop_banner_overlay', 'rgba(0,0,0,0.45)' );
-          $_b_sty = sprintf( 'background-image:url(%s);background-size:cover;background-position:%s;height:%dpx;',
-              esc_url( $_b_url ), esc_attr( $_b_pos ), (int) $_b_ht );
-          $_b_cls .= ' tc-shop__banner--has-image';
-          // Dark-mode banner image: append --tc-banner-img-dark CSS variable
-          // and add the dark-image class. Pairs with the rule in shop.css
-          // (line ~264) that swaps background-image when [data-theme="dark"]
-          // is active. Inline style is required because the light URL is
-          // also inline — otherwise specificity wouldn't match. Mirrors the
-          // pattern in archive.php / single.php exactly so PDP, shop, and
-          // account pages share the same dark-banner customizer setting
-          // (tct_shop_banner_image_dark). Pattern #97 from S150 R3.
-          if ( $_b_url_dark ) {
-              $_b_sty .= sprintf( '--tc-banner-img-dark:url(%s);', esc_url( $_b_url_dark ) );
-              $_b_cls .= ' tc-shop__banner--has-dark-image';
-          }
-      }
-  }
+<?php
+// ── Page header (0.2.36: Storefront\PageHeader — Settings → General → Page Header).
+$_ph_crumbs = [ [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( '/' ) ] ];
+if ( $_acct_section_label ) {
+    $_ph_crumbs[] = [ 'label' => __( 'My Account', 'titancart-lite' ), 'url' => home_url( '/my-account/' ) ];
+    $_ph_crumbs[] = [ 'label' => $_acct_section_label ];
+} else {
+    $_ph_crumbs[] = [ 'label' => __( 'My Account', 'titancart-lite' ) ];
+}
+$_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
+    'page'   => 'account',
+    'title'  => __( 'My Account', 'titancart-lite' ),
+    'crumbs' => $_ph_crumbs,
+] );
 ?>
-<!-- ═══ Full-Width Page Header Banner (Theme) ═══ -->
-<section class="<?php echo esc_attr( $_b_cls ); ?>" style="<?php echo esc_attr( $_b_sty ); ?>">
-  <?php if ( $_b_ov ) : ?><div class="tc-shop__banner-overlay" style="background:<?php echo esc_attr( $_b_ov ); ?>;position:absolute;top:0;left:0;right:0;bottom:0;"></div><?php endif; ?>
-  <div class="tc-shop__banner-inner">
-    <h2 class="tc-shop__banner-title"><?php esc_html_e( 'My Account', 'titancart-lite' ); ?></h2>
-    <nav class="tc-breadcrumb tc-breadcrumb--centered">
-      <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
-      <i class="bi bi-chevron-right"></i>
-      <?php if ( $_acct_section_label ) : ?>
-        <a href="<?php echo esc_url( home_url( '/my-account/' ) ); ?>">My Account</a>
-        <i class="bi bi-chevron-right"></i>
-        <span class="tc-breadcrumb__current"><?php echo esc_html( $_acct_section_label ); ?></span>
-      <?php else : ?>
-        <span class="tc-breadcrumb__current">My Account</span>
-      <?php endif; ?>
-    </nav>
-  </div>
-</section>
-<?php endif; ?>
 
 <div id="tc-account" class="tc-account">
 
 <?php if ( empty( $logged_in ) ) : ?>
 <!-- ═══ LOGIN / REGISTER ═══ -->
 
-<?php if ( ! $_tc_is_theme ) : ?>
+<?php if ( ! $_ph_rendered ) : ?>
 <div class="tc-account__banner">
     <div class="tc-account__banner-inner">
         <h1 class="tc-account__banner-title"><?php esc_html_e( 'My Account', 'titancart-lite' ); ?></h1>
@@ -545,7 +511,7 @@ $_acct_section_label  = ! empty( $logged_in ) && $section !== 'dashboard'
 <?php else : ?>
 <!-- ═══ LOGGED-IN ACCOUNT ═══ -->
 
-<?php if ( ! $_tc_is_theme ) : ?>
+<?php if ( ! $_ph_rendered ) : ?>
 <div class="tc-account__banner">
     <div class="tc-account__banner-inner">
         <h1 class="tc-account__banner-title">My Account</h1>

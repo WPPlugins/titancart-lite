@@ -952,6 +952,7 @@ class SettingsController extends WP_REST_Controller {
                     'fields' => [
                         [ 'key' => 'image_max_file_size',    'label' => 'Image file size (MB)',                  'type' => 'number', 'default' => '',   'hint' => 'Maximum size of an uploaded image in megabytes. Leave empty or set to 0 to use the server settings (PHP upload_max_filesize). Enforced via ImageService::validate_upload_size() at every image upload endpoint before WordPress handles the upload.' ],
                         [ 'key' => 'jpeg_quality',           'label' => 'JPEG format quality (0-100)',          'type' => 'number', 'default' => '80', 'hint' => 'Compression quality for JPEG thumbnails. Lower = smaller files, faster loads, more visible compression. 80 is the WP default and a good balance. Applied via the jpeg_quality / wp_editor_set_quality filters across all thumbnail generation.' ],
+                        [ 'key' => 'convert_webp',           'label' => 'Convert new uploads to WebP',          'type' => 'checkbox', 'default' => '0', 'hint' => 'New JPEG/PNG uploads are saved as WebP at the JPEG quality above — smaller files, same dimensions. Existing images are not touched. Needs WebP support in PHP (GD); when unavailable, uploads are stored as-is.' ],
                     ],
                 ],
                 [
@@ -965,6 +966,142 @@ class SettingsController extends WP_REST_Controller {
                 ],
             ],
         ];
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // 6b — PAGE HEADER (0.2.36)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Settings → General → Page Header. Read by Storefront\PageHeader.
+     *
+     * Groups after the first two are DYNAMIC and collapsible (closed by
+     * default): one per storefront page, then one per category (tree order,
+     * indented by depth). Field keys: page_{slug}_* and cat_{id}_*. Keys for a
+     * deleted category simply stop being in the schema, so their rows are
+     * ignored on read and dropped from any later PUT.
+     *
+     * Schema extras used by the SPA (SettingsSubPage, 0.2.36):
+     *   group.collapsible / group.collapsed — accordion header, closed by default
+     *   group.badge                          — small label next to the title
+     *   field.show_if = { key => value | [values] } — hide unless another field matches
+     */
+    private static function schema_page_header(): array {
+        $positions = [];
+        foreach ( \TitanCart\Storefront\PageHeader::positions() as $v => $l ) {
+            $positions[] = [ 'value' => $v, 'label' => $l ];
+        }
+
+        $groups = [
+            [
+                'id'     => 'style',
+                'title'  => 'Style',
+                'fields' => [
+                    [ 'key' => 'style', 'label' => 'Page header style', 'type' => 'select', 'default' => 'auto',
+                      'options' => [
+                          [ 'value' => 'auto',    'label' => 'Automatic (full hero with a TitanCart theme, compact strip otherwise)' ],
+                          [ 'value' => 'hero',    'label' => 'Hero — full-width banner with image' ],
+                          [ 'value' => 'compact', 'label' => 'Compact — slim breadcrumb strip' ],
+                      ],
+                      'hint' => 'Applies to the shop, category, product, cart, checkout, account, search, gift card and order-received pages. "Automatic" keeps what your theme did before this setting existed.' ],
+                    [ 'key' => 'show_breadcrumb', 'label' => 'Show breadcrumb trail', 'type' => 'checkbox', 'default' => '1', 'hint' => 'Hero only — the compact strip is the breadcrumb trail.', 'show_if' => [ 'style' => [ 'auto', 'hero' ] ] ],
+                    [ 'key' => 'align', 'label' => 'Title alignment', 'type' => 'select', 'default' => 'center',
+                      'options' => [ [ 'value' => 'center', 'label' => 'Centered' ], [ 'value' => 'left', 'label' => 'Left' ] ],
+                      'show_if' => [ 'style' => [ 'auto', 'hero' ] ] ],
+                ],
+            ],
+            [
+                'id'     => 'hero',
+                'title'  => 'Hero Defaults',
+                'fields' => [
+                    [ 'key' => 'image',      'label' => 'Default banner image',   'type' => 'image', 'default' => '', 'hint' => 'Used on every page and category that has no image of its own. Recommended 1920×600 or larger. Leave blank for a solid band.' ],
+                    [ 'key' => 'image_dark', 'label' => 'Dark-mode banner image', 'type' => 'image', 'default' => '', 'hint' => 'Optional. Swapped in when the storefront is in dark mode; blank = same image.' ],
+                    [ 'key' => 'height',   'label' => 'Height (px)', 'type' => 'number', 'default' => '280', 'min' => 120, 'max' => 900, 'integer' => true ],
+                    [ 'key' => 'position', 'label' => 'Image focal point', 'type' => 'select', 'default' => 'center center', 'options' => $positions, 'hint' => 'Which part of the image stays visible when the banner is narrower than the photo.' ],
+                    [ 'key' => 'overlay_color',   'label' => 'Overlay colour',        'type' => 'color',  'default' => '#000000', 'hint' => 'Laid over the image so the title stays readable.' ],
+                    [ 'key' => 'overlay_opacity', 'label' => 'Overlay opacity (%)',   'type' => 'number', 'default' => '45', 'min' => 0, 'max' => 100, 'integer' => true ],
+                    [ 'key' => 'bg_color', 'label' => 'Band colour (no image)', 'type' => 'color', 'default' => '#1a1a2e', 'hint' => 'Background of the hero when no image is set.' ],
+                ],
+            ],
+        ];
+
+        // ── Per-page overrides ──
+        $mode_page = [
+            [ 'value' => 'default', 'label' => 'Use the default header' ],
+            [ 'value' => 'custom',  'label' => 'Custom image / title' ],
+            [ 'value' => 'hide',    'label' => 'No header on this page' ],
+        ];
+        foreach ( \TitanCart\Storefront\PageHeader::pages() as $slug => $label ) {
+            $groups[] = [
+                'id'          => 'page_' . $slug,
+                'title'       => $label,
+                'badge'       => 'Page',
+                'collapsible' => true,
+                'collapsed'   => true,
+                'fields'      => [
+                    [ 'key' => "page_{$slug}_mode",       'label' => 'Header',                 'type' => 'select', 'default' => 'default', 'options' => $mode_page ],
+                    [ 'key' => "page_{$slug}_title",      'label' => 'Title override',         'type' => 'text',   'default' => '', 'hint' => 'Blank = automatic title.', 'show_if' => [ "page_{$slug}_mode" => 'custom' ] ],
+                    [ 'key' => "page_{$slug}_image",      'label' => 'Banner image',           'type' => 'image',  'default' => '', 'show_if' => [ "page_{$slug}_mode" => 'custom' ] ],
+                    [ 'key' => "page_{$slug}_image_dark", 'label' => 'Dark-mode banner image', 'type' => 'image',  'default' => '', 'show_if' => [ "page_{$slug}_mode" => 'custom' ] ],
+                ],
+            ];
+        }
+
+        // ── Per-category overrides — TOP-LEVEL categories only (Sean, Sep 30):
+        // subcategories inherit their parent's header, so one image per top-level
+        // category covers the whole tree without a wall of pickers.
+        $mode_cat = [
+            [ 'value' => 'inherit', 'label' => 'Inherit (the Shop page header, then the default)' ],
+            [ 'value' => 'custom',  'label' => 'Custom image / title — subcategories inherit it' ],
+            [ 'value' => 'hide',    'label' => 'No header on this category or its subcategories' ],
+        ];
+        foreach ( self::top_level_categories() as $c ) {
+            $id = (int) $c['id'];
+            $groups[] = [
+                'id'          => 'cat_' . $id,
+                'title'       => $c['name'],
+                'badge'       => $c['status'] === 'active' ? 'Category' : 'Category · ' . $c['status'],
+                'collapsible' => true,
+                'collapsed'   => true,
+                'fields'      => [
+                    [ 'key' => "cat_{$id}_mode",       'label' => 'Header',                 'type' => 'select', 'default' => 'inherit', 'options' => $mode_cat ],
+                    [ 'key' => "cat_{$id}_title",      'label' => 'Title override',         'type' => 'text',   'default' => '', 'hint' => 'Blank = category name. Subcategories keep their own names.', 'show_if' => [ "cat_{$id}_mode" => 'custom' ] ],
+                    [ 'key' => "cat_{$id}_image",      'label' => 'Banner image',           'type' => 'image',  'default' => '', 'show_if' => [ "cat_{$id}_mode" => 'custom' ] ],
+                    [ 'key' => "cat_{$id}_image_dark", 'label' => 'Dark-mode banner image', 'type' => 'image',  'default' => '', 'show_if' => [ "cat_{$id}_mode" => 'custom' ] ],
+                ],
+            ];
+        }
+
+        return [
+            'section' => 'page_header',
+            'title'   => 'Page Header',
+            'groups'  => $groups,
+        ];
+    }
+
+    /** Top-level categories in admin drag order: [ id, name, status ]. */
+    private static function top_level_categories(): array {
+        $db   = titancart_db();
+        $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
+        try {
+            $rows = $db->getArray(
+                "SELECT c.id, c.status, COALESCE(NULLIF(ct.name,''), c.slug) AS name
+                 FROM {$db->table( 'categories' )} c
+                 LEFT JOIN {$db->table( 'category_translations' )} ct ON ct.category_id = c.id AND ct.language_code = ?s
+                 WHERE c.deleted_at IS NULL AND c.parent_id = 0
+                 ORDER BY c.position ASC, c.id ASC",
+                $lang
+            );
+        } catch ( \Throwable $e ) {
+            return [];
+        }
+        $out = [];
+        foreach ( (array) $rows as $r ) {
+            // Names are stored entity-encoded ("Home &amp; Garden"); the SPA
+            // prints the title as text, so decode once here.
+            $out[] = [ 'id' => (int) $r['id'], 'name' => html_entity_decode( (string) $r['name'], ENT_QUOTES, 'UTF-8' ), 'status' => (string) $r['status'] ];
+        }
+        return $out;
     }
 
     // ══════════════════════════════════════════════════════════════════════════

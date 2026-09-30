@@ -32,51 +32,22 @@ get_header();
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
 ?>
 
-<?php if ( $_tc_is_theme ) :
-  $_b_cls = 'tc-shop__banner tc-shop__banner--theme';
-  $_b_sty = ''; $_b_ov = '';
-  $_b_img      = get_theme_mod( 'tct_shop_banner_image' );
-  $_b_img_dark = get_theme_mod( 'tct_shop_banner_image_dark' );
-  if ( $_b_img ) {
-      $_b_url      = wp_get_attachment_image_url( (int) $_b_img, 'full' );
-      $_b_url_dark = $_b_img_dark ? wp_get_attachment_image_url( (int) $_b_img_dark, 'full' ) : '';
-      if ( $_b_url ) {
-          $_b_pos = get_theme_mod( 'tct_shop_banner_position', 'center center' );
-          $_b_ht  = get_theme_mod( 'tct_shop_banner_height', 280 );
-          $_b_ov  = get_theme_mod( 'tct_shop_banner_overlay', 'rgba(0,0,0,0.45)' );
-          $_b_sty = sprintf( 'background-image:url(%s);background-size:cover;background-position:%s;height:%dpx;',
-              esc_url( $_b_url ), esc_attr( $_b_pos ), (int) $_b_ht );
-          $_b_cls .= ' tc-shop__banner--has-image';
-          // Dark-mode banner image: append --tc-banner-img-dark CSS variable
-          // and add the dark-image class. Pairs with the rule in shop.css
-          // that swaps background-image when [data-theme="dark"] is active.
-          // Mirrors archive.php / single.php / dashboard.php exactly so all
-          // pages share the same dark-banner customizer setting
-          // (tct_shop_banner_image_dark). Pattern #97 from S150 R3.
-          if ( $_b_url_dark ) {
-              $_b_sty .= sprintf( '--tc-banner-img-dark:url(%s);', esc_url( $_b_url_dark ) );
-              $_b_cls .= ' tc-shop__banner--has-dark-image';
-          }
-      }
-  }
+<?php
+// ── Page header (0.2.36: Storefront\PageHeader — Settings → General → Page Header).
+// false = style "auto" on a non-TitanCart theme → the in-container strip below.
+$_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
+    'page'   => 'cart',
+    'title'  => __( 'Shopping Cart', 'titancart-lite' ),
+    'crumbs' => [
+        [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( '/' ) ],
+        [ 'label' => __( 'Shopping Cart', 'titancart-lite' ) ],
+    ],
+] );
 ?>
-<!-- ═══ Full-Width Page Header Banner (Theme) ═══ -->
-<section class="<?php echo esc_attr( $_b_cls ); ?>" style="<?php echo esc_attr( $_b_sty ); ?>">
-  <?php if ( $_b_ov ) : ?><div class="tc-shop__banner-overlay" style="background:<?php echo esc_attr( $_b_ov ); ?>;position:absolute;top:0;left:0;right:0;bottom:0;"></div><?php endif; ?>
-  <div class="tc-shop__banner-inner">
-    <h2 class="tc-shop__banner-title">Shopping Cart</h2>
-    <nav class="tc-breadcrumb tc-breadcrumb--centered">
-      <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
-      <i class="bi bi-chevron-right"></i>
-      <span class="tc-breadcrumb__current">Shopping Cart</span>
-    </nav>
-  </div>
-</section>
-<?php endif; ?>
 
 <div class="tc-cartpage" id="tc-cart">
 
-  <?php if ( ! $_tc_is_theme ) : ?>
+  <?php if ( ! $_ph_rendered ) : ?>
   <!-- ═══ Page Header (Plugin) ═══ -->
   <section class="tc-cartpage__header">
     <div class="tc-container">
