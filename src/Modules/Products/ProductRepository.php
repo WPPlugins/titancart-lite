@@ -263,11 +263,17 @@ class ProductRepository {
         }
 
         // Name search — joins translation table + search_words.
+        // S518 (B49): also finds a product by an attribute value typed on it
+        // (UPC, Manufacturer Part #, Weight) — see attribute_search_sql().
         if ( ! empty( $params['search'] ) ) {
-            $conditions[] = "(pt.name LIKE ?s OR p.sku LIKE ?s OR p.search_words LIKE ?s)";
+            $attr_sql     = self::attribute_search_sql( (string) $params['search'], '?s' );
+            $conditions[] = "(pt.name LIKE ?s OR p.sku LIKE ?s OR p.search_words LIKE ?s OR {$attr_sql['sql']})";
             $args[]       = '%' . $params['search'] . '%';
             $args[]       = '%' . $params['search'] . '%';
             $args[]       = '%' . $params['search'] . '%';
+            foreach ( $attr_sql['args'] as $attr_arg ) {
+                $args[] = $attr_arg;
+            }
         }
 
         // roadmap #15: collapse "display as a single product" groups to their
@@ -2118,6 +2124,39 @@ class ProductRepository {
     // ══════════════════════════════════════════════════════════════════════════
     // FEATURES
     // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * S518 (B49): the "keyword matches a typed attribute value" clause, shared
+     * by the product list search and the storefront typeahead.
+     *
+     * Only values a merchant TYPES on the product are searched: Text attributes
+     * (contains) and Number attributes (equal, and only when the keyword is a
+     * number). Variant-based attributes are left out on purpose — a Multiple
+     * Checkbox value is a list of variant ids, and "12" must not match it.
+     * Disabled attributes are not searched.
+     *
+     * @param string $term        The raw keyword.
+     * @param string $placeholder '?s' (tc_db) or '%s' (wpdb::prepare).
+     * @param string $alias       Alias of the products table in the outer query.
+     * @return array{sql:string,args:array<int,string>} args are in placeholder order;
+     *               LIKE args are NOT escaped here — the caller wraps as it does for the name.
+     */
+    public static function attribute_search_sql( string $term, string $placeholder = '?s', string $alias = 'p' ): array {
+        $db    = titancart_db();
+        $t_fv  = $db->table( 'product_feature_values' );
+        $t_f   = $db->table( 'product_features' );
+        $match = "( sf.type = 'T' AND ( sfv.value_str LIKE {$placeholder} OR sfv.value_text LIKE {$placeholder} ) )";
+        $args  = [ '%' . $term . '%', '%' . $term . '%' ];
+        if ( is_numeric( trim( $term ) ) ) {
+            $match .= " OR ( sf.type IN ('N','O') AND ( sfv.value_float = {$placeholder} OR sfv.value_int = {$placeholder} ) )";
+            $args[] = trim( $term );
+            $args[] = trim( $term );
+        }
+        return [
+            'sql'  => "EXISTS ( SELECT 1 FROM {$t_fv} sfv INNER JOIN {$t_f} sf ON sf.id = sfv.feature_id AND sf.status = 'active' WHERE sfv.product_id = {$alias}.id AND ( {$match} ) )",
+            'args' => $args,
+        ];
+    }
 
     /**
      * Get feature values assigned to a product.

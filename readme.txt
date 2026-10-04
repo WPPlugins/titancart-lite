@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.37
+Stable tag: 0.2.39
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,15 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.39 =
+* Changed: Products > Attributes. "List Display" is now a single "Show on product cards" switch. You choose which attributes appear on product cards; your theme decides how they look. Existing attributes keep what they showed before.
+* Changed: the "Size Pills" display type is now called "Text labels" in Attributes and in Product Filters. Nothing changes on the storefront.
+* Changed: Products > Product Filters only offers the display types that suit the attribute: Checkbox and Multiple checkbox attributes filter as checkboxes; other attributes as checkboxes or colour swatches; Text labels attributes can also filter as labels. A filter you already saved keeps its display type.
+
+= 0.2.38 =
+* New: product search also finds products by an attribute value typed on the product, such as a UPC or a Manufacturer Part #. Works in the storefront search and in Products in the admin. Text attributes match on any part of the value; Number attributes match the exact number.
+* New: storefront checkbox filters with more than 10 values show the first 10 with a "Show all" link and a search box, so long lists stay short. Ticked values always stay visible.
 
 = 0.2.37 =
 * Fixed: Products > Categories now shows a category's saved image when you reopen it. Before, the image box came back empty, and saving the category again removed the stored image. If you re-saved a category after giving it an image, set the image once more.
@@ -288,6 +297,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.39 =
+Attributes: "List Display" becomes a "Show on product cards" switch and "Size Pills" is renamed "Text labels". Existing attributes and filters keep working as saved. No table changes.
+
+= 0.2.38 =
+Product search now finds products by typed attribute values (UPC, part numbers), and long storefront checkbox filters get a search box and a "Show all" link. No table changes.
 
 = 0.2.37 =
 Fixes category images: the editor now shows the saved image, and re-saving a category no longer removes it.

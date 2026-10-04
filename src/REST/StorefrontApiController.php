@@ -152,6 +152,15 @@ class StorefrontApiController {
         // so it embeds directly in the prepare() string (it contains no % chars).
         $tc_single_excl = \TitanCart\Modules\Products\ProductRepository::single_group_exclusion_sql( 'p' );
 
+        // S518 (B49): a typed attribute value (UPC, Manufacturer Part #) finds the
+        // product too. The fragment's own values are bound as placeholders; the
+        // "contains" ones are swapped for the esc_like'd term used above.
+        $tc_attr      = \TitanCart\Modules\Products\ProductRepository::attribute_search_sql( $q, '%s', 'p' );
+        $tc_attr_sql  = $tc_attr['sql'];
+        $tc_attr_args = $tc_attr['args'];
+        $tc_attr_args[0] = $like;
+        $tc_attr_args[1] = $like;
+
         $rows = $wpdb->get_results( $wpdb->prepare( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- table names via $this->t() (constant-prefix builder); $tc_single_excl is an internally generated arg-free SQL fragment; user input bound via placeholders (esc_like'd LIKE terms).
             "SELECT p.id, p.slug, p.price, p.list_price, p.stock_status,
                     COALESCE(pt.name, '') AS name
@@ -162,12 +171,12 @@ class StorefrontApiController {
                AND p.status = 'active'
                AND p.parent_id = 0
                AND {$tc_single_excl}
-                AND (pt.name LIKE %s OR p.sku LIKE %s OR p.search_words LIKE %s)
+                AND (pt.name LIKE %s OR p.sku LIKE %s OR p.search_words LIKE %s OR {$tc_attr_sql})
              ORDER BY
                 CASE WHEN pt.name LIKE %s THEN 0 ELSE 1 END,
                 p.sales_count DESC
              LIMIT 6",
-            $lang, $like, $like, $like, $starts
+            ...array_merge( [ $lang, $like, $like, $like ], $tc_attr_args, [ $starts ] )
         ), ARRAY_A );
 
         // KI-21 / S283: batch-flag products that need a PDP selection (variation

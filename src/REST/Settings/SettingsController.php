@@ -96,6 +96,18 @@ class SettingsController extends WP_REST_Controller {
             }
         }
 
+        // S518 — let a theme or extension adjust what the FORM shows (never what
+        // is stored): e.g. a stored value the storefront already treats as
+        // "never edited" can be shown as the current default instead. Secrets
+        // were blanked above and stay blank.
+        $filtered = apply_filters( 'titancart_settings_form_values', $values, $section, $schema );
+        if ( is_array( $filtered ) ) {
+            foreach ( $secrets_set as $secret_key => $unused ) {
+                $filtered[ $secret_key ] = '';
+            }
+            $values = $filtered;
+        }
+
         return new WP_REST_Response( [
             'section'     => $section,
             'schema'      => $schema,

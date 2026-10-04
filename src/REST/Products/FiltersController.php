@@ -329,12 +329,25 @@ class FiltersController {
 
         foreach ( $features as $feat ) {
             // Set smart default display based on attribute's Display Type:
-            // E (Color Swatches) → color, T (Size Pills) → size_pills, else use filter_type or checkbox
-            $default = $feat['filter_type'] ?: 'checkbox';
+            // E (Color Swatches) → color, T (Text labels) → size_pills, else checkbox.
+            // S518: the attribute's `filter_type` is its product-card switch now,
+            // not a filter look — it no longer feeds this default.
+            $default = 'checkbox';
             if ( $feat['feature_type'] === 'E' ) {
                 $default = 'color';
             } elseif ( $feat['feature_type'] === 'T' ) {
                 $default = 'size_pills';
+            }
+
+            // S518: the looks a filter on this attribute may take follow its
+            // Display Type — a Checkbox / Multiple checkbox attribute filters as
+            // checkboxes only; Images, Dropdown and Color Swatches as checkboxes
+            // or colour swatches; Text labels may also draw as labels.
+            $looks = [ 'checkbox', 'color' ];
+            if ( in_array( $feat['feature_type'], [ 'C', 'M' ], true ) ) {
+                $looks = [ 'checkbox' ];
+            } elseif ( $feat['feature_type'] === 'T' ) {
+                $looks = [ 'checkbox', 'color', 'size_pills' ];
             }
 
             $sources[] = [
@@ -342,6 +355,7 @@ class FiltersController {
                 'label' => $feat['name'] ?: 'Attribute #' . $feat['id'],
                 'group' => 'Attributes',
                 'default_display' => $default,
+                'display_types'   => $looks,
             ];
         }
 

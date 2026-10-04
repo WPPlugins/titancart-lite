@@ -9671,8 +9671,8 @@
         // Display type + list display options depend on the selected purpose
         var STYLE_BY_PURPOSE = {
             filter:           [{ v:'S', l:'Dropdown' }, { v:'E', l:'Color Swatches' }, { v:'M', l:'Multiple checkbox' }, { v:'C', l:'Checkbox' }, { v:'T', l:'Text or number' }],
-            variation_split:  [{ v:'E', l:'Color Swatches' }, { v:'I', l:'Product Images' }, { v:'T', l:'Size Pills' }, { v:'S', l:'Dropdown' }],
-            variation_shared: [{ v:'E', l:'Color Swatches' }, { v:'I', l:'Product Images' }, { v:'T', l:'Size Pills' }, { v:'S', l:'Dropdown' }],
+            variation_split:  [{ v:'E', l:'Color Swatches' }, { v:'I', l:'Product Images' }, { v:'T', l:'Text labels' }, { v:'S', l:'Dropdown' }],
+            variation_shared: [{ v:'E', l:'Color Swatches' }, { v:'I', l:'Product Images' }, { v:'T', l:'Text labels' }, { v:'S', l:'Dropdown' }],
             brand:            [{ v:'E', l:'Brand' }],
             info:             [{ v:'T', l:'Text or number' }],
         };
@@ -9697,7 +9697,21 @@
 
         function getStyleOptions()  { return STYLE_BY_PURPOSE[form.purpose]  || []; }
         function getFilterOptions() { return FILTER_BY_PURPOSE[form.purpose] || []; }
-        var showFilterType = form.purpose !== 'info' && form.purpose !== 'brand';
+        // S518: List Display became one switch — "Show on product cards". WHICH
+        // attributes go on a card is the merchant's call; HOW they look is the
+        // theme's. The stored value keeps its three states so cards need no
+        // migration: 'none' = off; on = 'color' for a Color Swatches attribute
+        // (dots), else 'checkbox' (text). A row already saved as 'color' keeps it.
+        // The switch is offered only where cards honour it: never for Brand (cards
+        // show the brand their own way), and for a variation attribute only when
+        // it draws as colour dots — variation text values are not put on cards.
+        var isVariationPurpose = form.purpose === 'variation_split' || form.purpose === 'variation_shared';
+        var showFilterType = form.purpose !== 'brand' && (!isVariationPurpose || form.feature_type === 'E' || form.filter_type === 'color');
+        function cardDisplayForSave(f) {
+            if (f.filter_type === 'none') return 'none';
+            if (f.feature_type === 'E' && f.purpose !== 'brand') return 'color';
+            return f.filter_type === 'color' ? 'color' : 'checkbox';
+        }
 
         // ── Data loading ──
         function load() {
@@ -9764,9 +9778,10 @@
             if (!form.name.trim()) return;
             setSaving(true);
             var fid = editing ? (editing.feature_id || editing.id) : null;
+            var payload = Object.assign({}, form, { filter_type: cardDisplayForSave(form) });
             var req = fid
-                ? apiFetch('/product-features/' + fid, { method:'PUT',  body:form })
-                : apiFetch('/product-features',        { method:'POST', body:form });
+                ? apiFetch('/product-features/' + fid, { method:'PUT',  body:payload })
+                : apiFetch('/product-features',        { method:'POST', body:payload });
             req.then(function(d) {
                 var savedId = d.feature_id || d.id || fid;
                 // Save categories if we have a saved ID
@@ -9981,7 +9996,7 @@
             h(Card, { cardBg, borderColor, dark, pad:0 },
                 h('div', { style:{ display:'grid', gridTemplateColumns:cols, padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor } }),
-                    ['Attribute Name','Display','List Display','Purpose','Filter source','Status','Actions'].map(function(col) {
+                    ['Attribute Name','Display','Product Cards','Purpose','Filter source','Status','Actions'].map(function(col) {
                         return h('span', { key:col, style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
                     })
                 ),
@@ -9990,7 +10005,7 @@
                     sub:'Create product attributes like Color, Size, Brand, or Material to organize and filter your catalog.' }),
                 !loading && features.map(function(f, i) {
                     var purposeLabel = (PURPOSE_OPTIONS.find(function(p){ return p.v === f.purpose; }) || {}).l || f.purpose || '—';
-                    var listDisplayLabel = ({checkbox:'Text chip',color:'Color swatches',none:'Hidden'})[normalizeCardDisplay(f.filter_type)];
+                    var listDisplayLabel = ({checkbox:'Shown',color:'Shown (colour dots)',none:'Not shown'})[normalizeCardDisplay(f.filter_type)];
                     return h('div', { key:f.feature_id||f.id||i,
                         draggable:true,
                         onDragStart:function(){ handleDragStart(i); },
@@ -10093,12 +10108,12 @@
                                     )
                                 ),
                                 showFilterType && h('div', null,
-                                    h('label', { style:labelSty }, 'List Display *'),
-                                    h('p', { style:{ fontSize:11, color:mutedColor, marginBottom:S.sm } }, 'How this attribute appears on product cards in category and search results.'),
-                                    h('select', { value:form.filter_type,
-                                        onChange:function(e){ setForm(function(p){ return Object.assign({},p,{filter_type:e.target.value}); }); },
-                                        style:fs },
-                                        getFilterOptions().map(function(o) { return h('option', { key:o.v, value:o.v }, o.l); })
+                                    h('label', { style:labelSty }, 'Product Cards'),
+                                    h('p', { style:{ fontSize:11, color:mutedColor, marginBottom:S.sm } }, 'Show this attribute on product cards in category and search results. Your theme decides how it looks.'),
+                                    h('label', { style:{ display:'flex', alignItems:'center', gap:8, fontSize:13, cursor:'pointer', paddingTop:6 } },
+                                        h('input', { type:'checkbox', checked: form.filter_type !== 'none',
+                                            onChange:function(e){ var on = e.target.checked; setForm(function(p){ return Object.assign({},p,{filter_type: on ? (p.filter_type === 'color' ? 'color' : 'checkbox') : 'none'}); }); } }),
+                                        'Show on product cards'
                                     )
                                 )
                             ),
@@ -10366,7 +10381,7 @@
         const fs = fieldSty(dark, borderColor);
         const labelSty = { fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs, color:mutedColor };
 
-        var DISPLAY_LABELS = { checkbox:'Checkbox', slider:'Slider', color:'Color swatches', range:'Range (min–max)', size_pills:'Size pills' };
+        var DISPLAY_LABELS = { checkbox:'Checkbox', slider:'Slider', color:'Color swatches', range:'Range (min–max)', size_pills:'Text labels' };
 
         // ── Load ──
         function load() {
@@ -10471,6 +10486,18 @@
                 if (hasKids && isExp) result = result.concat(renderCatTree(node.children, depth+1));
             });
             return result;
+        }
+
+        // S518: which looks an attribute filter may take follows the attribute's
+        // Display Type (the server sends `display_types` with each source). A look
+        // this row already holds stays offered, so opening an old row never
+        // silently shows a different one.
+        var LOOK_LABELS = { checkbox:'Checkbox', color:'Color swatches', size_pills:'Text labels' };
+        function filterLooksFor(filterBy, current) {
+            var src   = sources.find(function(x){ return x.value === filterBy; });
+            var looks = (src && Array.isArray(src.display_types) && src.display_types.length) ? src.display_types.slice() : ['checkbox','color','size_pills'];
+            if (current && LOOK_LABELS[current] && looks.indexOf(current) === -1) looks.push(current);
+            return looks.map(function(v){ return { v:v, l:LOOK_LABELS[v] || v }; });
         }
 
         // Group sources for the dropdown
@@ -10591,7 +10618,7 @@
                                         (form.filter_by === 'price'
                                             ? [ { v:'slider', l:'Slider' }, { v:'range', l:'Range (min\u2013max)' } ]
                                             : (String(form.filter_by).indexOf('feature:') === 0
-                                                ? [ { v:'checkbox', l:'Checkbox' }, { v:'color', l:'Color swatches' }, { v:'size_pills', l:'Size pills' } ]
+                                                ? filterLooksFor(form.filter_by, form.display_type)
                                                 : [ { v:'checkbox', l:'Checkbox' } ])
                                         ).map(function(o) { return h('option', { key:o.v, value:o.v }, o.l); })
                                     )

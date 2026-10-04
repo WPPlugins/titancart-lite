@@ -43,6 +43,9 @@
     var currentOrder  = dsParts[1] || 'desc';
     var isLoading     = false;
     var FILTER_MODE   = new URLSearchParams(window.location.search).get('filter') || app.dataset.filter || '';
+    // S518 (B49): checkbox filters longer than this collapse behind "Show all (N)".
+    var LONG_LIST_LIMIT = 10;
+    var expandedLists   = {}; // filter key → true while its full list is open (survives re-renders)
     var SHOW_STOCK    = window.titancartConfig && window.titancartConfig.showStockCount;
     var SHOW_FILTER_COUNTS = window.titancartConfig && window.titancartConfig.showFilterCounts;
     var GUEST_POLICY  = (!window.titancartConfig || !window.titancartConfig.isLoggedIn) ? (window.titancartConfig && window.titancartConfig.allowShoppingGuest || 'allow') : 'allow';
@@ -324,14 +327,30 @@
             // ── Checkbox (default — for availability, brands, etc.) ──
             } else {
                 var active = filters[def.key] || [];
-                (def.options || []).forEach(function (opt) {
+                // S518 (B49): a long list shows its first LONG_LIST_LIMIT values behind
+                // a "Show all (N)" link, with a search box above it. A ticked value
+                // is never hidden. Short lists render exactly as before.
+                var opts   = def.options || [];
+                var isLong = opts.length > LONG_LIST_LIMIT;
+                var isAll  = !!expandedLists[def.key];
+                if (isLong) {
+                    html += '<div class="tc-filter-longlist' + (isAll ? ' tc-filter-longlist--all' : '') + '" data-longlist="' + esc(def.key) + '">';
+                    html += '<input type="search" class="tc-input tc-input--sm tc-filter-longlist__search" data-longlist-search placeholder="Search" aria-label="Search ' + esc(def.name) + '">';
+                }
+                opts.forEach(function (opt, idx) {
                     var checked = active.indexOf(String(opt.value)) > -1 ? ' checked' : '';
-                    html += '<label class="tc-filter-check">';
+                    var extra   = (isLong && idx >= LONG_LIST_LIMIT && !checked) ? ' tc-filter-check--extra' : '';
+                    html += '<label class="tc-filter-check' + extra + '">';
                     html += '<input type="checkbox" data-filter="' + esc(def.key) + '" value="' + esc(opt.value) + '"' + checked + '>';
                     html += '<span class="tc-filter-check__label">' + esc(opt.label) + '</span>';
                     if (SHOW_FILTER_COUNTS && opt.count != null) html += '<span class="tc-filter-check__count">(' + opt.count + ')</span>';
                     html += '</label>';
                 });
+                if (isLong) {
+                    html += '<div class="tc-filter-longlist__empty" hidden>No matches</div>';
+                    html += '<button type="button" class="tc-filter-longlist__toggle" data-longlist-toggle data-total="' + opts.length + '">' + (isAll ? 'Show less' : 'Show all (' + opts.length + ')') + '</button>';
+                    html += '</div>';
+                }
             }
 
             html += '</div>'; // close tc-filter-card__body
@@ -344,6 +363,36 @@
 
     /* Wire up all filter interaction events after rendering */
     function wireUpFilterEvents() {
+        // S518 (B49): long checkbox lists — "Show all (N)" / "Show less" + search.
+        filterBody.querySelectorAll('[data-longlist]').forEach(function (box) {
+            var key    = box.getAttribute('data-longlist');
+            var toggle = box.querySelector('[data-longlist-toggle]');
+            var search = box.querySelector('[data-longlist-search]');
+            var empty  = box.querySelector('.tc-filter-longlist__empty');
+            if (toggle) {
+                toggle.addEventListener('click', function () {
+                    var all = !box.classList.contains('tc-filter-longlist--all');
+                    box.classList.toggle('tc-filter-longlist--all', all);
+                    expandedLists[key] = all;
+                    toggle.textContent = all ? 'Show less' : 'Show all (' + toggle.getAttribute('data-total') + ')';
+                });
+            }
+            if (search) {
+                search.addEventListener('input', function () {
+                    var term  = search.value.trim().toLowerCase();
+                    var shown = 0;
+                    box.classList.toggle('tc-filter-longlist--searching', term !== '');
+                    box.querySelectorAll('.tc-filter-check').forEach(function (row) {
+                        var label = row.querySelector('.tc-filter-check__label');
+                        var hit   = term === '' || (label ? label.textContent.toLowerCase().indexOf(term) > -1 : false);
+                        row.classList.toggle('tc-filter-check--nomatch', !hit);
+                        if (hit) shown++;
+                    });
+                    if (empty) empty.hidden = !(term !== '' && shown === 0);
+                });
+            }
+        });
+
         // Collapse toggles
         filterBody.querySelectorAll('[data-collapse-toggle]').forEach(function (title) {
             title.addEventListener('click', function () {

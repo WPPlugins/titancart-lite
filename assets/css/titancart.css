@@ -4030,6 +4030,40 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
     flex-shrink: 0;
     margin-left: 4px;
 }
+/* S518 (B49): long checkbox filters — search box + "Show all (N)" */
+.tc-filter-longlist__search {
+    width: 100%;
+    margin-bottom: 6px;
+}
+.tc-filter-longlist .tc-filter-check--extra {
+    display: none;
+}
+.tc-filter-longlist--all .tc-filter-check--extra,
+.tc-filter-longlist--searching .tc-filter-check--extra {
+    display: flex;
+}
+.tc-filter-longlist .tc-filter-check--nomatch {
+    display: none;
+}
+.tc-filter-longlist--searching .tc-filter-longlist__toggle {
+    display: none;
+}
+.tc-filter-longlist__toggle {
+    margin-top: 4px;
+    padding: 4px 0;
+    background: none;
+    border: 0;
+    font-size: 13px;
+    color: var(--tc-accent);
+    text-decoration: underline;
+    cursor: pointer;
+}
+.tc-filter-longlist__empty {
+    padding: 6px 0;
+    font-size: 13px;
+    color: var(--tc-text-muted);
+}
+
 
 /* ══════════════════════════════════════════════════════════════════════════════
    SHOP LOADING OVERLAY
