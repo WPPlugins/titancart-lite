@@ -143,7 +143,7 @@ class CategoryRepository {
 
         $rows = $this->db->getArray(
             "SELECT c.id, c.parent_id, c.lft, c.rgt, c.depth, c.slug, c.position, c.status,
-                    c.age_restricted, c.age_limit,
+                    c.age_restricted, c.age_limit, c.image_id,
                     ct.name, ct.description, ct.meta_title, ct.meta_desc,
                     (SELECT COUNT(*) FROM {$pc_table} pc
                      INNER JOIN {$p_table} p2 ON p2.id = pc.product_id AND p2.status = 'active' AND p2.deleted_at IS NULL
@@ -182,7 +182,7 @@ class CategoryRepository {
         }
 
         $rows = $this->db->getArray(
-            "SELECT c.id, c.parent_id, c.depth, c.position, c.slug, c.status,
+            "SELECT c.id, c.parent_id, c.depth, c.position, c.slug, c.status, c.image_id,
                     ct.name
              FROM {$this->table} c
              LEFT JOIN {$this->trans_table} ct ON ct.category_id = c.id AND ct.language_code = ?s
