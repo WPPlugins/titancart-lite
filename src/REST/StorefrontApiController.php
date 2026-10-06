@@ -295,13 +295,18 @@ class StorefrontApiController {
             // attribute so an upgrading store's compare table does not empty.
             $feat_rows = $db->getArray(
                 "SELECT fv.product_id, ft.name AS feature_name, vt.name AS variant_name,
-                        fv.value_str, fv.value_text, fv.value_int, fv.value_float
+                        fv.value_str, fv.value_text, fv.value_int, fv.value_float,
+                        gt.name AS group_name
                  FROM {$tFV} fv
                  INNER JOIN {$tF} f ON f.id = fv.feature_id
                     AND f.compareable = 1 AND f.status = 'active'
                  LEFT JOIN {$tFT} ft ON ft.feature_id = fv.feature_id AND ft.language_code = 'en'
                  LEFT JOIN {$tFVT} vt ON vt.variant_id = fv.variant_id AND vt.language_code = 'en'
-                 WHERE fv.product_id IN (?a)",
+                 LEFT JOIN {$tF} g ON g.id = f.parent_id AND g.type = 'G'
+                 LEFT JOIN {$tFT} gt ON gt.feature_id = g.id AND gt.language_code = 'en'
+                 WHERE fv.product_id IN (?a)
+                   AND ( g.id IS NULL OR g.status = 'active' )
+                 ORDER BY ( g.id IS NOT NULL ), g.position, g.id, f.position, f.id",
                 $found_pids
             );
 
@@ -312,7 +317,9 @@ class StorefrontApiController {
                 if ( ! $val && $row['value_int'] !== null && $row['value_int'] !== '' ) $val = (string) $row['value_int'];
                 if ( ! $val && $row['value_float'] !== null && $row['value_float'] !== '' ) $val = (string) $row['value_float'];
                 if ( $nm && $val && isset( $map[ $pid ] ) ) {
-                    $map[ $pid ]['features'][] = [ 'name' => $nm, 'variant_name' => $val ];
+                    // B50 (S519): `group` = the attribute group's name ('' when ungrouped);
+                    // rows arrive ungrouped first, then group by group.
+                    $map[ $pid ]['features'][] = [ 'name' => $nm, 'variant_name' => $val, 'group' => (string) ( $row['group_name'] ?? '' ) ];
                 }
             }
         }

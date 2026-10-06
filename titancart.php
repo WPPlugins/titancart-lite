@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.39
+ * Version:     0.2.41
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.39' );
+define( 'TITANCART_VERSION',     '0.2.41' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -695,6 +695,79 @@ if ( ! function_exists( 'titancart_product_shared_variation_prices' ) ) {
         }
 
         return $cache[ $product_id ] = $map;
+    }
+}
+
+if ( ! function_exists( 'titancart_pdp_spec_blocks' ) ) {
+    /**
+     * The product page's read-only attribute list, split into blocks (B50, S519).
+     *
+     * One copy of the rules for core's product page (templates/product/specs.php)
+     * and for extension product pages that draw the list their own way: skip
+     * attributes set to hide on the product page, first non-empty value wins,
+     * several values of one attribute join into one row, rows without a value
+     * drop out. Attributes outside any group form the first block (no name);
+     * each attribute group follows as its own block, in group order. A disabled
+     * group's block is left out.
+     *
+     * @param  array $features Rows from ProductRepository::get_feature_values().
+     * @return array<int,array{group_id:int,name:string,description:string,rows:array<int,array{name:string,values:array<int,string>}>}>
+     */
+    function titancart_pdp_spec_blocks( array $features ): array {
+        $blocks = [];
+        $order  = [];
+        foreach ( $features as $feat ) {
+            if ( ! is_array( $feat ) ) continue;
+            if ( isset( $feat['show_on_pdp'] ) && (int) $feat['show_on_pdp'] === 0 ) continue;
+
+            $name = (string) ( $feat['feature_name'] ?? '' );
+            $val  = '';
+            if ( ! empty( $feat['variant_name'] ) ) {
+                $val = (string) $feat['variant_name'];
+            } elseif ( ! empty( $feat['value_str'] ) ) {
+                $val = (string) $feat['value_str'];
+            } elseif ( isset( $feat['value_int'] ) && $feat['value_int'] !== '' ) {
+                $val = (string) $feat['value_int'];
+            } elseif ( isset( $feat['value_float'] ) && $feat['value_float'] !== '' ) {
+                $val = (string) $feat['value_float'];
+            } elseif ( ! empty( $feat['value_date'] ) ) {
+                $val = (string) $feat['value_date'];
+            } elseif ( ! empty( $feat['value_text'] ) ) {
+                $val = (string) $feat['value_text'];
+            }
+            if ( $val === '' ) continue;
+
+            $gid = (int) ( $feat['group_id'] ?? 0 );
+            if ( $gid && ( $feat['group_status'] ?? 'active' ) !== 'active' ) continue;
+
+            if ( ! isset( $blocks[ $gid ] ) ) {
+                $blocks[ $gid ] = [
+                    'group_id'    => $gid,
+                    'name'        => $gid ? (string) ( $feat['group_name'] ?? '' ) : '',
+                    'description' => $gid ? (string) ( $feat['group_description'] ?? '' ) : '',
+                    'rows'        => [],
+                ];
+                // Ungrouped first, then groups by their position.
+                $order[ $gid ] = $gid ? [ 1, (int) ( $feat['group_position'] ?? 0 ), $gid ] : [ 0, 0, 0 ];
+            }
+            $key = (int) ( $feat['feature_id'] ?? 0 ) . ':' . $name;
+            if ( ! isset( $blocks[ $gid ]['rows'][ $key ] ) ) {
+                $blocks[ $gid ]['rows'][ $key ] = [ 'name' => $name, 'values' => [] ];
+            }
+            if ( ! in_array( $val, $blocks[ $gid ]['rows'][ $key ]['values'], true ) ) {
+                $blocks[ $gid ]['rows'][ $key ]['values'][] = $val;
+            }
+        }
+
+        uksort( $blocks, static function ( $a, $b ) use ( $order ) {
+            return $order[ $a ] <=> $order[ $b ];
+        } );
+        foreach ( $blocks as &$block ) {
+            $block['rows'] = array_values( $block['rows'] );
+        }
+        unset( $block );
+
+        return array_values( $blocks );
     }
 }
 

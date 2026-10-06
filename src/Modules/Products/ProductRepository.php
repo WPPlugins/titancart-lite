@@ -2176,17 +2176,25 @@ class ProductRepository {
                     ft.name AS feature_name, f.type AS feature_type, f.purpose AS feature_purpose,
                     f.show_on_pdp AS show_on_pdp, f.filter_type AS filter_type,
                     vt.name AS variant_name,
-                    fvar.color_hex AS color_hex
+                    fvar.color_hex AS color_hex,
+                    COALESCE(g.id, 0) AS group_id, gt.name AS group_name,
+                    gt.description AS group_description,
+                    g.position AS group_position, g.status AS group_status
              FROM {$this->t_feature_vals} fv
              INNER JOIN {$this->t_features} f ON f.id = fv.feature_id
              LEFT JOIN {$this->t_feature_trans} ft
                 ON ft.feature_id = fv.feature_id AND ft.language_code = ?s
+             LEFT JOIN {$this->t_features} g
+                ON g.id = f.parent_id AND g.type = 'G'
+             LEFT JOIN {$this->t_feature_trans} gt
+                ON gt.feature_id = g.id AND gt.language_code = ?s
              LEFT JOIN {$t_fvt} vt
                 ON vt.variant_id = fv.variant_id AND vt.language_code = ?s
              LEFT JOIN {$t_fvar} fvar
                 ON fvar.id = fv.variant_id
              WHERE fv.product_id = ?i
              ORDER BY f.position ASC, f.id ASC, " . FeatureValueOrder::clause( 'f', 'fvar', 'vt' ),
+            $lang,
             $lang,
             $lang,
             $product_id

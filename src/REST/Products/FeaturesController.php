@@ -172,11 +172,15 @@ class FeaturesController {
 
         $sql = "SELECT f.id, f.parent_id, f.type AS feature_type, f.filter_type, f.purpose, f.feature_code,
                        f.position, f.filterable, f.compareable, f.show_on_pdp, f.sort_mode, f.global_prices, f.status,
-                       ft.name, ft.description AS feature_description
+                       ft.name, ft.description AS feature_description, gt.name AS group_name
                 FROM {$this->t('product_features')} f
                 LEFT JOIN {$this->t('product_feature_translations')} ft
                    ON ft.feature_id = f.id AND ft.language_code = 'en'
-                WHERE 1=1";
+                LEFT JOIN {$this->t('product_features')} g
+                   ON g.id = f.parent_id AND g.type = 'G'
+                LEFT JOIN {$this->t('product_feature_translations')} gt
+                   ON gt.feature_id = g.id AND gt.language_code = 'en'
+                WHERE f.type != 'G'";
 
         $args = [];
         if ( $search !== '' ) {
@@ -223,9 +227,11 @@ class FeaturesController {
             return new WP_REST_Response( [ 'error' => 'Name required.' ], 400 );
         }
 
+        $type = \sanitize_text_field( $body['feature_type'] ?? $body['type'] ?? 'T' );
+
         $feature_id = $db->insert( 'product_features', [
-            'parent_id'   => (int) ( $body['parent_id'] ?? 0 ),
-            'type'        => \sanitize_text_field( $body['feature_type'] ?? $body['type'] ?? 'T' ),
+            'parent_id'   => $type === 'G' ? 0 : $this->valid_group_id( (int) ( $body['parent_id'] ?? 0 ) ),
+            'type'        => $type,
             'filter_type' => \sanitize_text_field( $body['filter_type'] ?? 'checkbox' ),
             'purpose'     => \sanitize_text_field( $body['purpose'] ?? 'filter' ),
             'feature_code'=> \sanitize_text_field( $body['feature_code'] ?? '' ),
@@ -245,6 +251,7 @@ class FeaturesController {
                 'name'          => $name,
                 'description'   => \sanitize_textarea_field( $body['feature_description'] ?? '' ),
             ] );
+            $this->sync_group( (int) $feature_id );
         }
 
         return new WP_REST_Response( $this->feature_row( $feature_id ) );
@@ -256,8 +263,14 @@ class FeaturesController {
         $body = $request->get_json_params();
         $db   = $this->db();
 
+        $current = $this->feature_row( $id );
+        if ( ! $current ) {
+            return new WP_REST_Response( [ 'error' => 'Not found.' ], 404 );
+        }
+        $is_group = ( $body['feature_type'] ?? $body['type'] ?? $current['feature_type'] ) === 'G';
+
         $update = [];
-        if ( isset( $body['parent_id'] ) )     $update['parent_id']   = (int) $body['parent_id'];
+        if ( isset( $body['parent_id'] ) )     $update['parent_id']   = $is_group ? 0 : $this->valid_group_id( (int) $body['parent_id'] );
         if ( isset( $body['feature_type'] ) || isset( $body['type'] ) )
             $update['type'] = \sanitize_text_field( $body['feature_type'] ?? $body['type'] );
         if ( isset( $body['filter_type'] ) )   $update['filter_type'] = \sanitize_text_field( $body['filter_type'] );
@@ -298,6 +311,8 @@ class FeaturesController {
             }
         }
 
+        $this->sync_group( $id );
+
         return new WP_REST_Response( $this->feature_row( $id ) );
     }
 
@@ -318,6 +333,8 @@ class FeaturesController {
         $db->delete( 'product_feature_translations', [ 'feature_id' => $id ] );
         $db->delete( 'product_feature_values',       [ 'feature_id' => $id ] );
         $db->delete( 'product_feature_categories',   [ 'feature_id' => $id ] );
+        // B50 (S519): deleting a group ungroups its attributes — they are kept.
+        $db->update( 'product_features', [ 'parent_id' => 0 ], [ 'parent_id' => $id ] );
         $db->delete( 'product_features',             [ 'id'         => $id ] );
 
         // KI-124 (S478): variation groups built on this attribute lose the axis;
@@ -648,6 +665,13 @@ class FeaturesController {
         $category_ids = array_map( 'intval', $body['category_ids'] ?? [] );
         $db           = $this->db();
 
+        // B50 (S519): an attribute inside a group uses the group's categories —
+        // its own list is not editable while it is a member.
+        $row = $this->feature_row( $feature_id );
+        if ( $row && $row['feature_type'] !== 'G' && $this->valid_group_id( (int) $row['parent_id'] ) ) {
+            return $this->get_categories( $request );
+        }
+
         // Replace.
         $db->delete( 'product_feature_categories', [ 'feature_id' => $feature_id ] );
         foreach ( $category_ids as $cid ) {
@@ -657,23 +681,114 @@ class FeaturesController {
             ] );
         }
 
+        $this->sync_group( $feature_id );
+
         return $this->get_categories( $request );
     }
 
     // ── Groups ────────────────────────────────────────────────────────────────
 
-    /** GET /product-features/groups */
+    /**
+     * GET /product-features/groups
+     *
+     * B50 (S519): each group with what the Attribute Groups page lists —
+     * its attributes and its categories (none = all categories).
+     */
     public function get_groups( WP_REST_Request $request ): WP_REST_Response {
         $db = $this->db();
         $rows = $db->getArray(
-            "SELECT f.id, ft.name
+            "SELECT f.id, f.position, f.show_on_pdp, f.status,
+                    ft.name, ft.description AS feature_description
              FROM {$this->t('product_features')} f
              LEFT JOIN {$this->t('product_feature_translations')} ft
                 ON ft.feature_id = f.id AND ft.language_code = 'en'
              WHERE f.type = 'G'
              ORDER BY f.position ASC, f.id ASC"
         );
+        foreach ( $rows as &$r ) {
+            $r['feature_id']   = (int) $r['id'];
+            $r['feature_type'] = 'G';
+            $r['members']      = $db->getColumn(
+                "SELECT ft.name
+                 FROM {$this->t('product_features')} f
+                 LEFT JOIN {$this->t('product_feature_translations')} ft
+                    ON ft.feature_id = f.id AND ft.language_code = 'en'
+                 WHERE f.parent_id = ?i AND f.type != 'G'
+                 ORDER BY f.position ASC, f.id ASC",
+                $r['id']
+            );
+            $r['categories']   = $db->getColumn(
+                "SELECT ct.name
+                 FROM {$this->t('product_feature_categories')} fc
+                 LEFT JOIN {$this->t('category_translations')} ct
+                    ON ct.category_id = fc.category_id AND ct.language_code = 'en'
+                 WHERE fc.feature_id = ?i
+                 ORDER BY ct.name ASC",
+                $r['id']
+            );
+        }
+        unset( $r );
         return new WP_REST_Response( $rows );
+    }
+
+    /** The id when it names an existing group, else 0 (ungrouped). */
+    private function valid_group_id( int $id ): int {
+        if ( $id <= 0 ) return 0;
+        return (int) $this->db()->getField(
+            "SELECT id FROM {$this->t('product_features')} WHERE id = ?i AND type = 'G'",
+            $id
+        );
+    }
+
+    /**
+     * B50 (S519): keep a group and its attributes in step, after either is saved.
+     *
+     * An attribute inside a group takes the group's categories, and is shown on
+     * the product page when the group's "Show on the Attributes tab" is ticked
+     * (unticked leaves each attribute's own setting alone). Called with a group
+     * id it pushes to every member; with a member id it pulls from its group.
+     */
+    private function sync_group( int $id ): void {
+        $db  = $this->db();
+        $row = $db->getRow(
+            "SELECT id, parent_id, type FROM {$this->t('product_features')} WHERE id = ?i",
+            $id
+        );
+        if ( ! $row ) return;
+
+        if ( $row['type'] === 'G' ) {
+            $group_id = (int) $row['id'];
+            $members  = array_map( 'intval', $db->getColumn(
+                "SELECT id FROM {$this->t('product_features')} WHERE parent_id = ?i AND type != 'G'",
+                $group_id
+            ) );
+        } else {
+            $group_id = $this->valid_group_id( (int) $row['parent_id'] );
+            $members  = [ (int) $row['id'] ];
+        }
+        if ( ! $group_id || ! $members ) return;
+
+        $show    = (int) $db->getField(
+            "SELECT show_on_pdp FROM {$this->t('product_features')} WHERE id = ?i",
+            $group_id
+        );
+        $cat_ids = array_map( 'intval', $db->getColumn(
+            "SELECT category_id FROM {$this->t('product_feature_categories')} WHERE feature_id = ?i",
+            $group_id
+        ) );
+
+        foreach ( $members as $member_id ) {
+            if ( $show ) {
+                $db->update( 'product_features', [ 'show_on_pdp' => 1 ], [ 'id' => $member_id ] );
+            }
+            $db->delete( 'product_feature_categories', [ 'feature_id' => $member_id ] );
+            foreach ( $cat_ids as $cid ) {
+                $db->insert( 'product_feature_categories', [
+                    'feature_id'  => $member_id,
+                    'category_id' => $cid,
+                ] );
+            }
+        }
     }
 
     // ── Permission ────────────────────────────────────────────────────────────

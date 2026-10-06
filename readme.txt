@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.39
+Stable tag: 0.2.41
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.41 =
+* Changed: the product page's Attributes tab has a lighter look. Each attribute is its name, a dotted line and its value, without the grey name box, row lines or hover highlight.
+
+= 0.2.40 =
+* New: attribute groups. Products > Attributes > Attribute Groups lets you create a group such as Specifications or Dimensions, and each attribute has a Group field. On the product page the Attributes tab lists ungrouped attributes first, then each group under its own heading; product comparison shows the same headings. A group can set the categories for all of its attributes and can show them all on the product page with one tick. Deleting a group keeps its attributes. Stores without groups look exactly as before.
 
 = 0.2.39 =
 * Changed: Products > Attributes. "List Display" is now a single "Show on product cards" switch. You choose which attributes appear on product cards; your theme decides how they look. Existing attributes keep what they showed before.
@@ -297,6 +303,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.41 =
+Lighter styling for the product page's Attributes tab. No table changes.
+
+= 0.2.40 =
+Attribute groups: organise attributes under headings on the product page and in product comparison. Optional; nothing changes until you create a group. No table changes.
 
 = 0.2.39 =
 Attributes: "List Display" becomes a "Show on product cards" switch and "Size Pills" is renamed "Text labels". Existing attributes and filters keep working as saved. No table changes.

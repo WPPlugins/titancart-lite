@@ -194,12 +194,13 @@
     function renderComparison(products, container) {
         // Build attribute rows. Collect all unique attribute names across products.
         var attrMap = {};  // { 'Color': [ 'Black', 'Red', null, 'Blue' ] }
+        var attrGroup = {}; // { 'Color': 'Appearance' } — attribute group name, '' when ungrouped
         products.forEach(function (p, i) {
             var feats = p.features || p.attributes || [];
             feats.forEach(function (f) {
                 var name = f.name || f.feature_name || '';
                 if (!name) return;
-                if (!attrMap[name]) attrMap[name] = new Array(products.length).fill('—');
+                if (!attrMap[name]) { attrMap[name] = new Array(products.length).fill('—'); attrGroup[name] = f.group || ''; }
                 var val = f.variant_name || f.value_str || f.value_text || '';
                 if (f.value_int !== undefined && f.value_int !== null && f.value_int !== '') val = String(f.value_int);
                 if (f.value_float !== undefined && f.value_float !== null && f.value_float !== '') val = String(f.value_float);
@@ -255,12 +256,25 @@
         html += '</tr>';
 
         // Attribute rows.
+        // Ungrouped attributes first, then each attribute group under its
+        // own heading row (groups in the order the server sent them).
+        var groupOrder = [''];
         Object.keys(attrMap).forEach(function (name) {
-            html += '<tr><td class="tc-compare-table__label">' + esc(name) + '</td>';
-            attrMap[name].forEach(function (val) {
-                html += '<td>' + esc(val) + '</td>';
+            if (groupOrder.indexOf(attrGroup[name]) === -1) groupOrder.push(attrGroup[name]);
+        });
+        groupOrder.forEach(function (group) {
+            var names = Object.keys(attrMap).filter(function (name) { return attrGroup[name] === group; });
+            if (!names.length) return;
+            if (group) {
+                html += '<tr><td class="tc-compare-table__group" colspan="' + (products.length + 1) + '">' + esc(group) + '</td></tr>';
+            }
+            names.forEach(function (name) {
+                html += '<tr><td class="tc-compare-table__label">' + esc(name) + '</td>';
+                attrMap[name].forEach(function (val) {
+                    html += '<td>' + esc(val) + '</td>';
+                });
+                html += '</tr>';
             });
-            html += '</tr>';
         });
 
         html += '</tbody></table></div>';

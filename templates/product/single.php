@@ -303,16 +303,9 @@ if ( $age_verification_on ) {
 // attribute like Color Family) is excluded from the PDP entirely —
 // it has no role on the product page even when it carries a value.
 // Default 1 (column absent / NULL) keeps every legacy feature visible.
-$spec_features = array_filter( $features, function( $f ) {
-    if ( isset( $f['show_on_pdp'] ) && (int) $f['show_on_pdp'] === 0 ) {
-        return false;
-    }
-    $has_val = ! empty( $f['variant_name'] ) || ! empty( $f['value_str'] ) || ! empty( $f['value_text'] )
-        || ( isset( $f['value_int'] ) && $f['value_int'] !== '' && $f['value_int'] !== null )
-        || ( isset( $f['value_float'] ) && $f['value_float'] !== '' && $f['value_float'] !== null )
-        || ! empty( $f['value_date'] );
-    return $has_val;
-} );
+// B50 (S519): the rules live in titancart_pdp_spec_blocks() — one block
+// per attribute group — and product/specs.php draws them.
+$spec_blocks = titancart_pdp_spec_blocks( $features );
 
 // ── Weight conversion ──
 // Product stores weight in its own weight_unit (kg/g/lb/oz).
@@ -379,7 +372,7 @@ foreach ( $resolved_tabs as $_rt ) {
         // Attributes hides when there's no spec data. Description and
         // Reviews always show when active — they have empty-state UI
         // inside the panel itself.
-        if ( $_tk === 'attributes' && empty( $spec_features ) && ! $_has_physical ) continue;
+        if ( $_tk === 'attributes' && empty( $spec_blocks ) && ! $_has_physical ) continue;
     } elseif ( $_tt === 'sizing_chart' ) {
         if ( ! $sizing ) continue;
     } elseif ( $_tt === 'richtext' ) {
@@ -413,7 +406,7 @@ if ( empty( $tabs ) ) {
     if ( $sizing ) {
         $tabs[] = [ 'key' => 'sizing_chart', 'label' => 'Sizing Chart', 'type' => 'sizing_chart', 'content' => '', 'template' => '', 'id' => 0 ];
     }
-    if ( ! empty( $spec_features ) || $_has_physical ) {
+    if ( ! empty( $spec_blocks ) || $_has_physical ) {
         $tabs[] = [ 'key' => 'attributes', 'label' => 'Specifications', 'type' => 'builtin', 'content' => '', 'template' => '', 'id' => 0 ];
     }
 }
@@ -1214,62 +1207,28 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
           <?php endif; ?>
 
         <?php elseif ( $_tt === 'builtin' && $_tk === 'attributes' ) : ?>
-          <table class="tc-features-table">
-            <tbody>
-              <?php
-                // Group feature values by feature_name so multi-value attributes
-                // (e.g. Color: Black, Pink, Cream) show as one row.
-                // Iterate $spec_features (not $features) so the show_on_pdp = 0
-                // gate + has-value filter applied above govern the rendered table
-                // identically to the tab-visibility check — a hidden attribute
-                // (e.g. Color Family) never appears even when the tab is shown for
-                // other spec data or physical dimensions.
-                $grouped_specs = [];
-                foreach ( $spec_features as $feat ) {
-                    $val = '';
-                    if ( ! empty( $feat['variant_name'] ) ) {
-                        $val = $feat['variant_name'];
-                    } elseif ( ! empty( $feat['value_str'] ) ) {
-                        $val = $feat['value_str'];
-                    } elseif ( $feat['value_int'] !== null && $feat['value_int'] !== '' ) {
-                        $val = $feat['value_int'];
-                    } elseif ( $feat['value_float'] !== null && $feat['value_float'] !== '' ) {
-                        $val = $feat['value_float'];
-                    } elseif ( ! empty( $feat['value_date'] ) ) {
-                        $val = $feat['value_date'];
-                    } elseif ( ! empty( $feat['value_text'] ) ) {
-                        $val = $feat['value_text'];
-                    }
-                    if ( $val === '' && empty( $feat['variant_id'] ) ) continue;
-
-                    $fname = $feat['feature_name'] ?? '';
-                    $fid   = $feat['feature_id'] ?? 0;
-                    $skey  = $fid . ':' . $fname;
-                    if ( ! isset( $grouped_specs[ $skey ] ) ) {
-                        $grouped_specs[ $skey ] = [ 'name' => $fname, 'values' => [] ];
-                    }
-                    if ( $val !== '' && ! in_array( $val, $grouped_specs[ $skey ]['values'], true ) ) {
-                        $grouped_specs[ $skey ]['values'][] = $val;
-                    }
-                }
-                foreach ( $grouped_specs as $spec ) :
-                    if ( empty( $spec['values'] ) ) continue;
-              ?>
-                <tr><th><?php echo esc_html( $spec['name'] ); ?></th><td><?php echo esc_html( implode( ', ', $spec['values'] ) ); ?></td></tr>
-              <?php endforeach; ?>
-              <?php if ( $_p_weight > 0 ) : ?>
-                <tr><th><?php esc_html_e( 'Weight', 'titancart-lite' ); ?></th><td><?php echo esc_html( rtrim( rtrim( number_format( $_p_weight, 2 ), '0' ), '.' ) . ' ' . $_display_w_sym ); ?></td></tr>
-              <?php endif; ?>
-              <?php if ( $_p_length > 0 || $_p_width > 0 || $_p_height > 0 ) :
-                $_dims = [];
-                if ( $_p_length > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_length, 2 ), '0' ), '.' );
-                if ( $_p_width  > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_width,  2 ), '0' ), '.' );
-                if ( $_p_height > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_height, 2 ), '0' ), '.' );
-              ?>
-                <tr><th><?php esc_html_e( 'Dimensions', 'titancart-lite' ); ?></th><td><?php echo esc_html( implode( ' × ', $_dims ) . ' ' . $_display_dim ); ?></td></tr>
-              <?php endif; ?>
-            </tbody>
-          </table>
+          <?php
+          // B50 (S519): markup lives in product/specs.php (blocks per attribute
+          // group). Weight and dimensions ride along as extra ungrouped rows.
+          $_spec_extra = [];
+          if ( $_p_weight > 0 ) {
+              $_spec_extra[] = [
+                  'name'  => __( 'Weight', 'titancart-lite' ),
+                  'value' => rtrim( rtrim( number_format( $_p_weight, 2 ), '0' ), '.' ) . ' ' . $_display_w_sym,
+              ];
+          }
+          if ( $_p_length > 0 || $_p_width > 0 || $_p_height > 0 ) {
+              $_dims = [];
+              if ( $_p_length > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_length, 2 ), '0' ), '.' );
+              if ( $_p_width  > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_width,  2 ), '0' ), '.' );
+              if ( $_p_height > 0 ) $_dims[] = rtrim( rtrim( number_format( $_p_height, 2 ), '0' ), '.' );
+              $_spec_extra[] = [
+                  'name'  => __( 'Dimensions', 'titancart-lite' ),
+                  'value' => implode( ' × ', $_dims ) . ' ' . $_display_dim,
+              ];
+          }
+          \TitanCart\Storefront\TemplateLoader::get_template( 'product/specs.php', [ 'blocks' => $spec_blocks, 'extra_rows' => $_spec_extra ] );
+          ?>
 
         <?php elseif ( $_tt === 'richtext' ) : ?>
           <?php echo wp_kses_post( (string) $_t['content'] ); ?>

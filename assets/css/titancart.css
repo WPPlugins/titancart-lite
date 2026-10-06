@@ -2877,10 +2877,16 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
 
 /* ── Shared features table ── */
 .tc-features-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-.tc-features-table th, .tc-features-table td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--tc-border); }
-.tc-features-table th { font-weight: 500; color: var(--tc-text-muted); width: 35%; background: var(--tc-bg-subtle); }
-.tc-features-table td { color: var(--tc-text); }
-.tc-features-table tbody tr:hover { background: var(--tc-bg-hover); }
+/* S519: name · dotted leader · value — no fills, borders or hover. */
+.tc-features-table tbody { display: block; }
+.tc-features-table tr { display: flex; align-items: baseline; padding: 6px 0; }
+.tc-features-table th { display: flex; align-items: baseline; flex: 0 0 45%; min-width: 0; padding: 0; text-align: left; font-weight: 400; color: var(--tc-text-muted); }
+.tc-features-table th::after { content: ''; flex: 1; min-width: 12px; margin: 0 10px 0 6px; border-bottom: 1px dotted var(--tc-border); }
+.tc-features-table td { flex: 1; min-width: 0; padding: 0; text-align: left; color: var(--tc-text); overflow-wrap: anywhere; }
+/* Attribute groups (B50): one block per group, side by side, tops level. */
+.tc-specs--grouped { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px 32px; align-items: start; }
+.tc-specs__heading { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--tc-text); }
+.tc-specs__desc { margin: 0 0 8px; font-size: 13px; color: var(--tc-text-muted); }
 
 /* ══════════════════════════════════════════════════════════════════════════════
    PDP — BUNDLES WIDGET ("Buy Together" — S126)
@@ -6020,6 +6026,7 @@ body.titancart-gift-cards-page .main-content > .container {
     min-width: 180px;
 }
 .tc-compare-table thead th { border-bottom: 2px solid var(--tc-border, #e5e5e5); }
+.tc-compare-table tbody td.tc-compare-table__group { text-align: left; font-weight: 600; font-size: 14px; padding-top: 18px; background: var(--tc-bg-subtle, #fafafa); }
 .tc-compare-table__label {
     font-weight: 600;
     color: var(--tc-muted, #737373);

@@ -9628,6 +9628,10 @@
         const [features, setFeatures] = useState([]);
         const [loading,  setLoading]  = useState(true);
         const [search,   setSearch]   = useState('');
+        // B50 (S519): attribute groups — their own list (view 'groups'), the
+        // same modal with form.feature_type 'G'.
+        const [groups,   setGroups]   = useState([]);
+        const [view,     setView]     = useState('attributes');
 
         // Modal state
         const [showModal,  setShowModal]  = useState(false);
@@ -9722,13 +9726,32 @@
                 setFeatures(Array.isArray(d) ? d : []);
                 setLoading(false);
             }).catch(function(){ setLoading(false); });
+            apiFetch('/product-features/groups').then(function(d) {
+                setGroups(Array.isArray(d) ? d : []);
+            }).catch(function(){});
         }
         useEffect(load, [search]);
-        // S515 (B45): the "All Groups / Ungrouped" toolbar select and the modal's
-        // "Group" select were removed — nothing can create a group (type G is not
-        // offered by any purpose) and no storefront surface reads parent_id.
-        // The schema, the /product-features/groups route and parent_id stay, so
-        // a real attribute-groups build (queued) is additive.
+        // B50 (S519): groups are built for real (S515/B45 had removed the two
+        // dead dropdowns). A group is a container: it has its own page, an
+        // attribute joins one through the "Group" select, and the product
+        // page + compare table print the group's name over its attributes.
+        function openNewGroup() {
+            setEditing(null);
+            setForm({ name:'', feature_type:'G', position:0, feature_description:'', status:'active', show_on_pdp:false });
+            setVariants([]); setFeatCats([]); setModalTab('general'); setShowModal(true);
+        }
+        function openEditGroup(g) {
+            setEditing(g);
+            setForm({ name: g.name||'', feature_type:'G', position: parseInt(g.position)||0,
+                feature_description: g.feature_description||'',
+                status: g.status === 'disabled' ? 'disabled' : 'active',
+                show_on_pdp: !!parseInt(g.show_on_pdp) });
+            setVariants([]); setModalTab('general'); setShowModal(true);
+            setCatLoading(true);
+            apiFetch('/product-features/' + g.id + '/categories').then(function(d) {
+                setFeatCats((Array.isArray(d) ? d : []).map(function(c){ return Number(c.category_id); })); setCatLoading(false);
+            }).catch(function(){ setCatLoading(false); });
+        }
 
         // ── Modal open/close ──
         function openNew() {
@@ -9778,18 +9801,24 @@
             if (!form.name.trim()) return;
             setSaving(true);
             var fid = editing ? (editing.feature_id || editing.id) : null;
-            var payload = Object.assign({}, form, { filter_type: cardDisplayForSave(form) });
+            var payload = form.feature_type === 'G'
+                ? { name: form.name, feature_type:'G', position: parseInt(form.position)||0,
+                    feature_description: form.feature_description||'', status: form.status,
+                    show_on_pdp: !!form.show_on_pdp, parent_id:0, purpose:'info', filter_type:'none',
+                    filterable:false, compareable:false }
+                : Object.assign({}, form, { filter_type: cardDisplayForSave(form) });
             var req = fid
                 ? apiFetch('/product-features/' + fid, { method:'PUT',  body:payload })
                 : apiFetch('/product-features',        { method:'POST', body:payload });
             req.then(function(d) {
                 var savedId = d.feature_id || d.id || fid;
-                // Save categories if we have a saved ID
-                if (savedId) {
-                    apiFetch('/product-features/' + savedId + '/categories', {
-                        method:'POST', body:{ category_ids: featCats }
-                    }).catch(function(){});
-                }
+                // An attribute inside a group uses the group's categories (the
+                // server copies them); everything else saves its own list.
+                if (!savedId || (form.feature_type !== 'G' && parseInt(form.parent_id) > 0)) return null;
+                return apiFetch('/product-features/' + savedId + '/categories', {
+                    method:'POST', body:{ category_ids: featCats }
+                }).catch(function(){});
+            }).then(function() {
                 setSaving(false); setShowModal(false); load();
             }).catch(function(){ setSaving(false); });
         }
@@ -9797,6 +9826,10 @@
         function del(f) {
             if (!confirm('Delete attribute "' + f.name + '"? This removes it from all products.')) return;
             apiFetch('/product-features/' + (f.feature_id||f.id), { method:'DELETE' }).then(load);
+        }
+        function delGroup(g) {
+            if (!confirm('Delete group "' + g.name + '"? Its attributes are kept and become ungrouped.')) return;
+            apiFetch('/product-features/' + g.id, { method:'DELETE' }).then(load);
         }
 
         // ── Variant helpers ──
@@ -9948,12 +9981,15 @@
         }
 
         // Derived — Choices tab shows for all purposes except Additional specs
-        var hasChoices = form.purpose !== 'info';
+        var isGroup = form.feature_type === 'G';
+        var hasChoices = !isGroup && form.purpose !== 'info';
+        // An attribute inside a group has no Categories tab — the group's apply.
+        var inGroup = !isGroup && parseInt(form.parent_id) > 0;
 
         // ── Modal tabs ──
         var MODAL_TABS = [{ v:'general', l:'General' }];
         if (hasChoices) MODAL_TABS.push({ v:'choices', l:'Choices' });
-        MODAL_TABS.push({ v:'categories', l:'Categories' });
+        if (!inGroup) MODAL_TABS.push({ v:'categories', l:'Categories' });
         // Auto-reset if current tab no longer exists
         if (!MODAL_TABS.some(function(t){ return t.v === modalTab; }) && modalTab !== 'general') {
             // Can't call setModalTab during render, so guard at render level
@@ -9961,7 +9997,8 @@
         var activeModalTab = MODAL_TABS.some(function(t){ return t.v === modalTab; }) ? modalTab : 'general';
 
         // ── Render ──
-        var cols = '28px 1.5fr 1fr 1fr 1.2fr 0.6fr 0.6fr 0.8fr';
+        var cols = '28px 1.5fr 1fr 1fr 1fr 1.2fr 0.6fr 0.6fr 0.8fr';
+        var groupCols = '1.4fr 2fr 1.6fr 0.6fr 0.8fr';
         var dragRef = useRef(null);
         var dropRef = useRef(null);
 
@@ -9981,22 +10018,65 @@
             dragRef.current = null;
             dropRef.current = null;
         }
-        return h(PageWrap, { title:'Attributes', sub:'Define filterable product properties — Color, Size, Brand, Material, and more.', mutedColor,
-            action: h('div', { style:{ display:'flex', gap:S.sm } },
-                h(Btn, { variant:'primary', onClick:openNew, mutedColor, borderColor }, '+ New Attribute')
-            ) },
+        return h(PageWrap, {
+            title: view === 'groups' ? 'Attribute Groups' : 'Attributes',
+            sub: view === 'groups'
+                ? 'Keep related attributes together under a heading on the product page and in product comparison.'
+                : 'Define filterable product properties — Color, Size, Brand, Material, and more.',
+            mutedColor,
+            action: view === 'groups'
+                ? h('div', { style:{ display:'flex', gap:S.sm } },
+                    h(Btn, { onClick:function(){ setView('attributes'); }, mutedColor, borderColor }, '\u2190 Attributes'),
+                    h(Btn, { variant:'primary', onClick:openNewGroup, mutedColor, borderColor }, '+ New Group')
+                )
+                : h('div', { style:{ display:'flex', gap:S.sm } },
+                    h(Btn, { onClick:function(){ setView('groups'); }, mutedColor, borderColor }, 'Attribute Groups'),
+                    h(Btn, { variant:'primary', onClick:openNew, mutedColor, borderColor }, '+ New Attribute')
+                ) },
+
+            // ── Attribute Groups list (B50) ──
+            view === 'groups' && h(Card, { cardBg, borderColor, dark, pad:0 },
+                h('div', { style:{ display:'grid', gridTemplateColumns:groupCols, padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                    ['Group Name','Attributes','Categories','Status','Actions'].map(function(col) {
+                        return h('span', { key:col, style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
+                    })
+                ),
+                groups.length===0 && h(EmptyState, { mutedColor, icon:'\uD83D\uDDC2\uFE0F', title:'No attribute groups yet',
+                    sub:'Create a group such as Specifications or Dimensions, then pick it in an attribute\u2019s Group field.' }),
+                groups.map(function(g, i) {
+                    var members = Array.isArray(g.members) ? g.members : [];
+                    var cats = Array.isArray(g.categories) ? g.categories : [];
+                    return h('div', { key:g.id,
+                        style:{ display:'grid', gridTemplateColumns:groupCols, padding:'12px '+S.xl+'px',
+                                borderBottom:i<groups.length-1?'1px solid '+borderColor:'none', alignItems:'center', cursor:'pointer' },
+                        onClick:function(){ openEditGroup(g); },
+                        onMouseEnter:function(e){ e.currentTarget.style.background=dark?'rgba(255,255,255,.02)':'#F9FAFB'; },
+                        onMouseLeave:function(e){ e.currentTarget.style.background='transparent'; } },
+                        h('span', { style:{ fontSize:13, fontWeight:500 } }, g.name||'\u2014'),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, members.length ? members.join(', ') : '\u2014'),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, cats.length ? cats.join(', ') : 'All categories'),
+                        h(Badge, { status:g.status==='active'?'active':'inactive', dark }, g.status==='active'?'Active':'Disabled'),
+                        h('div', { style:{ display:'flex', gap:S.xs } },
+                            h('button', { onClick:function(e){ e.stopPropagation(); openEditGroup(g); },
+                                style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:6, padding:'4px 10px', fontSize:11, cursor:'pointer', color:TC.accent } }, 'Edit'),
+                            h('button', { onClick:function(e){ e.stopPropagation(); delGroup(g); },
+                                style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:6, padding:'4px 10px', fontSize:11, cursor:'pointer', color:TC.error } }, 'Del')
+                        )
+                    );
+                })
+            ),
 
             // Search + filter bar
-            h('div', { style:{ display:'flex', gap:S.md, marginBottom:S.lg, alignItems:'center' } },
+            view === 'attributes' && h('div', { style:{ display:'flex', gap:S.md, marginBottom:S.lg, alignItems:'center' } },
                 h('input', { type:'text', value:search, onChange:function(e){ setSearch(e.target.value); },
                     placeholder:'Search attributes\u2026', style:Object.assign({}, fs, { maxWidth:280, fontSize:13 }) }),
             ),
 
             // Table
-            h(Card, { cardBg, borderColor, dark, pad:0 },
+            view === 'attributes' && h(Card, { cardBg, borderColor, dark, pad:0 },
                 h('div', { style:{ display:'grid', gridTemplateColumns:cols, padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor } }),
-                    ['Attribute Name','Display','Product Cards','Purpose','Filter source','Status','Actions'].map(function(col) {
+                    ['Attribute Name','Group','Display','Product Cards','Purpose','Filter source','Status','Actions'].map(function(col) {
                         return h('span', { key:col, style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
                     })
                 ),
@@ -10022,6 +10102,7 @@
                             h('div', { style:{ fontSize:13, fontWeight:500 } }, f.name||'—'),
                             f.variant_count > 0 && h('span', { style:{ fontSize:10, color:mutedColor } }, f.variant_count + ' choice' + (f.variant_count===1?'':'s'))
                         ),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, f.group_name || '\u2013'),
                         h('span', { style:{ fontSize:12, color:mutedColor } }, TYPE_LABELS[f.feature_type] || f.feature_type || '—'),
                         h('span', { style:{ fontSize:12, color:mutedColor } }, listDisplayLabel),
                         h('span', { style:{ fontSize:12, color:mutedColor } }, purposeLabel),
@@ -10045,7 +10126,7 @@
 
                     // Header
                     h('div', { style:{ padding:S.xl+'px '+S.xxl+'px', borderBottom:'1px solid '+borderColor, display:'flex', justifyContent:'space-between', alignItems:'center', flexShrink:0 } },
-                        h('h3', { style:{ fontSize:16, fontWeight:600 } }, editing ? 'Edit Attribute' : 'New Attribute'),
+                        h('h3', { style:{ fontSize:16, fontWeight:600 } }, isGroup ? (editing ? 'Edit Group' : 'New Group') : (editing ? 'Edit Attribute' : 'New Attribute')),
                         h('button', { onClick:closeModal, style:{ background:'transparent', border:'none', fontSize:22, cursor:'pointer', color:mutedColor, lineHeight:1 } }, '\u00D7')
                     ),
 
@@ -10064,13 +10145,68 @@
                     // Body (scrollable)
                     h('div', { style:{ flex:1, overflow:'auto', padding:S.xxl } },
 
+                        // ── GENERAL TAB — group (B50) ──
+                        activeModalTab === 'general' && isGroup && h('div', null,
+                            h('div', { style:{ marginBottom:S.lg } },
+                                h('label', { style:labelSty }, 'Group Name *'),
+                                h('input', { value:form.name, onChange:function(e){ setForm(function(p){ return Object.assign({},p,{name:e.target.value}); }); },
+                                    placeholder:'e.g. Specifications, Dimensions, Interfaces', style:fs }),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Shown as the heading over this group\u2019s attributes on the product page and in product comparison.')
+                            ),
+                            h('div', { style:{ marginBottom:S.lg } },
+                                h('label', { style:labelSty }, 'Position'),
+                                h('input', { type:'number', min:0, value:form.position,
+                                    onChange:function(e){ setForm(function(p){ return Object.assign({},p,{position:e.target.value}); }); },
+                                    style:Object.assign({}, fs, { maxWidth:120 }) }),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Groups are listed lowest number first. Attributes outside any group always come before the groups.')
+                            ),
+                            h('div', { style:{ marginBottom:S.lg } },
+                                h('label', { style:labelSty }, 'Description'),
+                                h('textarea', { value:form.feature_description||'', rows:3,
+                                    onChange:function(e){ setForm(function(p){ return Object.assign({},p,{feature_description:e.target.value}); }); },
+                                    style:Object.assign({}, fs, { resize:'vertical' }) }),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Optional. Printed under the group heading on the product page.')
+                            ),
+                            h('div', { style:{ marginBottom:S.lg } },
+                                h('label', { style:labelSty }, 'Status'),
+                                h('select', { value:form.status,
+                                    onChange:function(e){ setForm(function(p){ return Object.assign({},p,{status:e.target.value}); }); },
+                                    style:Object.assign({}, fs, { maxWidth:200 }) },
+                                    h('option', { value:'active' }, 'Active'), h('option', { value:'disabled' }, 'Disabled')
+                                ),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Disabled leaves this group and its attributes off the product page and out of product comparison.')
+                            ),
+                            h('label', { style:{ display:'flex', alignItems:'center', gap:S.sm, fontSize:13, cursor:'pointer' } },
+                                h('input', { type:'checkbox', checked:!!form.show_on_pdp,
+                                    onChange:function(e){ setForm(function(p){ return Object.assign({},p,{show_on_pdp:e.target.checked}); }); },
+                                    style:{ accentColor:TC.accent } }),
+                                'Show on the Attributes tab'
+                            ),
+                            h('p', { style:{ fontSize:11, color:mutedColor, margin:'4px 0 0 22px' } },
+                                'Ticked: every attribute in this group shows on the product page. Unticked: each attribute keeps its own \u201cShow on product page\u201d setting.')
+                        ),
+
                         // ── GENERAL TAB ──
-                        activeModalTab === 'general' && h('div', null,
+                        activeModalTab === 'general' && !isGroup && h('div', null,
                             // Name
                             h('div', { style:{ marginBottom:S.lg } },
                                 h('label', { style:labelSty }, 'Attribute Name *'),
                                 h('input', { value:form.name, onChange:function(e){ setForm(function(p){ return Object.assign({},p,{name:e.target.value}); }); },
                                     placeholder:'e.g. Color, Size, Brand, Material', style:fs })
+                            ),
+                            // Group (B50)
+                            h('div', { style:{ marginBottom:S.lg } },
+                                h('label', { style:labelSty }, 'Group'),
+                                h('select', { value:String(parseInt(form.parent_id)||0),
+                                    onChange:function(e){ var v = parseInt(e.target.value)||0; setForm(function(p){ return Object.assign({},p,{parent_id:v}); }); },
+                                    style:Object.assign({}, fs, { maxWidth:300 }) },
+                                    h('option', { value:'0' }, '\u2013 No group \u2013'),
+                                    groups.map(function(g) { return h('option', { key:g.id, value:String(g.id) }, g.name || ('Group ' + g.id)); })
+                                ),
+                                h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } },
+                                    inGroup
+                                        ? 'This attribute is listed under the group\u2019s heading on the product page and uses the group\u2019s categories.'
+                                        : 'Optional. Lists this attribute under the group\u2019s heading on the product page. Groups are created under Attribute Groups.')
                             ),
                             // Purpose (radio group)
                             h('div', { style:{ marginBottom:S.lg } },
@@ -10322,14 +10458,14 @@
                         activeModalTab === 'categories' && h('div', null,
                             !editing
                                 ? h('div', { style:{ textAlign:'center', padding:S.xxl, color:mutedColor } },
-                                    h('p', { style:{ fontSize:13, marginBottom:S.sm } }, 'Save the attribute first, then assign categories.'),
-                                    h('p', { style:{ fontSize:12 } }, 'Click "Create" below, then reopen this attribute to choose which categories it applies to.')
+                                    h('p', { style:{ fontSize:13, marginBottom:S.sm } }, isGroup ? 'Save the group first, then assign categories.' : 'Save the attribute first, then assign categories.'),
+                                    h('p', { style:{ fontSize:12 } }, isGroup ? 'Click "Create" below, then reopen this group to choose which categories its attributes apply to.' : 'Click "Create" below, then reopen this attribute to choose which categories it applies to.')
                                 )
                                 : h(Fragment, null,
                                     featCats.length === 0 && !catSearch
                                         ? h('div', { style:{ background:dark?'rgba(255,255,255,.03)':'#F9FAFB', borderRadius:8, padding:S.xl, textAlign:'center',
                                             color:mutedColor, fontSize:13, marginBottom:S.lg, border:'1px solid '+borderColor } },
-                                            'All categories included. Select specific categories below to restrict where this attribute appears.')
+                                            isGroup ? 'All categories included. Select specific categories below to restrict where this group\u2019s attributes appear.' : 'All categories included. Select specific categories below to restrict where this attribute appears.')
                                         : h('div', { style:{ marginBottom:S.sm } },
                                             h('span', { style:{ fontSize:12, color:mutedColor } }, featCats.length + ' categor' + (featCats.length===1?'y':'ies') + ' selected. '),
                                             h('button', { onClick:function(){ setFeatCats([]); },
@@ -10353,7 +10489,7 @@
                     h('div', { style:{ padding:S.lg+'px '+S.xxl+'px', borderTop:'1px solid '+borderColor, display:'flex', gap:S.sm, justifyContent:'flex-end', flexShrink:0 } },
                         h(Btn, { onClick:closeModal, mutedColor, borderColor }, 'Cancel'),
                         h(Btn, { variant:'primary', onClick:save, disabled:saving||!form.name.trim(), mutedColor, borderColor },
-                            saving ? 'Saving\u2026' : (editing ? 'Save Attribute' : 'Create'))
+                            saving ? 'Saving\u2026' : (editing ? (isGroup ? 'Save Group' : 'Save Attribute') : 'Create'))
                     )
                 )
             )
