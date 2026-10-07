@@ -140,44 +140,76 @@ class StorefrontApiController {
         }
 
         global $wpdb;
-        $lang = 'en';
-        $like = '%' . $wpdb->esc_like( $q ) . '%';
-        $starts = $wpdb->esc_like( $q ) . '%';
+        $db     = titancart_db();
+        $lang   = 'en';
+        $like   = '%' . $db->escape_like( $q ) . '%';
+        $starts = $db->escape_like( $q ) . '%';
 
         $t_products = $this->t('products');
         $t_trans    = $this->t('product_translations');
 
         // roadmap #15: exclude non-representative members of single-display
-        // groups from typeahead suggestions. The fragment carries NO bound args,
-        // so it embeds directly in the prepare() string (it contains no % chars).
+        // groups from typeahead suggestions (arg-free fragment).
         $tc_single_excl = \TitanCart\Modules\Products\ProductRepository::single_group_exclusion_sql( 'p' );
 
         // S518 (B49): a typed attribute value (UPC, Manufacturer Part #) finds the
-        // product too. The fragment's own values are bound as placeholders; the
-        // "contains" ones are swapped for the esc_like'd term used above.
-        $tc_attr      = \TitanCart\Modules\Products\ProductRepository::attribute_search_sql( $q, '%s', 'p' );
-        $tc_attr_sql  = $tc_attr['sql'];
+        // product too. The "contains" args are swapped for the esc_like'd term.
+        $tc_attr      = \TitanCart\Modules\Products\ProductRepository::attribute_search_sql( $q, '?s', 'p' );
         $tc_attr_args = $tc_attr['args'];
         $tc_attr_args[0] = $like;
         $tc_attr_args[1] = $like;
 
-        $rows = $wpdb->get_results( $wpdb->prepare( // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- table names via $this->t() (constant-prefix builder); $tc_single_excl is an internally generated arg-free SQL fragment; user input bound via placeholders (esc_like'd LIKE terms).
+        // S520 (B52): the suggest query runs on titancart_db() (?s / ?a
+        // placeholders) and fires the SAME titancart_products_list_query hook as
+        // ProductRepository::get_list(), so whatever scopes the shop and the
+        // search results page (Prism's demo-scope gate, the marketplace's
+        // vendor scope) scopes the typeahead too. Before this the mini search
+        // suggested products the results page then refused to list. Contract
+        // as in get_list(): args[0] is the language for the translation join,
+        // listeners only append conditions + args; the starts-with ranking
+        // arg is bound last, after everything a listener added.
+        $conditions = [
+            'p.deleted_at IS NULL',
+            "p.status = 'active'",
+            'p.parent_id = 0',
+            $tc_single_excl,
+            "(pt.name LIKE ?s OR p.sku LIKE ?s OR p.search_words LIKE ?s OR {$tc_attr['sql']})",
+        ];
+        $args = array_merge( [ $lang, $like, $like, $like ], $tc_attr_args );
+
+        $state = apply_filters( 'titancart_products_list_query', [
+            'joins'      => [],
+            'conditions' => $conditions,
+            'args'       => $args,
+            'params'     => [
+                'context'        => 'search_suggest',
+                'search'         => $q,
+                'status'         => 'active',
+                'parent_id'      => 0,
+                'items_per_page' => 6,
+            ],
+            'lang'       => $lang,
+        ] );
+        $joins      = ( isset( $state['joins'] )      && is_array( $state['joins'] )      ) ? $state['joins']      : [];
+        $conditions = ( isset( $state['conditions'] ) && is_array( $state['conditions'] ) ) ? $state['conditions'] : $conditions;
+        $args       = ( isset( $state['args'] )       && is_array( $state['args'] )       ) ? $state['args']       : $args;
+        $join_sql   = implode( ' ', $joins );
+        $where      = implode( ' AND ', $conditions );
+
+        $rows = $db->getArray(
             "SELECT p.id, p.slug, p.price, p.list_price, p.stock_status,
                     COALESCE(pt.name, '') AS name
              FROM {$t_products} p
              LEFT JOIN {$t_trans} pt
-                ON pt.product_id = p.id AND pt.language_code = %s
-             WHERE p.deleted_at IS NULL
-               AND p.status = 'active'
-               AND p.parent_id = 0
-               AND {$tc_single_excl}
-                AND (pt.name LIKE %s OR p.sku LIKE %s OR p.search_words LIKE %s OR {$tc_attr_sql})
+                ON pt.product_id = p.id AND pt.language_code = ?s
+             {$join_sql}
+             WHERE {$where}
              ORDER BY
-                CASE WHEN pt.name LIKE %s THEN 0 ELSE 1 END,
+                CASE WHEN pt.name LIKE ?s THEN 0 ELSE 1 END,
                 p.sales_count DESC
              LIMIT 6",
-            ...array_merge( [ $lang, $like, $like, $like ], $tc_attr_args, [ $starts ] )
-        ), ARRAY_A );
+            ...array_merge( $args, [ $starts ] )
+        );
 
         // KI-21 / S283: batch-flag products that need a PDP selection (variation
         // members, shared-variation products, or required-option products) so the

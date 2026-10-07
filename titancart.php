@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.41
+ * Version:     0.2.42
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.41' );
+define( 'TITANCART_VERSION',     '0.2.42' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -768,6 +768,41 @@ if ( ! function_exists( 'titancart_pdp_spec_blocks' ) ) {
         unset( $block );
 
         return array_values( $blocks );
+    }
+}
+
+if ( ! function_exists( 'titancart_view_mode_context' ) ) {
+    /**
+     * Product-grid view modes (grid / list / compact) from Settings → Appearance.
+     *
+     * S520: one copy for templates/shop/archive.php, the shared toggle partial
+     * templates/shop/view-toggle.php and the search results page, so a view
+     * the merchant disables disappears everywhere at once. The default is
+     * forced onto an enabled view; at least one view is always enabled.
+     *
+     * @return array{grid:bool,list:bool,compact:bool,enabled_views:string[],default_view:string}
+     */
+    function titancart_view_mode_context(): array {
+        $ss      = \TitanCart\Services\SettingsService::class;
+        $grid    = $ss::bool( 'appearance', 'view_grid_enabled', true );
+        $list    = $ss::bool( 'appearance', 'view_list_enabled', true );
+        $compact = $ss::bool( 'appearance', 'view_compact_enabled', false );
+        $default = (string) $ss::get( 'appearance', 'product_list_default_view', 'grid' );
+
+        $enabled = [];
+        if ( $grid )    $enabled[] = 'grid';
+        if ( $list )    $enabled[] = 'list';
+        if ( $compact ) $enabled[] = 'compact';
+        if ( ! $enabled ) $enabled[] = 'grid';
+        if ( ! in_array( $default, $enabled, true ) ) $default = $enabled[0];
+
+        return [
+            'grid'          => $grid,
+            'list'          => $list,
+            'compact'       => $compact,
+            'enabled_views' => $enabled,
+            'default_view'  => $default,
+        ];
     }
 }
 

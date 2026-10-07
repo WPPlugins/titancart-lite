@@ -83,21 +83,27 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
 
         <?php if ( $query ) : ?>
 
-            <!-- Results count -->
-            <p class="tc-search__count">
-                <?php
-                $total = (int) $params['total_items'];
-                if ( $total > 0 ) {
-                    printf(
-                        /* translators: %d: number of products found. */
-                        esc_html( _n( '%d product found', '%d products found', $total, 'titancart-lite' ) ),
-                        (int) $total
-                    );
-                } else {
-                    esc_html_e( 'No products found.', 'titancart-lite' );
-                }
-                ?>
-            </p>
+            <!-- Results count + view toggle (S520: the shop's grid / list / compact
+                 toggle, same partial and script as the shop page) -->
+            <div class="tc-shop__toolbar tc-search__toolbar">
+                <p class="tc-search__count">
+                    <?php
+                    $total = (int) $params['total_items'];
+                    if ( $total > 0 ) {
+                        printf(
+                            /* translators: %d: number of products found. */
+                            esc_html( _n( '%d product found', '%d products found', $total, 'titancart-lite' ) ),
+                            (int) $total
+                        );
+                    } else {
+                        esc_html_e( 'No products found.', 'titancart-lite' );
+                    }
+                    ?>
+                </p>
+                <?php if ( ! empty( $products ) ) {
+                    \TitanCart\Storefront\TemplateLoader::get_template( 'shop/view-toggle.php', [ 'grid_id' => 'tc-search-grid', 'view_key' => 'tc_view_mode' ] );
+                } ?>
+            </div>
 
             <?php if ( ! empty( $products ) ) : ?>
 

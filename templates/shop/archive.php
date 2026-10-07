@@ -59,18 +59,19 @@ $default_sort     = $default_sort_map[ $default_sort_key ] ?? 'date-desc';
 $grid_columns     = $_ss::int( 'appearance', 'columns_in_product_list', 4 );
 $pag_type         = $_ss::get( 'appearance', 'pagination_type', 'numbers' );
 
-// ── View mode settings ──────────────────────────────────────────────
-$view_grid    = $_ss::bool( 'appearance', 'view_grid_enabled', true );
-$view_list    = $_ss::bool( 'appearance', 'view_list_enabled', true );
-$view_compact = $_ss::bool( 'appearance', 'view_compact_enabled', false );
-$default_view = $_ss::get( 'appearance', 'product_list_default_view', 'grid' );
-// Ensure default view is actually enabled; fallback to first enabled.
-$enabled_views = [];
-if ( $view_grid )    $enabled_views[] = 'grid';
-if ( $view_list )    $enabled_views[] = 'list';
-if ( $view_compact ) $enabled_views[] = 'compact';
-if ( empty( $enabled_views ) ) $enabled_views[] = 'grid'; // always at least one
-if ( ! in_array( $default_view, $enabled_views, true ) ) $default_view = $enabled_views[0];
+// ── View mode settings (S520: one copy in titancart_view_mode_context(),
+// shared with templates/shop/view-toggle.php and the search results page) ──
+$_tc_vm        = titancart_view_mode_context();
+$view_grid     = $_tc_vm['grid'];
+$view_list     = $_tc_vm['list'];
+$view_compact  = $_tc_vm['compact'];
+$enabled_views = $_tc_vm['enabled_views'];
+$default_view  = $_tc_vm['default_view'];
+// The visitor's remembered view is per category when the setting says so
+// (was titancartConfig.viewPerCategory in shop.js before S520).
+$view_key      = ( $_ss::bool( 'appearance', 'view_selected_per_category', true ) && (int) ( $category_id ?? 0 ) )
+    ? 'tc_view_mode_' . (int) $category_id
+    : 'tc_view_mode';
 $allow_compare = $_ss::bool( 'general', 'catalog_allow_compare', true );
 
 // Filter-mode page titles & descriptions
@@ -264,25 +265,8 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
             </select>
           </div>
         </div>
-        <?php if ( count( $enabled_views ) > 1 ) : ?>
-        <div class="tc-shop__view-toggle" id="tc-view-toggle">
-          <?php if ( $view_grid ) : ?>
-          <button type="button" class="tc-shop__view-btn<?php echo $default_view === 'grid' ? ' tc-shop__view-btn--active' : ''; ?>" data-view="grid" title="Grid view">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
-          </button>
-          <?php endif; ?>
-          <?php if ( $view_list ) : ?>
-          <button type="button" class="tc-shop__view-btn<?php echo $default_view === 'list' ? ' tc-shop__view-btn--active' : ''; ?>" data-view="list" title="List view">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="1.5" width="4" height="4" rx="1"/><line x1="7" y1="3.5" x2="15" y2="3.5"/><rect x="1" y="7.5" width="4" height="4" rx="1"/><line x1="7" y1="9.5" x2="15" y2="9.5"/></svg>
-          </button>
-          <?php endif; ?>
-          <?php if ( $view_compact ) : ?>
-          <button type="button" class="tc-shop__view-btn<?php echo $default_view === 'compact' ? ' tc-shop__view-btn--active' : ''; ?>" data-view="compact" title="Compact list">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="2.5" x2="15" y2="2.5"/><line x1="1" y1="6" x2="15" y2="6"/><line x1="1" y1="9.5" x2="15" y2="9.5"/><line x1="1" y1="13" x2="15" y2="13"/></svg>
-          </button>
-          <?php endif; ?>
-        </div>
-        <?php endif; ?>
+        <?php // S520: shared toggle partial (also on the search results page); view-mode.js drives it.
+        \TitanCart\Storefront\TemplateLoader::get_template( 'shop/view-toggle.php', [ 'grid_id' => 'tc-product-grid', 'view_key' => $view_key ] ); ?>
       </div>
 
       <?php

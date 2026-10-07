@@ -441,6 +441,7 @@ body.admin-bar .sticky-top {
     box-shadow: 0 1px 3px rgba(0,0,0,.08);
 }
 @media (max-width: 600px) { .tc-shop__view-toggle { display: none; } }
+.tc-shop__view-toggle--single { display: none; } /* S520: one enabled view — the wrapper still carries the grid's data attributes for view-mode.js */
 
 /* ── Product Grid (ShopNest: 4/3/2 cols — reads --tc-grid-cols from settings) ── */
 .tc-product-grid {
@@ -2884,7 +2885,7 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
 .tc-features-table th::after { content: ''; flex: 1; min-width: 12px; margin: 0 10px 0 6px; border-bottom: 1px dotted var(--tc-border); }
 .tc-features-table td { flex: 1; min-width: 0; padding: 0; text-align: left; color: var(--tc-text); overflow-wrap: anywhere; }
 /* Attribute groups (B50): one block per group, side by side, tops level. */
-.tc-specs--grouped { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px 32px; align-items: start; }
+.tc-specs--grouped { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 24px 32px; align-items: start; } /* S520: min() so a block never outgrows a narrow phone's tab panel */
 .tc-specs__heading { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--tc-text); }
 .tc-specs__desc { margin: 0 0 8px; font-size: 13px; color: var(--tc-text-muted); }
 
@@ -5770,6 +5771,8 @@ body.titancart-gift-cards-page .main-content > .container {
     color: #666;
     margin-bottom: 20px;
 }
+/* S520: count + view toggle share the shop toolbar row */
+.tc-search__toolbar .tc-search__count { margin: 0; }
 
 /* Empty state */
 .tc-search__empty {

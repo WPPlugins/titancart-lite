@@ -2530,11 +2530,18 @@ JS;
             }
         }
 
+        // View mode (grid / list / compact) — S520: shared by the shop, category,
+        // tag AND search results pages (templates/shop/view-toggle.php).
+        $vm_js = TITANCART_PATH . 'assets/js/view-mode.js';
+        if ( file_exists( $vm_js ) && ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_search' ) ) ) {
+            wp_enqueue_script( 'titancart-view-mode', TITANCART_URL . 'assets/js/view-mode.js', [], filemtime( $vm_js ), true );
+        }
+
         // Shop JS (category/shop/tag pages — offcanvas filter, AJAX product grid).
         if ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) ) {
             $shop_js = TITANCART_PATH . 'assets/js/shop.js';
             if ( file_exists( $shop_js ) ) {
-                wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart' ], TITANCART_VERSION, true );
+                wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart', 'titancart-view-mode' ], TITANCART_VERSION, true );
             }
         }
 

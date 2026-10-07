@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.41
+Stable tag: 0.2.42
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.42 =
+* New: the search results page has the shop's grid / list / compact view toggle. It follows the same Settings > Appearance view options as the shop and remembers the visitor's choice.
+* Fixed: the search box's suggestions now follow the same product scope as the shop and the search results page, so a theme or extension that limits which products a store shows limits the suggestions too.
+* Fixed: the product page's grouped Attributes tab no longer overflows on narrow phones.
+* Fixed: the shop script no longer errors on a page that draws its own toolbar.
 
 = 0.2.41 =
 * Changed: the product page's Attributes tab has a lighter look. Each attribute is its name, a dotted line and its value, without the grey name box, row lines or hover highlight.
@@ -303,6 +309,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 * Initial WordPress.org release.
 
 == Upgrade Notice ==
+
+= 0.2.42 =
+View toggle on search results, scoped search suggestions, two small fixes. No table changes.
 
 = 0.2.41 =
 Lighter styling for the product page's Attributes tab. No table changes.

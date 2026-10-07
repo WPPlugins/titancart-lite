@@ -33,6 +33,12 @@
     var activeChips  = document.getElementById('tc-active-filters');
     var sortSelect   = document.getElementById('tc-sort');
 
+    // S520 (B51a): core's toolbar is this engine's contract. A page that prints
+    // #tc-shop-app but draws its own toolbar (the Marketplace preset's shop)
+    // has no #tc-sort — it gets none of the AJAX engine instead of a TypeError
+    // on every load. Every other element below is optional and guarded.
+    if (!grid || !sortSelect) return;
+
     // State
     var defaultSort   = app.dataset.defaultSort || 'date-desc';
     var dsParts       = defaultSort.split('-');
@@ -76,38 +82,19 @@
     var PPU_PER_X     = (PPU_ON && window.titancartConfig.pricePerUnit) ? parseFloat(window.titancartConfig.pricePerUnit.defaultPerX) || 1 : 1;
 
     /* ────────────────────────────────────────────────────────────────────────
-     *  View mode switching (grid / list / compact)
+     *  View mode (grid / list / compact) — S520: assets/js/view-mode.js owns
+     *  it (shared with the search results page); templates/shop/view-toggle.php
+     *  prints the toggle with its data attributes. apply() re-stamps the grid
+     *  class after an AJAX re-render.
      * ──────────────────────────────────────────────────────────────────────── */
-    var viewToggle    = document.getElementById('tc-view-toggle');
-    var _viewPerCat   = (typeof titancartConfig !== 'undefined' && titancartConfig.viewPerCategory);
-    var _viewKey      = _viewPerCat && app.dataset.category
-                        ? 'tc_view_mode_' + app.dataset.category
-                        : 'tc_view_mode';
-    var currentView   = localStorage.getItem(_viewKey) || app.dataset.defaultView || 'grid';
-    var enabledViews  = (app.dataset.views || 'grid').split(',');
+    var viewMode      = window.titancartViewMode ? window.titancartViewMode.get('tc-product-grid') : null;
     var ALLOW_COMPARE = app.dataset.allowCompare === '1';
     var WISHLIST_ON   = app.dataset.wishlistOn !== '0';
 
-    // Validate stored view is still enabled.
-    if (enabledViews.indexOf(currentView) === -1) currentView = enabledViews[0] || 'grid';
-
-    function applyViewMode(mode) {
-        currentView = mode;
-        localStorage.setItem(_viewKey, mode);
-        // Toggle grid CSS classes
-        grid.classList.remove('tc-product-grid--list', 'tc-product-grid--compact');
-        if (mode === 'list')    grid.classList.add('tc-product-grid--list');
-        if (mode === 'compact') grid.classList.add('tc-product-grid--compact');
-        // Toggle active button
-        if (viewToggle) {
-            viewToggle.querySelectorAll('.tc-shop__view-btn').forEach(function(btn) {
-                btn.classList.toggle('tc-shop__view-btn--active', btn.dataset.view === mode);
-            });
-        }
+    function applyViewMode() {
+        if (viewMode) viewMode.apply();
     }
 
-    // Init on page load.
-    applyViewMode(currentView);
 // Initialize infinite scroll / load-more for server-rendered first page.
     if (totalPages > 1) {
         if (PAG_TYPE === 'infinite_scroll') {
@@ -122,13 +109,6 @@
                 });
             }
         }
-    }    // Click handlers on toggle buttons.
-    if (viewToggle) {
-        viewToggle.addEventListener('click', function(e) {
-            var btn = e.target.closest('.tc-shop__view-btn');
-            if (!btn || btn.dataset.view === currentView) return;
-            applyViewMode(btn.dataset.view);
-        });
     }
 
     /* ────────────────────────────────────────────────────────────────────────
@@ -136,27 +116,27 @@
      * ──────────────────────────────────────────────────────────────────────── */
 
     function openPanel()  {
-        filterPanel.classList.add('tc-offcanvas--open');
-        filterOverlay.hidden = false;
+        if (filterPanel)   filterPanel.classList.add('tc-offcanvas--open');
+        if (filterOverlay) filterOverlay.hidden = false;
         document.body.style.overflow = 'hidden';
     }
     function closePanel() {
-        filterPanel.classList.remove('tc-offcanvas--open');
-        filterOverlay.hidden = true;
+        if (filterPanel)   filterPanel.classList.remove('tc-offcanvas--open');
+        if (filterOverlay) filterOverlay.hidden = true;
         document.body.style.overflow = '';
     }
 
-    filterToggle.addEventListener('click', openPanel);
-    filterClose.addEventListener('click', closePanel);
-    filterOverlay.addEventListener('click', closePanel);
+    if (filterToggle)  filterToggle.addEventListener('click', openPanel);
+    if (filterClose)   filterClose.addEventListener('click', closePanel);
+    if (filterOverlay) filterOverlay.addEventListener('click', closePanel);
 
-    filterApply.addEventListener('click', function () {
+    if (filterApply) filterApply.addEventListener('click', function () {
         closePanel();
         currentPage = 1;
         loadProducts();
     });
 
-    filterClear.addEventListener('click', function () {
+    if (filterClear) filterClear.addEventListener('click', function () {
         filters = {};
         renderFilterForm();
         renderActiveChips();
@@ -196,6 +176,7 @@
     }
 
     function renderFilterForm() {
+        if (!filterBody) return;
         var html = '';
 
         filterDefs.forEach(function (def) {
@@ -528,6 +509,7 @@
      * ──────────────────────────────────────────────────────────────────────── */
 
     function renderActiveChips() {
+        if (!activeChips) return;
         var html = '';
         var hasAny = false;
 
@@ -624,7 +606,7 @@
     function loadProducts(append) {
         if (isLoading) return;
         isLoading = true;
-        if (!append) loading.hidden = false;
+        if (!append && loading) loading.hidden = false;
 
         var params = new URLSearchParams();
         params.set('page', currentPage);
@@ -676,7 +658,7 @@
                 if (!append) renderActiveChips();
                 isLoading = false;
                 isAppending = false;
-                loading.hidden = true;
+                if (loading) loading.hidden = true;
                 if (!append) {
                     app.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
@@ -684,7 +666,7 @@
             .catch(function () {
                 isLoading = false;
                 isAppending = false;
-                loading.hidden = true;
+                if (loading) loading.hidden = true;
             });
     }
 
@@ -700,13 +682,13 @@
         grid.innerHTML = buildCardsHtml(products);
 
         // Re-apply current view mode CSS class after AJAX re-render.
-        applyViewMode(currentView);
+        applyViewMode();
     }
 
     function appendGrid(products) {
         if (!products.length) return;
         grid.insertAdjacentHTML('beforeend', buildCardsHtml(products));
-        applyViewMode(currentView);
+        applyViewMode();
     }
 
     function buildCardsHtml(products) {
@@ -971,7 +953,7 @@
      *  Init
      * ──────────────────────────────────────────────────────────────────────── */
 
-    loadFilters();
+    if (filterBody) loadFilters();
 
     /* ────────────────────────────────────────────────────────────────────────
      *  Quick View Modal (works for plugin-only and theme users)
