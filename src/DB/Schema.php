@@ -46,8 +46,6 @@ class Schema {
             // ── MODULE 2: Products + Categories ──────────────────────────────
             self::categories( $p, $charset ),
             self::category_translations( $p, $charset ),
-            self::brands( $p, $charset ),
-            self::brand_translations( $p, $charset ),
             self::products( $p, $charset ),
             self::product_translations( $p, $charset ),
             self::product_prices( $p, $charset ),
@@ -392,37 +390,10 @@ class Schema {
         ) {$charset};";
     }
 
-    private static function brands( string $p, string $charset ): string {
-        return "CREATE TABLE {$p}brands (
-            id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            slug       VARCHAR(255)   NOT NULL DEFAULT '',
-            image_id   BIGINT UNSIGNED NULL,
-            position   INT UNSIGNED   NOT NULL DEFAULT 0,
-            status     ENUM('active','disabled') NOT NULL DEFAULT 'active',
-            created_at DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (id),
-            KEY idx_slug   (slug(191)),
-            KEY idx_status (status)
-        ) {$charset};";
-    }
-
-    private static function brand_translations( string $p, string $charset ): string {
-        return "CREATE TABLE {$p}brand_translations (
-            id            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            brand_id      BIGINT UNSIGNED NOT NULL,
-            language_code CHAR(2)         NOT NULL,
-            name          VARCHAR(255)    NOT NULL DEFAULT '',
-            description   TEXT            NULL,
-            PRIMARY KEY (id),
-            UNIQUE KEY uq_brand_lang (brand_id, language_code)
-        ) {$charset};";
-    }
-
     private static function products( string $p, string $charset ): string {
         return "CREATE TABLE {$p}products (
             id                  BIGINT UNSIGNED  NOT NULL AUTO_INCREMENT,
             parent_id           BIGINT UNSIGNED  NOT NULL DEFAULT 0,
-            brand_id            BIGINT UNSIGNED  NULL,
             sku                 VARCHAR(64)      NOT NULL DEFAULT '',
             slug                VARCHAR(255)     NOT NULL DEFAULT '',
             price               DECIMAL(12,4)   NOT NULL DEFAULT 0.0000,
@@ -487,7 +458,6 @@ class Schema {
             deleted_at          DATETIME         NULL,
             PRIMARY KEY (id),
             KEY idx_parent_id    (parent_id),
-            KEY idx_brand_id     (brand_id),
             KEY idx_sku          (sku),
             KEY idx_slug         (slug(191)),
             KEY idx_status       (status),
@@ -641,17 +611,37 @@ class Schema {
         ) {$charset};";
     }
 
+    /**
+     * ⚠️ NEVER put a semicolon inside a COMMENT (or any quoted text) in this file.
+     * WordPress's dbDelta() splits a string argument on every ";" — the
+     * price_modifier comment below once contained two, the installer passed the
+     * statement as a string, and from S478 to 0.2.42 every FRESH install was cut
+     * mid-comment and never got this table (found Oct 2026 on a new store; repaired
+     * by Migration 74). The installer now passes arrays, which are not split, but
+     * keep quoted text semicolon-free anyway.
+     */
     private static function product_feature_variants( string $p, string $charset ): string {
         return "CREATE TABLE {$p}product_feature_variants (
             id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             feature_id  BIGINT UNSIGNED NOT NULL,
             color_hex   VARCHAR(7)      NULL COMMENT 'Optional hex color for swatch display, e.g. #FF0000',
-            price_modifier DECIMAL(12,4) NULL COMMENT 'S478: site-wide price change for this choice (shared variations); NULL = none. Used when the feature has global_prices=1; a product may override per choice via product_feature_values.value_float',
+            price_modifier DECIMAL(12,4) NULL COMMENT 'S478: site-wide price change for this choice (shared variations). NULL = none. Used when the feature has global_prices=1. A product may override per choice via product_feature_values.value_float',
+            slug        VARCHAR(255)    NOT NULL DEFAULT '',
+            logo_id     BIGINT UNSIGNED NULL,
+            website_url VARCHAR(255)    NOT NULL DEFAULT '',
             position    INT UNSIGNED    NOT NULL DEFAULT 0,
             status      ENUM('active','disabled') NOT NULL DEFAULT 'active',
             PRIMARY KEY (id),
-            KEY idx_feature_id (feature_id)
+            KEY idx_feature_id (feature_id),
+            KEY idx_slug       (slug(191))
         ) {$charset};";
+        // slug / logo_id / website_url (0.2.44, Migration 75) = the brand page.
+        //   Filled only for choices of a purpose='brand' attribute: slug is the
+        //   address segment under the brands prefix (unique across every brand
+        //   choice in the store), logo_id a WordPress attachment id (same shape
+        //   as categories.image_id), website_url the brand's own site.
+        //   status 'disabled' hides the brand page and takes it off the list
+        //   (products keep the value). Other attributes leave all three empty.
     }
 
     private static function product_feature_variant_translations( string $p, string $charset ): string {
@@ -660,9 +650,15 @@ class Schema {
             variant_id    BIGINT UNSIGNED NOT NULL,
             language_code CHAR(2)         NOT NULL,
             name          VARCHAR(255)    NOT NULL DEFAULT '',
+            description   LONGTEXT        NULL,
+            meta_title    VARCHAR(255)    NULL,
+            meta_desc     VARCHAR(512)    NULL,
             PRIMARY KEY (id),
             UNIQUE KEY uq_fvar_lang (variant_id, language_code)
         ) {$charset};";
+        // description / meta_title / meta_desc (0.2.44) — the brand page's
+        // body text and SEO fields, same names and widths as the category and
+        // product translation tables so the storefront falls back identically.
     }
 
     private static function product_feature_categories( string $p, string $charset ): string {

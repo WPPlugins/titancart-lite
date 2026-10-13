@@ -49,13 +49,13 @@ class DemoImportService {
 	const FORMAT = 'titancart-demo/1';
 
 	/** Catalog/design layer — kept by the user, removed only on switch. */
-	const LAYER_CATALOG = [ 'brand', 'category', 'feature', 'feature_variant', 'product', 'product_group', 'tag', 'attachment', 'theme_option' ];
+	const LAYER_CATALOG = [ 'category', 'feature', 'feature_variant', 'product', 'product_group', 'tag', 'attachment', 'theme_option' ];
 
 	/** Transactional layer — "Clear demo sample data" target. */
 	const LAYER_SAMPLE = [ 'review', 'order_item', 'order', 'customer' ];
 
 	/** Install phases in execution order (products and theme are the chunked ones). */
-	const PHASES = [ 'brands', 'categories', 'features', 'products', 'groups', 'theme', 'sample', 'finish' ];
+	const PHASES = [ 'categories', 'features', 'products', 'groups', 'theme', 'sample', 'finish' ]; // 0.2.44: no 'brands' phase — brands are attribute choices (a package's legacy `brands` key is ignored)
 
 	const OPT_INSTALLED   = 'titancart_demo_installed';   // { preset, installed_at, package_url }
 	const OPT_JOB         = 'titancart_demo_job';
@@ -351,11 +351,6 @@ class DemoImportService {
 					$job['phase'] = self::PHASES[0];
 					break;
 
-				case 'brands':
-					$this->installBrands( $pkg, $job );
-					$job['phase'] = 'categories';
-					break;
-
 				case 'categories':
 					$this->installCategories( $pkg, $job );
 					$job['phase'] = 'features';
@@ -452,7 +447,6 @@ class DemoImportService {
 			: 'Applying theme design…';
 		$labels = [
 			'remove'     => 'Removing the current demo…',
-			'brands'     => 'Creating brands…',
 			'categories' => 'Building categories…',
 			'features'   => 'Creating attributes…',
 			'products'   => sprintf( 'Importing products (%d of %d)…', (int) ( $job['offset'] ?? 0 ), (int) ( $job['total'] ?? 0 ) ),
@@ -531,10 +525,6 @@ class DemoImportService {
 				$this->db->query( "DELETE FROM {$t('product_feature_categories')} WHERE category_id = ?i", $id );
 				$this->db->query( "DELETE FROM {$t('categories')} WHERE id = ?i", $id );
 				return true;
-			case 'brand':
-				$this->db->query( "DELETE FROM {$t('brand_translations')} WHERE brand_id = ?i", $id );
-				$this->db->query( "DELETE FROM {$t('brands')} WHERE id = ?i", $id );
-				return true;
 			case 'feature':
 				$this->db->query( "DELETE FROM {$t('product_feature_translations')} WHERE feature_id = ?i", $id );
 				$this->db->query( "DELETE FROM {$t('product_feature_categories')} WHERE feature_id = ?i", $id );
@@ -596,22 +586,6 @@ class DemoImportService {
 	// Install phases (catalog / design layer)
 	// ══════════════════════════════════════════════════════════════════════════
 
-	private function installBrands( array $pkg, array &$job ): void {
-		$preset = (string) $job['preset'];
-		foreach ( (array) ( $pkg['brands'] ?? [] ) as $b ) {
-			$id   = $this->local( $preset, 'brand', $b['key'] );
-			$data = [
-				'slug'     => (string) $b['slug'],
-				'image_id' => $this->media( $pkg, $job, $b['image'] ?? null ),
-				'position' => (int) ( $b['position'] ?? 0 ),
-				'status'   => (string) ( $b['status'] ?? 'active' ),
-			];
-			$id = $this->upsertRow( 'brands', $id, $data );
-			$this->writeTranslations( 'brand_translations', 'brand_id', $id, (array) ( $b['translations'] ?? [] ), [ 'name', 'description' ] );
-			$this->logRow( $preset, 'brand', $b['key'], $id );
-		}
-	}
-
 	private function installCategories( array $pkg, array &$job ): void {
 		$preset = (string) $job['preset'];
 		$slug_to_id = [];
@@ -663,15 +637,25 @@ class DemoImportService {
 			$key_to_id[ $f['key'] ] = $id;
 			$this->logRow( $preset, 'feature', $f['key'], $id );
 
+			$is_brand = ( $data['purpose'] === \TitanCart\Modules\Products\BrandRepository::PURPOSE );
 			foreach ( (array) ( $f['variants'] ?? [] ) as $v ) {
-				$vid = $this->local( $preset, 'feature_variant', $v['key'] );
-				$vid = $this->upsertRow( 'product_feature_variants', $vid, [
+				$vid  = $this->local( $preset, 'feature_variant', $v['key'] );
+				$vrow = [
 					'feature_id' => $id,
 					'color_hex'  => $v['color_hex'] ?? null,
 					'position'   => (int) ( $v['position'] ?? 0 ),
 					'status'     => (string) ( $v['status'] ?? 'active' ),
-				] );
-				$this->writeTranslations( 'product_feature_variant_translations', 'variant_id', $vid, (array) ( $v['translations'] ?? [] ), [ 'name' ] );
+				];
+				if ( $is_brand ) {
+					// 0.2.44: brand page fields. The slug stays unique across every brand
+					// attribute on the TARGET store; a package without one gets the name.
+					$vname = (string) ( ( $v['translations']['en']['name'] ?? '' ) ?: ( $v['key'] ?? '' ) );
+					$vrow['slug']        = \TitanCart\Modules\Products\BrandRepository::unique_slug( (string) ( $v['slug'] ?? '' ) ?: $vname, $vid );
+					$vrow['logo_id']     = $this->media( $pkg, $job, $v['logo'] ?? null );
+					$vrow['website_url'] = (string) ( $v['website_url'] ?? '' );
+				}
+				$vid = $this->upsertRow( 'product_feature_variants', $vid, $vrow );
+				$this->writeTranslations( 'product_feature_variant_translations', 'variant_id', $vid, (array) ( $v['translations'] ?? [] ), $is_brand ? [ 'name', 'description', 'meta_title', 'meta_desc' ] : [ 'name' ] );
 				$this->logRow( $preset, 'feature_variant', $v['key'], $vid );
 			}
 
@@ -702,7 +686,6 @@ class DemoImportService {
 				$data[ $col ] = $val;
 			}
 		}
-		$data['brand_id'] = ! empty( $pr['brand'] ) ? ( $this->local( $preset, 'brand', $pr['brand'] ) ?: null ) : null;
 		$data['slug']     = $this->uniqueSlug( 'products', (string) ( $pr['slug'] ?? '' ), $id );
 		$data['sku']      = $this->uniqueSku( (string) ( $pr['sku'] ?? '' ), $id );
 		$id = $this->upsertRow( 'products', $id, $data );

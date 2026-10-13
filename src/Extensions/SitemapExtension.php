@@ -191,6 +191,22 @@ class SitemapExtension {
             }
         }
 
+        // ── Brands (0.2.44) ──
+        // Brand pages that have products, plus the all-brands index. Hidden
+        // choices and empty brands are left out, the way the pages themselves
+        // 404 / show nothing.
+        if ( $s['include_brands'] ) {
+            $brands = ( new \TitanCart\Modules\Products\BrandRepository() )->get_list( [ 'with_products' => true ] );
+            if ( ! empty( $brands ) ) {
+                self::url_entry( SeoService::brands_url(), $s['brands_change'], $s['brands_priority'] );
+                foreach ( $brands as $b ) {
+                    if ( $b['url'] !== '' ) {
+                        self::url_entry( $b['url'], $s['brands_change'], $s['brands_priority'] );
+                    }
+                }
+            }
+        }
+
         // ── WordPress pages ──
         if ( $s['include_pages'] ) {
             $pages = get_pages( [ 'post_status' => 'publish', 'sort_column' => 'menu_order' ] );
@@ -300,6 +316,9 @@ class SitemapExtension {
             'include_categories'  => ( $vals['include_categories']  ?? '1' ) === '1',
             'categories_change'   => $vals['categories_change']    ?? 'daily',
             'categories_priority' => $vals['categories_priority']  ?? '0.5',
+            'include_brands'      => ( $vals['include_brands']      ?? '1' ) === '1',
+            'brands_change'       => $vals['brands_change']        ?? 'weekly',
+            'brands_priority'     => $vals['brands_priority']      ?? '0.5',
             'include_pages'       => ( $vals['include_pages']       ?? '1' ) === '1',
             'pages_change'        => $vals['pages_change']         ?? 'daily',
             'pages_priority'      => $vals['pages_priority']       ?? '0.5',

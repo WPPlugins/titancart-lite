@@ -38,6 +38,7 @@ class PageHeader {
     public static function pages(): array {
         return [
             'shop'           => 'Shop & Categories',
+            'brands'         => 'Brands',
             'product'        => 'Product',
             'cart'           => 'Cart',
             'checkout'       => 'Checkout',

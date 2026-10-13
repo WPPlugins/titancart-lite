@@ -50,6 +50,7 @@ $rating_avg  = (float) ( $product['rating_avg'] ?? 0 );
 $rating_count= (int) ( $product['rating_count'] ?? 0 );
 $features    = $product['features']    ?? [];
 $brand       = (string) ( $product['brand'] ?? '' );
+$brand_url   = (string) ( $product['brand_url'] ?? '' ); // 0.2.44: '' = plain text (free text / hidden brand)
 
 // ── Settings reads ──
 $qv_enabled  = \TitanCart\Services\SettingsService::bool( 'appearance', 'enable_quick_view', true );
@@ -146,7 +147,8 @@ if ( $ppu_on && ! $hide_price && $price > 0 ) {
 
     <!-- ═══ Info column (grid: basic, list: expanded) ═══ -->
     <div class="product-card__body">
-        <?php if ( '' !== $brand ) : ?><span class="product-card__brand"><?php echo esc_html( $brand ); ?></span><?php endif; ?>
+        <?php if ( '' !== $brand && '' !== $brand_url ) : ?><a href="<?php echo esc_url( $brand_url ); ?>" class="product-card__brand product-card__brand--link"><?php echo esc_html( $brand ); ?></a>
+        <?php elseif ( '' !== $brand ) : ?><span class="product-card__brand"><?php echo esc_html( $brand ); ?></span><?php endif; ?>
         <a href="<?php echo esc_url( $product_url ); ?>" class="product-title"><?php echo esc_html( $name ); ?></a>
 
         <!-- List-only: rating + product code -->

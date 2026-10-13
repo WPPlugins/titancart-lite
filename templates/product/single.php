@@ -663,19 +663,30 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
       // cards), replacing the old category label. Prefer the list-resolved value;
       // otherwise scan the purpose='brand' feature (the PDP's source). Value only,
       // no "Brand" label. Honors show_on_pdp so a filter-only brand stays hidden.
-      $pdp_brand = trim( (string) ( $product['brand'] ?? '' ) );
-      if ( $pdp_brand === '' && ! empty( $features ) ) {
+      // 0.2.44: when the brand is a choice with a live brand page, the eyebrow
+      // links to it (BrandRepository::url_for_variant — '' for free text or a
+      // hidden choice, so those stay plain text).
+      $pdp_brand     = trim( (string) ( $product['brand'] ?? '' ) );
+      $pdp_brand_url = (string) ( $product['brand_url'] ?? '' );
+      if ( ! empty( $features ) ) {
           foreach ( $features as $_bf ) {
               if ( ( $_bf['feature_purpose'] ?? '' ) === 'brand'
                    && (int) ( $_bf['show_on_pdp'] ?? 1 ) !== 0
                    && trim( (string) ( $_bf['variant_name'] ?? '' ) ) !== '' ) {
-                  $pdp_brand = trim( (string) $_bf['variant_name'] );
+                  if ( $pdp_brand === '' ) {
+                      $pdp_brand = trim( (string) $_bf['variant_name'] );
+                  }
+                  if ( $pdp_brand_url === '' && ! empty( $_bf['variant_id'] ) ) {
+                      $pdp_brand_url = ( new \TitanCart\Modules\Products\BrandRepository() )->url_for_variant( (int) $_bf['variant_id'] );
+                  }
                   break;
               }
           }
       }
       ?>
-      <?php if ( $pdp_brand !== '' ) : ?>
+      <?php if ( $pdp_brand !== '' && $pdp_brand_url !== '' ) : ?>
+        <p class="tc-pdp__brand"><a href="<?php echo esc_url( $pdp_brand_url ); ?>" class="tc-pdp__brand-link"><?php echo esc_html( $pdp_brand ); ?></a></p>
+      <?php elseif ( $pdp_brand !== '' ) : ?>
         <p class="tc-pdp__brand"><?php echo esc_html( $pdp_brand ); ?></p>
       <?php endif; ?>
 

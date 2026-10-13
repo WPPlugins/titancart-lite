@@ -2035,7 +2035,7 @@ class ProductsController {
         }
 
         // Integer fields.
-        foreach ( [ 'parent_id', 'brand_id', 'stock_quantity', 'min_quantity', 'max_quantity', 'quantity_step', 'tax_class_id', 'position' ] as $f ) {
+        foreach ( [ 'parent_id', 'stock_quantity', 'min_quantity', 'max_quantity', 'quantity_step', 'tax_class_id', 'position' ] as $f ) {
             if ( $request->get_param( $f ) !== null ) {
                 $data[ $f ] = (int) $request->get_param( $f );
             }

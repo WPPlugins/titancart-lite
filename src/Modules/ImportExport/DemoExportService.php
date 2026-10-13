@@ -7,8 +7,8 @@
  * exactly two things taken from the source store:
  *
  *   1. PRODUCTS — plus everything needed to make them whole: categories (the
- *      preset's scope subtree + ancestors), brands, attributes (features +
- *      variants), options, variation groups, tags, prices, images.
+ *      preset's scope subtree + ancestors), attributes (features + variants,
+ *      brand choices with their page fields), options, variation groups, tags, prices, images.
  *   2. BANNER / THEME IMAGES — every image-valued `<preset>_*` theme option.
  *
  * Nothing transactional is exported. Customers, orders, reviews and all other
@@ -30,7 +30,7 @@
  * Identity keys — every entity carries a STABLE, human-readable key that the
  * importer uses as the `tc_demo_import_log.source_key`, so re-exporting the
  * same store yields the same keys and re-installing is an idempotent repair:
- *   category  → slug            brand   → slug
+ *   category  → slug
  *   feature   → feature_code, else slug(name)
  *   variant   → "<feature key>:<slug(name)>"
  *   product   → sku (Product Code), else slug
@@ -79,9 +79,6 @@ class DemoExportService {
 	/** @var array<int,string> product id → key */
 	private array $product_key = [];
 
-	/** @var array<int,string> brand id → slug */
-	private array $brand_slug = [];
-
 	private string $pkg_dir = '';
 
 	public function __construct() {
@@ -127,7 +124,6 @@ class DemoExportService {
 		$this->pkg_dir = $this->packageDir( $preset );
 
 		// Order matters: later sections reference keys assigned by earlier ones.
-		$brands     = $this->exportBrands( $product_ids );
 		$categories = $this->exportCategories( $scope, $product_ids );
 		$features   = $this->exportFeatures( $product_ids, array_keys( $this->cat_slug ) );
 		$products   = $this->exportProducts( $product_ids );
@@ -144,14 +140,12 @@ class DemoExportService {
 				'home_cats'   => $this->slugsFor( $home ),
 			],
 			'counts'       => [
-				'brands'     => count( $brands ),
 				'categories' => count( $categories ),
 				'features'   => count( $features ),
 				'products'   => count( $products ),
 				'groups'     => count( $groups ),
 				'media'      => count( $this->media ),
 			],
-			'brands'        => $brands,
 			'categories'    => $categories,
 			'features'      => $features,
 			'products'      => $products,
@@ -294,40 +288,6 @@ class DemoExportService {
 	// Sections
 	// ──────────────────────────────────────────────────────────────────────────
 
-	private function exportBrands( array $product_ids ): array {
-		$p   = $this->db->table( 'products' );
-		$ids = $this->db->getColumn(
-			"SELECT DISTINCT brand_id FROM {$p} WHERE id IN (?a) AND brand_id IS NOT NULL AND brand_id > 0",
-			$product_ids
-		);
-		if ( empty( $ids ) ) {
-			return [];
-		}
-		$rows = $this->db->getArray(
-			"SELECT * FROM {$this->db->table('brands')} WHERE id IN (?a) ORDER BY position ASC, id ASC",
-			array_map( 'intval', $ids )
-		);
-		$out = [];
-		foreach ( $rows as $r ) {
-			$tr   = $this->translations( 'brand_translations', 'brand_id', (int) $r['id'], [ 'name', 'description' ] );
-			$slug = $this->stableSlug( (string) $r['slug'], $tr, 'brand-' . $r['id'] );
-			$this->brand_slug[ (int) $r['id'] ] = $slug;
-			$out[] = [
-				'key'          => $slug,
-				'slug'         => $slug,
-				'image'        => $this->mediaKey( $r['image_id'] ),
-				'position'     => (int) $r['position'],
-				'status'       => (string) $r['status'],
-				'translations' => $tr,
-			];
-		}
-		return $out;
-	}
-
-	/**
-	 * Scope categories + their ancestors (so the importer can rebuild the tree
-	 * with correct parents), in nested-set order so parents precede children.
-	 */
 	private function exportCategories( array $scope_ids, array $product_ids ): array {
 		$cats = $this->db->table( 'categories' );
 		$pc   = $this->db->table( 'product_categories' );
@@ -425,12 +385,17 @@ class DemoExportService {
 			$tr   = $this->translations( 'product_feature_translations', 'feature_id', $id, [ 'name', 'description' ] );
 			$vars = [];
 			foreach ( $this->db->getArray( "SELECT * FROM {$fvr} WHERE feature_id = ?i ORDER BY position ASC, id ASC", $id ) as $v ) {
-				$vtr  = $this->translations( 'product_feature_variant_translations', 'variant_id', (int) $v['id'], [ 'name' ] );
+				// 0.2.44: brand page fields travel with the choice (description /
+				// meta_title / meta_desc in the translations, slug / logo / site on the row).
+				$vtr  = $this->translations( 'product_feature_variant_translations', 'variant_id', (int) $v['id'], [ 'name', 'description', 'meta_title', 'meta_desc' ] );
 				$vkey = $this->feature_key[ $id ] . ':' . $this->stableSlug( '', $vtr, 'variant-' . $v['id'] );
 				$this->variant_key[ (int) $v['id'] ] = $vkey;
 				$vars[] = [
 					'key'          => $vkey,
 					'color_hex'    => $v['color_hex'] ?: null,
+					'slug'         => (string) ( $v['slug'] ?? '' ),
+					'logo'         => $this->mediaKey( $v['logo_id'] ?? null ),
+					'website_url'  => (string) ( $v['website_url'] ?? '' ),
 					'position'     => (int) $v['position'],
 					'status'       => (string) $v['status'],
 					'translations' => $vtr,
@@ -507,7 +472,6 @@ class DemoExportService {
 					$item[ $col ] = $r[ $col ];
 				}
 			}
-			$item['brand']        = ( $r['brand_id'] && isset( $this->brand_slug[ (int) $r['brand_id'] ] ) ) ? $this->brand_slug[ (int) $r['brand_id'] ] : null;
 			$item['translations'] = $this->translations( 'product_translations', 'product_id', $id, [ 'name', 'description', 'short_desc', 'meta_title', 'meta_desc' ] );
 
 			$item['categories'] = [];
@@ -855,7 +819,6 @@ class DemoExportService {
 		$this->feature_key  = [];
 		$this->variant_key  = [];
 		$this->product_key  = [];
-		$this->brand_slug   = [];
 		$this->pkg_dir      = '';
 	}
 

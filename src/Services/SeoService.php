@@ -10,6 +10,8 @@
  *   /shop/{category-slug}/                    → category page
  *   /shop/{parent-slug}/{child-slug}/         → nested category
  *   /product/{slug}/                          → single product
+ *   /brands/                                  → all brands (0.2.44)
+ *   /brands/{brand-slug}/                     → one brand's page (0.2.44)
  *
  * @package TitanCart\Services
  */
@@ -26,6 +28,7 @@ class SeoService {
     /** Default URL patterns — used when DB has no settings or invalid patterns. */
     private const DEFAULT_PRODUCT_PATTERN  = '/product/{slug}/';
     private const DEFAULT_CATEGORY_PATTERN = '/shop/{slug}/';
+    private const DEFAULT_BRAND_PATTERN    = '/brands/{slug}/';
 
     /**
      * Tag URL prefix. Hardcoded to '/product-tag/' to avoid collision with
@@ -52,6 +55,20 @@ class SeoService {
         '/browse/{slug}/',
     ];
 
+    /**
+     * Allowed brand URL patterns (whitelist, 0.2.44). The prefix alone is the
+     * all-brands page (/brands/), prefix + slug is one brand (/brands/nike/) —
+     * the same shape as the category prefix, where /shop/ is the shop index.
+     * Chosen at Settings → SEO like the product and category patterns; none
+     * of these collides with a WordPress built-in rewrite.
+     */
+    public const ALLOWED_BRAND_PATTERNS = [
+        '/brands/{slug}/',
+        '/brand/{slug}/',
+        '/manufacturer/{slug}/',
+        '/b/{slug}/',
+    ];
+
     /* ──────────────────────────────────────────────────────────────────────────
      * URL pattern config — read from tc_settings, cached per request.
      * Only whitelisted patterns in ALLOWED_PRODUCT_PATTERNS / ALLOWED_CATEGORY_PATTERNS
@@ -69,12 +86,13 @@ class SeoService {
 
         $product_pattern  = self::DEFAULT_PRODUCT_PATTERN;
         $category_pattern = self::DEFAULT_CATEGORY_PATTERN;
+        $brand_pattern    = self::DEFAULT_BRAND_PATTERN;
 
         try {
             $db   = titancart_db();
             $rows = $db->getArray(
                 "SELECT `key`, value FROM {$db->table('settings')}
-                 WHERE section = 'seo' AND `key` IN ('product_url_pattern', 'category_url_pattern')"
+                 WHERE section = 'seo' AND `key` IN ('product_url_pattern', 'category_url_pattern', 'brand_url_pattern')"
             );
             foreach ( $rows as $r ) {
                 if ( $r['key'] === 'product_url_pattern' && ! empty( $r['value'] ) ) {
@@ -82,6 +100,9 @@ class SeoService {
                 }
                 if ( $r['key'] === 'category_url_pattern' && ! empty( $r['value'] ) ) {
                     $category_pattern = $r['value'];
+                }
+                if ( $r['key'] === 'brand_url_pattern' && ! empty( $r['value'] ) ) {
+                    $brand_pattern = $r['value'];
                 }
             }
         } catch ( \Throwable $e ) {
@@ -95,10 +116,14 @@ class SeoService {
         if ( ! in_array( $category_pattern, self::ALLOWED_CATEGORY_PATTERNS, true ) ) {
             $category_pattern = self::DEFAULT_CATEGORY_PATTERN;
         }
+        if ( ! in_array( $brand_pattern, self::ALLOWED_BRAND_PATTERNS, true ) ) {
+            $brand_pattern = self::DEFAULT_BRAND_PATTERN;
+        }
 
         // Extract prefixes (guaranteed safe — all whitelisted patterns have static first segments).
-        $prod_pfx = self::extract_prefix( $product_pattern );
-        $cat_pfx  = self::extract_prefix( $category_pattern );
+        $prod_pfx  = self::extract_prefix( $product_pattern );
+        $cat_pfx   = self::extract_prefix( $category_pattern );
+        $brand_pfx = self::extract_prefix( $brand_pattern );
 
         // Ensure product and category prefixes don't collide.
         if ( $prod_pfx === $cat_pfx ) {
@@ -107,12 +132,20 @@ class SeoService {
             $cat_pfx          = 'shop';
             $category_pattern = self::DEFAULT_CATEGORY_PATTERN;
         }
+        // The brand prefix must not shadow either (no whitelisted brand prefix
+        // appears in the other two lists today, so this only guards the future).
+        if ( $brand_pfx === $prod_pfx || $brand_pfx === $cat_pfx || $brand_pfx === self::TAG_PREFIX ) {
+            $brand_pfx     = 'brands';
+            $brand_pattern = self::DEFAULT_BRAND_PATTERN;
+        }
 
         self::$patterns = [
             'product_prefix'   => $prod_pfx,
             'category_prefix'  => $cat_pfx,
+            'brand_prefix'     => $brand_pfx,
             'product_pattern'  => $product_pattern,
             'category_pattern' => $category_pattern,
+            'brand_pattern'    => $brand_pattern,
         ];
 
         return self::$patterns;
@@ -187,6 +220,19 @@ class SeoService {
             'index.php?tc_tag=$matches[1]',
             'top'
         );
+
+        // ── Brands (0.2.44): ^brands/ = every brand, ^brands/{slug}/ = one brand ──
+        $brand_pfx = preg_quote( $p['brand_prefix'], '/' );
+        add_rewrite_rule(
+            '^' . $brand_pfx . '/([^/]+)/?$',
+            'index.php?tc_brand=$matches[1]',
+            'top'
+        );
+        add_rewrite_rule(
+            '^' . $brand_pfx . '/?$',
+            'index.php?tc_brands=1',
+            'top'
+        );
     }
 
     /**
@@ -202,6 +248,8 @@ class SeoService {
         $vars[] = 'tc_parent_category';
         $vars[] = 'tc_shop';
         $vars[] = 'tc_tag';
+        $vars[] = 'tc_brand';
+        $vars[] = 'tc_brands';
         return $vars;
     }
 
@@ -210,8 +258,8 @@ class SeoService {
      * Hooked to 'wp_head'.
      */
     public static function output_canonical(): void {
-        if ( ! self::is_tc_page() ) {
-            return;
+        if ( ! self::is_tc_page() || is_404() ) {
+            return; // a 404'd brand slug (0.2.44) is a TitanCart query var with no page behind it
         }
 
         $url = self::get_current_canonical();
@@ -321,6 +369,28 @@ class SeoService {
                 __( 'Browse products tagged "%s".', 'titancart-lite' ),
                 $tag_row->name
             );
+        } elseif ( $brand_slug = get_query_var( 'tc_brand' ) ) {
+            // Brand page (0.2.44): the choice's own meta_title / meta_desc, falling
+            // back exactly as categories do — name, then the trimmed description,
+            // then a generic line — so an empty field never yields an empty tag.
+            $context = 'brand';
+            $brand   = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( sanitize_text_field( (string) $brand_slug ) );
+            if ( ! $brand || $brand['status'] !== 'active' ) {
+                return;
+            }
+            $title       = $brand['meta_title'] ?: $brand['name'];
+            $description = $brand['meta_desc']
+                ?: self::trim_for_meta( wp_strip_all_tags( $brand['description'] ) )
+                /* translators: %s = brand name */
+                ?: sprintf( __( 'Shop %s products.', 'titancart-lite' ), $brand['name'] );
+            if ( $brand['logo_url'] ) {
+                $og_image     = $brand['logo_url'];
+                $og_image_alt = $brand['name'];
+            }
+        } elseif ( get_query_var( 'tc_brands' ) ) {
+            $context     = 'brands';
+            $title       = __( 'Brands', 'titancart-lite' );
+            $description = __( 'Shop by brand.', 'titancart-lite' );
         }
 
         $request_uri = sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ?? '/' ) );
@@ -558,6 +628,24 @@ class SeoService {
         return home_url( self::tag_base() . '/' . $slug . '/' );
     }
 
+    /**
+     * URL base path for brands, e.g. '/brands' (0.2.44). Follows the
+     * brand_url_pattern SEO setting.
+     */
+    public static function brand_base(): string {
+        return '/' . self::get_url_patterns()['brand_prefix'];
+    }
+
+    /** One brand's page from its slug, e.g. https://site/brands/nike/ */
+    public static function brand_url( string $slug ): string {
+        return home_url( self::brand_base() . '/' . rawurlencode( $slug ) . '/' );
+    }
+
+    /** The all-brands page, e.g. https://site/brands/ */
+    public static function brands_url(): string {
+        return home_url( self::brand_base() . '/' );
+    }
+
     /* ──────────────────────────────────────────────────────────────────────────
      * Helpers
      * ────────────────────────────────────────────────────────────────────────── */
@@ -571,6 +659,8 @@ class SeoService {
             || get_query_var( 'tc_category' )
             || get_query_var( 'tc_shop' )
             || get_query_var( 'tc_tag' )
+            || get_query_var( 'tc_brand' )
+            || get_query_var( 'tc_brands' )
         );
     }
 
@@ -596,6 +686,12 @@ class SeoService {
         }
         if ( $tag = get_query_var( 'tc_tag' ) ) {
             return home_url( self::tag_base() . '/' . $tag . '/' );
+        }
+        if ( $brand = get_query_var( 'tc_brand' ) ) {
+            return self::brand_url( sanitize_title( (string) $brand ) );
+        }
+        if ( get_query_var( 'tc_brands' ) ) {
+            return self::brands_url();
         }
         return null;
     }

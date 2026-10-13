@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.42
+ * Version:     0.2.44
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.42' );
+define( 'TITANCART_VERSION',     '0.2.44' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -413,6 +413,43 @@ if ( ! function_exists( 'titancart_category_url' ) ) {
      */
     function titancart_category_url( string $slug ): string {
         return \TitanCart\Services\SeoService::category_url( $slug );
+    }
+}
+
+if ( ! function_exists( 'titancart_brand_url' ) ) {
+    /**
+     * Build a brand page URL from a brand slug, respecting SEO settings (0.2.44).
+     * A brand is a choice of a Brand-purpose attribute; its slug is the choice's
+     * SEO name in Attributes → (brand attribute) → Choices.
+     */
+    function titancart_brand_url( string $slug ): string {
+        return \TitanCart\Services\SeoService::brand_url( $slug );
+    }
+}
+
+if ( ! function_exists( 'titancart_brands_url' ) ) {
+    /**
+     * The all-brands page URL (0.2.44).
+     */
+    function titancart_brands_url(): string {
+        return \TitanCart\Services\SeoService::brands_url();
+    }
+}
+
+if ( ! function_exists( 'titancart_get_brands' ) ) {
+    /**
+     * List the store's brands for themes and extensions (0.2.44) — the public
+     * read path so no theme carries SQL against TitanCart tables.
+     *
+     * @param array $args  with_products (bool, default true) · include_hidden (bool)
+     *                     · limit (int, 0 = all) · order ('attribute'|'name')
+     *                     · feature_id (int, one brand attribute only).
+     * @return array Rows: id, feature_id, name, slug, url, logo_id, logo_url,
+     *               website_url, description, meta_title, meta_desc,
+     *               product_count, status.
+     */
+    function titancart_get_brands( array $args = [], string $lang = 'en' ): array {
+        return ( new \TitanCart\Modules\Products\BrandRepository() )->get_list( $args, $lang );
     }
 }
 

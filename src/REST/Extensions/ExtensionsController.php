@@ -567,7 +567,8 @@ class ExtensionsController extends WP_REST_Controller {
     //    why this differs from the extension id 'sitemap')
     //    Reference fields: include_products, products_change, products_priority,
     //    include_categories, categories_change, categories_priority,
-    //    include_pages, pages_change, pages_priority
+    //    include_pages, pages_change, pages_priority,
+    //    include_brands, brands_change, brands_priority (0.2.44)
     // ─────────────────────────────────────────────────────────────────────
     private static function schema_sitemap(): array {
         $freq_options = [
@@ -594,6 +595,15 @@ class ExtensionsController extends WP_REST_Controller {
                         [ 'key' => 'include_products',   'label' => 'Include products in sitemap', 'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'products_change',    'label' => 'Change frequency',            'type' => 'select',   'default' => 'daily', 'options' => $freq_options ],
                         [ 'key' => 'products_priority',  'label' => 'Priority',                    'type' => 'select',   'default' => '0.5',   'options' => $priority_options ],
+                    ],
+                ],
+                [
+                    'id'     => 'brands',
+                    'title'  => 'Brands',
+                    'fields' => [
+                        [ 'key' => 'include_brands',     'label' => 'Include brand pages in sitemap', 'type' => 'checkbox', 'default' => '1' ],
+                        [ 'key' => 'brands_change',      'label' => 'Change frequency',              'type' => 'select',   'default' => 'weekly', 'options' => $freq_options ],
+                        [ 'key' => 'brands_priority',    'label' => 'Priority',                      'type' => 'select',   'default' => '0.5',    'options' => $priority_options ],
                     ],
                 ],
                 [

@@ -121,7 +121,7 @@ class ProductRepository {
      *   category_id     int               Filter to products in a category
      *   search          string            Name LIKE search
      *   sku             string            Exact SKU match
-     *   brand_id        int
+     *   brand_variant_id int   — only products carrying this Brand-attribute choice (0.2.44)
      *   featured        bool
      *   stock_status    string            'in_stock'|'out_of_stock'
      *   price_min       float
@@ -147,7 +147,7 @@ class ProductRepository {
             'category_ids'   => [],
             'search'         => '',
             'sku'            => '',
-            'brand_id'       => 0,
+            'brand_variant_id' => 0,
             'featured'       => null,
             'stock_status'   => '',
             'price_min'      => null,
@@ -198,10 +198,17 @@ class ProductRepository {
             $args[]       = $params['sku'];
         }
 
-        // Brand.
-        if ( $params['brand_id'] > 0 ) {
-            $conditions[] = "p.brand_id = ?i";
-            $args[]       = (int) $params['brand_id'];
+        // Brand (0.2.44): the brand archive. A brand is a choice of a
+        // purpose='brand' attribute, so "this brand's products" = products whose
+        // feature value points at that choice. A WHERE condition (EXISTS), NOT a
+        // join: $args is positional and the join block above has already been
+        // followed by condition args (status / type / sku), so a join added
+        // here would put its placeholder BEFORE theirs in the SQL while its
+        // value lands AFTER them in $args — the first build did exactly that and
+        // bound the variant id to p.status (zero rows on every brand page).
+        if ( (int) $params['brand_variant_id'] > 0 ) {
+            $conditions[] = "EXISTS (SELECT 1 FROM {$this->t_feature_vals} bfv WHERE bfv.product_id = p.id AND bfv.variant_id = ?i)";
+            $args[]       = (int) $params['brand_variant_id'];
         }
 
         // Featured.
@@ -377,7 +384,7 @@ class ProductRepository {
             "SELECT DISTINCT p.id, p.sku, p.slug, p.price, p.list_price, p.stock_quantity,
                     p.stock_status, p.type, p.status, p.featured, p.rating_avg,
                     p.rating_count, p.sales_count, p.created_at, p.updated_at,
-                    p.weight, p.weight_unit, p.free_shipping, p.brand_id,
+                    p.weight, p.weight_unit, p.free_shipping,
                     pt.name, pt.short_desc
              FROM {$this->t_products} p
              LEFT JOIN {$this->t_trans} pt ON pt.product_id = p.id AND pt.language_code = ?s
@@ -490,9 +497,17 @@ class ProductRepository {
      * surfaces. Static so the theme's homepage strips (which build rows without
      * going through get_list) can reuse the exact same resolution.
      *
+     * 0.2.44 — brand pages. Three keys are ADDED beside the string, which is
+     * unchanged because card.php, shop.js, both themes and the product-feeds
+     * generators read it as plain text:
+     *   brand_id   int    the choice (variant) id, 0 for free text / none
+     *   brand_slug string the choice's SEO name, '' when it has no page
+     *   brand_url  string the brand page address, '' when the choice is hidden,
+     *                     slug-less or free text — cards link only when non-empty
+     *
      * @param array  $products Product rows (each an assoc array with an 'id').
      * @param string $lang     Language code for the variant-name translation.
-     * @return array The same rows, each with a 'brand' string key added.
+     * @return array The same rows, each with 'brand', 'brand_id', 'brand_slug', 'brand_url' keys added.
      */
     public static function attach_brand_to_rows( array $products, string $lang = 'en' ): array {
         if ( empty( $products ) ) {
@@ -511,12 +526,16 @@ class ProductRepository {
         $t_vals  = $db->table( 'product_feature_values' );
         $t_feat  = $db->table( 'product_features' );
         $t_vtrn  = $db->table( 'product_feature_variant_translations' );
+        $t_var   = $db->table( 'product_feature_variants' );
 
         // First active brand-purpose attribute value per product wins
         // (ordered by feature position, then id, for deterministic output).
         $rows = $db->getArray(
             "SELECT fv.product_id AS product_id,
-                    COALESCE(vt.name, fv.value_str, fv.value_text) AS brand_value
+                    COALESCE(vt.name, fv.value_str, fv.value_text) AS brand_value,
+                    fv.variant_id AS variant_id,
+                    v.slug AS brand_slug,
+                    v.status AS brand_status
              FROM {$t_vals} fv
              INNER JOIN {$t_feat} f
                      ON f.id = fv.feature_id
@@ -525,6 +544,8 @@ class ProductRepository {
              LEFT JOIN {$t_vtrn} vt
                     ON vt.variant_id = fv.variant_id
                    AND vt.language_code = ?s
+             LEFT JOIN {$t_var} v
+                    ON v.id = fv.variant_id
              WHERE fv.product_id IN (?a)
              ORDER BY f.position ASC, f.id ASC",
             $lang,
@@ -538,14 +559,25 @@ class ProductRepository {
             if ( ! isset( $brand_map[ $pid ] ) ) {
                 $val = trim( (string) ( $r['brand_value'] ?? '' ) );
                 if ( '' !== $val ) {
-                    $brand_map[ $pid ] = $val;
+                    $slug   = (string) ( $r['brand_slug'] ?? '' );
+                    $linked = $slug !== '' && ( $r['brand_status'] ?? '' ) === 'active';
+                    $brand_map[ $pid ] = [
+                        'name' => $val,
+                        'id'   => (int) ( $r['variant_id'] ?? 0 ),
+                        'slug' => $slug,
+                        'url'  => $linked ? BrandRepository::url( $slug ) : '',
+                    ];
                 }
             }
         }
 
         foreach ( $products as &$p ) {
-            $pid         = (int) ( $p['id'] ?? 0 );
-            $p['brand']  = $brand_map[ $pid ] ?? '';
+            $pid             = (int) ( $p['id'] ?? 0 );
+            $b               = $brand_map[ $pid ] ?? null;
+            $p['brand']      = $b ? $b['name'] : '';
+            $p['brand_id']   = $b ? $b['id']   : 0;
+            $p['brand_slug'] = $b ? $b['slug'] : '';
+            $p['brand_url']  = $b ? $b['url']  : '';
         }
         unset( $p );
 
@@ -984,7 +1016,7 @@ class ProductRepository {
 
         // Core product row fields.
         $allowed_fields = [
-            'parent_id', 'brand_id', 'sku', 'slug', 'price', 'list_price', 'cost_price',
+            'parent_id', 'sku', 'slug', 'price', 'list_price', 'cost_price',
             'weight', 'weight_unit', 'length', 'width', 'height', 'dimension_unit',
             'stock_quantity', 'stock_status', 'track_inventory', 'allow_backorders',
             'min_quantity', 'max_quantity', 'quantity_step',

@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 73;
+    public const MIGRATION_LATEST = 75;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -1598,8 +1598,9 @@ JS;
                 require_once ABSPATH . 'wp-admin/includes/upgrade.php';
                 $schema = \TitanCart\DB\Schema::all();
                 // Run dbDelta for ALL tables — safe on existing tables, creates new ones.
+                // Array form on purpose: a bare string is split on every ";" (see Installer::create_tables()).
                 foreach ( $schema as $sql ) {
-                    dbDelta( $sql );
+                    dbDelta( [ $sql ] );
                 }
 
                 // Seed default return reasons if table is empty.
@@ -3452,7 +3453,165 @@ JS;
                     $wpdb->query( "UPDATE {$features} SET compareable = 1 WHERE compareable = 0" );
                 }
                 update_option( 'titancart_migration_version', 73, false );
-                // ⚠️ Adding Migration 74+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ──────────────────────────────────────────────────────────────
+            // Migration 74 (0.2.43): create tc_product_feature_variants on
+            // stores whose fresh install never got it.
+            // ──────────────────────────────────────────────────────────────
+            // Root cause: its CREATE TABLE carried two semicolons inside the
+            // price_modifier column COMMENT, Installer::create_tables() handed
+            // each statement to dbDelta() as a STRING, and dbDelta() explodes a
+            // string on every ";" — the statement was cut inside the quoted
+            // comment, the SQL was invalid, and the table was silently skipped.
+            // Stores installed before that comment existed have the table (the
+            // column reached them through Migration 68, which uses the array
+            // form). Every fresh install after it does not: attribute choices
+            // could not be saved, and the shop grid's swatch / attribute-line
+            // query failed on each product listing.
+            // Targeted on purpose — only this one statement was affected, so
+            // only this one table is created, and only when it is missing.
+            // Plain CREATE TABLE IF NOT EXISTS (no dbDelta): nothing to diff on
+            // a table that does not exist. Re-entry safe. Schema.php and the
+            // installer are fixed in the same release.
+            if ( $migration_version < 74 ) {
+                global $wpdb;
+                $variants = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'product_feature_variants';
+                if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $variants ) ) ) {
+                    foreach ( \TitanCart\DB\Schema::all() as $sql ) {
+                        if ( 0 === strpos( $sql, "CREATE TABLE {$variants} (" ) ) {
+                            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is Schema.php's own literal CREATE (no user input).
+                            $wpdb->query( str_replace( 'CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ', $sql ) );
+                            break;
+                        }
+                    }
+                    if ( ! $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $variants ) ) ) {
+                        titancart_log( '[TitanCart] Migration 74: could not create ' . $variants . ' — ' . $wpdb->last_error );
+                    }
+                }
+                update_option( 'titancart_migration_version', 74, false );
+            }
+
+            // ──────────────────────────────────────────────────────────────
+            // Migration 75 (0.2.44): brand pages.
+            // ──────────────────────────────────────────────────────────────
+            // (a) tc_product_feature_variants gains slug / logo_id / website_url
+            //     and tc_product_feature_variant_translations gains description /
+            //     meta_title / meta_desc — the per-choice brand page data. Explicit
+            //     SHOW COLUMNS-guarded ALTERs (Migration 69 precedent): Sean
+            //     upgrades by file copy, so activation-time dbDelta never runs.
+            // (b) Every existing choice of a purpose='brand' attribute gets a slug
+            //     from its name, unique across all brand attributes, so brand
+            //     pages exist the moment the upgrade lands.
+            // (c) The OLD brand plumbing (tc_brands, tc_brand_translations,
+            //     tc_products.brand_id — never reachable from the admin, written
+            //     only by demo packages, and empty in every hosted package and on
+            //     demoxpert, Oct 7 2026) is dropped — but ONLY when it is empty.
+            //     A store that somehow holds rows keeps them and a warning is
+            //     logged, so the migration can never destroy data it did not
+            //     verify. Schema.php no longer creates any of it.
+            // Re-entry safe throughout.
+            if ( $migration_version < 75 ) {
+                global $wpdb;
+                $pfx       = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+                $variants  = $pfx . 'product_feature_variants';
+                $var_trans = $pfx . 'product_feature_variant_translations';
+                $features  = $pfx . 'product_features';
+                $products  = $pfx . 'products';
+                $brands    = $pfx . 'brands';
+                $brand_tr  = $pfx . 'brand_translations';
+                $has = static function ( string $table, string $column ) use ( $wpdb ): bool {
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table = prefix . constant; $column is a literal from this file.
+                    return (bool) $wpdb->get_row( "SHOW COLUMNS FROM {$table} LIKE '{$column}'" );
+                };
+                $table_exists = static function ( string $table ) use ( $wpdb ): bool {
+                    return (bool) $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) );
+                };
+                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- table names are prefix . constant; DDL over literals, no user input.
+                if ( $table_exists( $variants ) ) {
+                    if ( ! $has( $variants, 'slug' ) ) {
+                        $wpdb->query( "ALTER TABLE {$variants} ADD COLUMN slug VARCHAR(255) NOT NULL DEFAULT '' AFTER price_modifier" );
+                    }
+                    if ( ! $has( $variants, 'logo_id' ) ) {
+                        $wpdb->query( "ALTER TABLE {$variants} ADD COLUMN logo_id BIGINT UNSIGNED NULL AFTER slug" );
+                    }
+                    if ( ! $has( $variants, 'website_url' ) ) {
+                        $wpdb->query( "ALTER TABLE {$variants} ADD COLUMN website_url VARCHAR(255) NOT NULL DEFAULT '' AFTER logo_id" );
+                    }
+                    $idx = $wpdb->get_results( "SHOW INDEX FROM {$variants} WHERE Key_name = 'idx_slug'" );
+                    if ( empty( $idx ) ) {
+                        $wpdb->query( "ALTER TABLE {$variants} ADD KEY idx_slug (slug(191))" );
+                    }
+                }
+                if ( $table_exists( $var_trans ) ) {
+                    if ( ! $has( $var_trans, 'description' ) ) {
+                        $wpdb->query( "ALTER TABLE {$var_trans} ADD COLUMN description LONGTEXT NULL AFTER name" );
+                    }
+                    if ( ! $has( $var_trans, 'meta_title' ) ) {
+                        $wpdb->query( "ALTER TABLE {$var_trans} ADD COLUMN meta_title VARCHAR(255) NULL AFTER description" );
+                    }
+                    if ( ! $has( $var_trans, 'meta_desc' ) ) {
+                        $wpdb->query( "ALTER TABLE {$var_trans} ADD COLUMN meta_desc VARCHAR(512) NULL AFTER meta_title" );
+                    }
+                }
+
+                // (b) slugs for existing brand choices.
+                if ( $table_exists( $variants ) && $has( $variants, 'slug' ) && $table_exists( $features ) ) {
+                    $rows = $wpdb->get_results(
+                        "SELECT v.id, vt.name
+                         FROM {$variants} v
+                         INNER JOIN {$features} f ON f.id = v.feature_id AND f.purpose = 'brand'
+                         LEFT JOIN {$var_trans} vt ON vt.variant_id = v.id AND vt.language_code = 'en'
+                         WHERE v.slug = ''
+                         ORDER BY f.position ASC, f.id ASC, v.position ASC, v.id ASC"
+                    );
+                    foreach ( (array) $rows as $r ) {
+                        $base = trim( (string) ( $r->name ?? '' ) );
+                        if ( $base === '' ) {
+                            $base = 'brand-' . (int) $r->id;
+                        }
+                        $slug = \TitanCart\Modules\Products\BrandRepository::unique_slug( $base, (int) $r->id );
+                        $wpdb->update( $variants, [ 'slug' => $slug ], [ 'id' => (int) $r->id ], [ '%s' ], [ '%d' ] );
+                    }
+                }
+
+                // (c) retire the old brand tables, only when empty.
+                $old_rows = 0;
+                if ( $table_exists( $brands ) ) {
+                    $old_rows += (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$brands}" );
+                }
+                if ( $table_exists( $products ) && $has( $products, 'brand_id' ) ) {
+                    $old_rows += (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$products} WHERE brand_id IS NOT NULL AND brand_id > 0" );
+                }
+                if ( $old_rows === 0 ) {
+                    if ( $table_exists( $brand_tr ) ) {
+                        $wpdb->query( "DROP TABLE {$brand_tr}" );
+                    }
+                    if ( $table_exists( $brands ) ) {
+                        $wpdb->query( "DROP TABLE {$brands}" );
+                    }
+                    if ( $table_exists( $products ) && $has( $products, 'brand_id' ) ) {
+                        $idx = $wpdb->get_results( "SHOW INDEX FROM {$products} WHERE Key_name = 'idx_brand_id'" );
+                        if ( ! empty( $idx ) ) {
+                            $wpdb->query( "ALTER TABLE {$products} DROP INDEX idx_brand_id" );
+                        }
+                        $wpdb->query( "ALTER TABLE {$products} DROP COLUMN brand_id" );
+                    }
+                } else {
+                    titancart_log( '[TitanCart] Migration 75: the retired brand tables hold ' . $old_rows . ' row(s) — left in place. Brands are the choices of a Brand attribute now; move the data by hand, then drop tc_brands, tc_brand_translations and tc_products.brand_id.' );
+                }
+                // phpcs:enable
+
+                // (d) The two brand rewrite rules must reach WordPress's stored
+                //     rule set on a FILE-COPY upgrade (no activation, so no flush).
+                //     Migrations run before `init` registers our rules, so a
+                //     flush here would store a set WITHOUT them — deleting the
+                //     option instead makes WP_Rewrite rebuild it lazily on the
+                //     next request, after `init`, with every rule present.
+                delete_option( 'rewrite_rules' );
+
+                update_option( 'titancart_migration_version', 75, false );
+                // ⚠️ Adding Migration 76+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

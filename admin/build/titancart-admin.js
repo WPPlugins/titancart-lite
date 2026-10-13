@@ -9650,6 +9650,8 @@
     const [newVarHex,    setNewVarHex]    = useState('');
         // S466 (KI-110): one-line notice after a delete merged assignments into a same-name survivor.
         const [varNotice,    setVarNotice]    = useState('');
+        // 0.2.44: which brand choices have their page panel open ({ id: true }).
+        const [varOpen,      setVarOpen]      = useState({});
 
         // Categories sub-state (for the Categories tab)
         const [featCats,     setFeatCats]     = useState([]);   // assigned category IDs
@@ -9669,7 +9671,7 @@
             { v:'filter',           l:'Storefront filters',   desc:'Appears in category page filters so customers can search by this attribute.' },
             { v:'variation_split',  l:'Variations (separate products)', desc:'Each combination (e.g. Red / Large) becomes its own product with a unique SKU, price, and stock.' },
             { v:'variation_shared', l:'Variations (shared product)',    desc:'One product with selectable options (e.g. pick Color, pick Size) that share the same SKU.' },
-            { v:'brand',            l:'Brand / Manufacturer',  desc:'Displayed as the product brand on the storefront.' },
+            { v:'brand',            l:'Brand / Manufacturer',  desc:'Shown as the product brand on cards and product pages. Each choice gets its own brand page (logo, description, SEO name, page title, meta description, website) under /brands/, and the brand name links to it. Edit a choice’s page on the Choices tab.' },
             { v:'info',             l:'Additional specs',      desc:'Shown in the product specifications table.' },
         ];
         // Display type + list display options depend on the selected purpose
@@ -9807,9 +9809,16 @@
                     show_on_pdp: !!form.show_on_pdp, parent_id:0, purpose:'info', filter_type:'none',
                     filterable:false, compareable:false }
                 : Object.assign({}, form, { filter_type: cardDisplayForSave(form) });
-            var req = fid
-                ? apiFetch('/product-features/' + fid, { method:'PUT',  body:payload })
-                : apiFetch('/product-features',        { method:'POST', body:payload });
+            // Edited choices (a brand's page fields, a renamed choice, a hex) ride
+            // along with the attribute's Save — one button saves the whole modal.
+            var pendingChoices = (fid && variants.some(function(v){ return v._dirty; }))
+                ? apiFetch('/product-features/' + fid + '/variants', { method:'POST', body:{ variants: variantsPayload() } }).catch(function(){})
+                : Promise.resolve();
+            var req = pendingChoices.then(function() {
+                return fid
+                    ? apiFetch('/product-features/' + fid, { method:'PUT',  body:payload })
+                    : apiFetch('/product-features',        { method:'POST', body:payload });
+            });
             req.then(function(d) {
                 var savedId = d.feature_id || d.id || fid;
                 // An attribute inside a group uses the group's categories (the
@@ -9899,22 +9908,60 @@
                 });
             });
         }
-        function saveAllVariants() {
-            if (!editing) return;
-            var fid = editing.feature_id || editing.id;
+        // 0.2.44 — brand page panel per choice (Brand-purpose attributes only).
+        function toggleVarOpen(vid) {
+            setVarOpen(function(prev){ var n = Object.assign({}, prev); if (n[vid]) { delete n[vid]; } else { n[vid] = true; } return n; });
+        }
+        function pickBrandLogo(vid) {
+            if (!window.wp || !wp.media) { alert('WordPress media library not available.'); return; }
+            var frame = wp.media({ title:'Select Brand Logo', button:{ text:'Use this logo' }, multiple:false, library:{ type:'image' } });
+            frame.on('select', function() {
+                var att = frame.state().get('selection').first().toJSON();
+                setVariants(function(prev) {
+                    return prev.map(function(v) {
+                        if (Number(v.id) !== Number(vid)) return v;
+                        var copy = Object.assign({}, v);
+                        copy.logo_id  = att.id;
+                        copy.logo_url = (att.sizes && att.sizes.thumbnail) ? att.sizes.thumbnail.url : att.url;
+                        copy._dirty   = true;
+                        return copy;
+                    });
+                });
+            });
+            frame.open();
+        }
+        // Payload for POST /product-features/{id}/variants — shared by the Choices
+        // tab's "Save Changes" and the attribute's own Save (0.2.44: Sean edited a
+        // brand choice's page, pressed the attribute's Save, and lost the edits —
+        // the two buttons must never disagree about what gets saved).
+        function variantsPayload() {
             // Send each row's OWN position (not its list index): in Alphabetical
             // mode the list is name-ordered, and index would silently overwrite
             // the manual order. Server normalises color_hex (with/without '#').
-            var payload = variants.map(function(v, idx) {
+            return variants.map(function(v, idx) {
                 var p = parseInt(v.position);
                 var d = { id: Number(v.id), name: v.name || '', position: isNaN(p) ? idx : p };
                 d.color_hex = normHex(v.color_hex) || '';
                 // S478: site-wide price change (blank clears)
                 d.price_modifier = (v.price_modifier === '' || v.price_modifier == null || isNaN(parseFloat(v.price_modifier))) ? null : parseFloat(v.price_modifier);
+                // 0.2.44: brand page fields (the server ignores them on a non-brand attribute).
+                if (form.purpose === 'brand') {
+                    d.slug        = v.slug || '';
+                    d.logo_id     = v.logo_id ? Number(v.logo_id) : 0;
+                    d.website_url = v.website_url || '';
+                    d.description = v.description || '';
+                    d.meta_title  = v.meta_title || '';
+                    d.meta_desc   = v.meta_desc || '';
+                    d.status      = v.status === 'disabled' ? 'disabled' : 'active';
+                }
                 return d;
             });
+        }
+        function saveAllVariants() {
+            if (!editing) return;
+            var fid = editing.feature_id || editing.id;
             apiFetch('/product-features/' + fid + '/variants', {
-                method:'POST', body:{ variants: payload }
+                method:'POST', body:{ variants: variantsPayload() }
             }).then(function(d) {
                 setVariants(Array.isArray(d) ? d : []);
             }).catch(function(){});
@@ -10337,7 +10384,9 @@
                                 )
                                 : h(Fragment, null,
                                     h('p', { style:{ fontSize:12, color:mutedColor, marginBottom:S.md } },
-                                        'Define the selectable choices for this attribute (e.g. Red, Blue, Green for Color). Hex colors work with or without the #.'),
+                                        form.purpose === 'brand'
+                                            ? 'Each choice is a brand with its own page. Open a choice’s page to set its logo, description, SEO name, page title, meta description and website. A choice marked Hidden keeps its products but its page goes offline and it leaves the all-brands page.'
+                                            : 'Define the selectable choices for this attribute (e.g. Red, Blue, Green for Color). Hex colors work with or without the #.'),
                                     // Sort bar (roadmap #11)
                                     h('div', { style:{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:S.md, marginBottom:S.lg,
                                         padding:S.sm+'px '+S.md+'px', borderRadius:8, border:'1px solid '+borderColor, background:dark?'rgba(255,255,255,.03)':'#F9FAFB' } },
@@ -10377,7 +10426,7 @@
                                                 onKeyDown:function(e){ if(e.key==='Enter'){ e.preventDefault(); addVariant(); } },
                                                 style:Object.assign({}, fs, { width:'100%', fontSize:13 }) })
                                         ),
-                                        h('div', { style:{ width:110 } },
+                                        form.purpose !== 'brand' && h('div', { style:{ width:110 } },
                                             h('label', { style:{ fontSize:11, color:mutedColor, display:'block', marginBottom:3 } }, 'Hex color'),
                                             h('div', { style:{ display:'flex', gap:4, alignItems:'center' } },
                                                 h('input', { type:'text', value:newVarHex, placeholder:'FF0000',
@@ -10398,10 +10447,10 @@
                                     !varLoading && variants.length === 0 && h('div', { style:{ color:mutedColor, fontSize:12, textAlign:'center', padding:S.xxl } },
                                         'No choices yet. Type a name above and press Enter or click Add.'),
                                     !varLoading && variants.length > 0 && h('div', null,
-                                        h('div', { style:{ display:'grid', gridTemplateColumns:(form.purpose === 'variation_shared' && !!Number(form.global_prices)) ? '64px 1fr 100px 110px 32px' : '64px 1fr 100px 32px', gap:S.sm, marginBottom:S.xs, padding:'0 '+S.sm+'px' } },
+                                        h('div', { style:{ display:'grid', gridTemplateColumns:(form.purpose === 'variation_shared' && !!Number(form.global_prices)) ? '64px 1fr 100px 110px 32px' : (form.purpose === 'brand' ? '64px 1fr 150px 32px' : '64px 1fr 100px 32px'), gap:S.sm, marginBottom:S.xs, padding:'0 '+S.sm+'px' } },
                                             h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, form.sort_mode === 'alpha' ? '#' : 'Order'),
                                             h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, 'Name'),
-                                            h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, 'Hex Color'),
+                                            h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' } }, form.purpose === 'brand' ? 'Brand page' : 'Hex Color'),
                                             (form.purpose === 'variation_shared' && !!Number(form.global_prices)) ? h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase' }, title:'Added to every product\u2019s price when this choice is selected' }, 'Price change') : null,
                                             h('span')
                                         ),
@@ -10410,7 +10459,8 @@
                                             var manual = form.sort_mode !== 'alpha';
                                             var showPrices = (form.purpose === 'variation_shared' && !!Number(form.global_prices));
                                             var arrowStyle = function(disabled){ return { background:'transparent', border:'1px solid '+borderColor, borderRadius:4, width:18, height:18, padding:0, fontSize:9, lineHeight:'16px', cursor:disabled?'not-allowed':'pointer', color:disabled?borderColor:mutedColor }; };
-                                            return h('div', { key:vid, style:{ display:'grid', gridTemplateColumns:showPrices ? '64px 1fr 100px 110px 32px' : '64px 1fr 100px 32px', gap:S.sm, alignItems:'center',
+                                            var isBrandRow = (form.purpose === 'brand');
+                                            var rowEl = h('div', { key:vid, style:{ display:'grid', gridTemplateColumns:showPrices ? '64px 1fr 100px 110px 32px' : (isBrandRow ? '64px 1fr 150px 32px' : '64px 1fr 100px 32px'), gap:S.sm, alignItems:'center',
                                                 padding:S.xs+'px '+S.sm+'px', borderBottom:'1px solid '+(dark?'rgba(255,255,255,.04)':borderColor),
                                                 background: v._dirty ? (dark?'rgba(37,99,235,.06)':'rgba(37,99,235,.03)') : 'transparent' } },
                                                 // S478: ▲▼ reorder in Manual mode (the number alone in Alphabetical)
@@ -10426,7 +10476,19 @@
                                                             borderColor: v.is_duplicate ? TC.amber : undefined }) }),
                                                     v.is_duplicate && h('span', { title:'Duplicate name', style:{ fontSize:10, fontWeight:600, color:TC.amber, whiteSpace:'nowrap' } }, 'DUP')
                                                 ),
-                                                h('div', { style:{ display:'flex', gap:4, alignItems:'center' } },
+                                                isBrandRow
+                                                    // 0.2.44: logo thumb + "Page" toggle (the panel below the row holds the fields)
+                                                    ? h('div', { style:{ display:'flex', gap:6, alignItems:'center' } },
+                                                        v.logo_url
+                                                            ? h('img', { src:v.logo_url, alt:'', style:{ width:26, height:26, objectFit:'contain', borderRadius:4, border:'1px solid '+borderColor, background:'#fff', flexShrink:0 } })
+                                                            : h('span', { title:'No logo yet', style:{ width:26, height:26, borderRadius:4, border:'1px dashed '+borderColor, flexShrink:0, display:'inline-block' } }),
+                                                        h('button', { type:'button', onClick:function(){ toggleVarOpen(vid); },
+                                                            title: varOpen[vid] ? 'Close the brand page fields' : 'Logo, description, SEO name, page title, meta description, website',
+                                                            style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:6, padding:'4px 8px', fontSize:11, cursor:'pointer', color:TC.accent, whiteSpace:'nowrap' } },
+                                                            (varOpen[vid] ? '▴ ' : '▾ ') + 'Page'),
+                                                        v.status === 'disabled' && h('span', { title:'Hidden: the brand page is offline', style:{ fontSize:10, fontWeight:600, color:TC.amber, whiteSpace:'nowrap' } }, 'HIDDEN')
+                                                    )
+                                                    : h('div', { style:{ display:'flex', gap:4, alignItems:'center' } },
                                                     h('input', { type:'text', value:v.color_hex||'', placeholder:'hex', maxLength:7,
                                                         onChange:function(e){ updateVariantField(vid, 'color_hex', e.target.value); },
                                                         style:Object.assign({}, fs, { fontSize:11, padding:'6px 6px', fontFamily:'monospace', width:'100%' }) }),
@@ -10445,6 +10507,73 @@
                                                     style:{ background:'transparent', border:'1px solid '+borderColor, borderRadius:6,
                                                             padding:'3px 8px', fontSize:11, cursor:'pointer', color:TC.error } }, '\u00D7')
                                             );
+                                            if (!isBrandRow || !varOpen[vid]) return rowEl;
+                                            // 0.2.44 — brand page panel (every field here does something on the storefront:
+                                            // logo + description + website print on the brand page, SEO name is its address,
+                                            // page title / meta description are the <title> and meta tag, Hidden takes it offline).
+                                            var brandLabel = { fontSize:11, color:mutedColor, display:'block', marginBottom:3 };
+                                            var brandInput = Object.assign({}, fs, { fontSize:12, padding:'6px 8px', width:'100%' });
+                                            var brandPanel = h('div', { key:'panel-'+vid, style:{ margin:'0 0 '+S.sm+'px 64px', padding:S.md, borderRadius:8, border:'1px solid '+borderColor,
+                                                background: dark?'rgba(255,255,255,.02)':'#FAFAFA' } },
+                                                h('div', { style:{ display:'grid', gridTemplateColumns:'140px 1fr', gap:S.lg, alignItems:'start' } },
+                                                    // Logo
+                                                    h('div', null,
+                                                        h('label', { style:brandLabel }, 'Logo'),
+                                                        h('div', { style:{ width:120, height:80, borderRadius:8, border:'1px solid '+borderColor, background:'#fff', display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden', marginBottom:6 } },
+                                                            v.logo_url ? h('img', { src:v.logo_url, alt:'', style:{ maxWidth:'100%', maxHeight:'100%', objectFit:'contain' } })
+                                                                       : h('span', { style:{ fontSize:11, color:mutedColor } }, 'No logo')
+                                                        ),
+                                                        h('div', { style:{ display:'flex', gap:4 } },
+                                                            h('button', { type:'button', onClick:function(){ pickBrandLogo(vid); },
+                                                                style:{ padding:'4px 10px', borderRadius:6, border:'1px solid '+borderColor, background:dark?'#2a2a2a':'#F5F5F5', color:textColor, fontSize:11, cursor:'pointer' } },
+                                                                v.logo_url ? 'Change' : 'Choose'),
+                                                            v.logo_url && h('button', { type:'button', title:'Remove logo',
+                                                                onClick:function(){ updateVariantField(vid, 'logo_id', 0); updateVariantField(vid, 'logo_url', ''); },
+                                                                style:{ padding:'4px 8px', borderRadius:6, border:'1px solid '+borderColor, background:'transparent', color:TC.error, fontSize:11, cursor:'pointer' } }, '×')
+                                                        )
+                                                    ),
+                                                    // Text fields
+                                                    h('div', null,
+                                                        h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:S.md, marginBottom:S.md } },
+                                                            h('div', null,
+                                                                h('label', { style:brandLabel }, 'SEO name (address)'),
+                                                                h('input', { type:'text', value:v.slug||'', placeholder:'auto from the name',
+                                                                    onChange:function(e){ updateVariantField(vid, 'slug', e.target.value); }, style:Object.assign({}, brandInput, { fontFamily:'monospace' }) }),
+                                                                v.url && h('a', { href:v.url, target:'_blank', rel:'noopener', style:{ fontSize:11, color:TC.accent, display:'inline-block', marginTop:3, wordBreak:'break-all' } }, v.url)
+                                                            ),
+                                                            h('div', null,
+                                                                h('label', { style:brandLabel }, 'Website'),
+                                                                h('input', { type:'url', value:v.website_url||'', placeholder:'https://',
+                                                                    onChange:function(e){ updateVariantField(vid, 'website_url', e.target.value); }, style:brandInput })
+                                                            )
+                                                        ),
+                                                        h('div', { style:{ marginBottom:S.md } },
+                                                            h('label', { style:brandLabel }, 'Description'),
+                                                            h('textarea', { value:v.description||'', rows:4, placeholder:'Shown at the top of the brand page. Basic HTML is kept.',
+                                                                onChange:function(e){ updateVariantField(vid, 'description', e.target.value); }, style:Object.assign({}, brandInput, { resize:'vertical', fontFamily:'inherit' }) })
+                                                        ),
+                                                        h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:S.md, marginBottom:S.md } },
+                                                            h('div', null,
+                                                                h('label', { style:brandLabel }, 'Page title'),
+                                                                h('input', { type:'text', value:v.meta_title||'', placeholder:'Browser tab title — blank uses the brand name', maxLength:255,
+                                                                    onChange:function(e){ updateVariantField(vid, 'meta_title', e.target.value); }, style:brandInput })
+                                                            ),
+                                                            h('div', null,
+                                                                h('label', { style:brandLabel }, 'Meta description'),
+                                                                h('textarea', { value:v.meta_desc||'', rows:2, maxLength:512, placeholder:'Blank uses the start of the description',
+                                                                    onChange:function(e){ updateVariantField(vid, 'meta_desc', e.target.value); }, style:Object.assign({}, brandInput, { resize:'vertical', fontFamily:'inherit' }) })
+                                                            )
+                                                        ),
+                                                        h('label', { style:{ display:'flex', alignItems:'center', gap:S.sm, fontSize:12, cursor:'pointer' } },
+                                                            h('input', { type:'checkbox', checked:v.status === 'disabled',
+                                                                onChange:function(e){ updateVariantField(vid, 'status', e.target.checked ? 'disabled' : 'active'); }, style:{ accentColor:TC.accent } }),
+                                                            h('span', null, 'Hidden'),
+                                                            h('span', { style:{ fontSize:11, color:mutedColor } }, '— the brand page returns 404 and the brand leaves the all-brands page; products keep the value and show it as plain text.')
+                                                        )
+                                                    )
+                                                )
+                                            );
+                                            return h(Fragment, { key:vid }, rowEl, brandPanel);
                                         }),
                                         // Save button — only shows when something was edited
                                         variants.some(function(v){ return v._dirty; }) && h('div', { style:{ marginTop:S.md, display:'flex', justifyContent:'flex-end' } },
@@ -14800,6 +14929,19 @@
                             h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs, fontFamily:'monospace' } },
                                 'Example: ' + (settings.category_url_pattern||'/shop/{slug}/').replace('{slug}', 'electronics'))
                         ),
+                        // 0.2.44: brand pages. The prefix alone is the all-brands page.
+                        h('div', { style:{ marginTop:S.lg } },
+                            h('label', { style:labelSty }, 'Brand URLs'),
+                            h('select', { value:settings.brand_url_pattern||'/brands/{slug}/', onChange:function(e){ updS('brand_url_pattern',e.target.value); },
+                                style:Object.assign({},fs,{ width:'100%', fontSize:12 }) },
+                                h('option', { value:'/brands/{slug}/' },       '/brands/brand-name/  —  Standard'),
+                                h('option', { value:'/brand/{slug}/' },        '/brand/brand-name/'),
+                                h('option', { value:'/manufacturer/{slug}/' }, '/manufacturer/brand-name/'),
+                                h('option', { value:'/b/{slug}/' },            '/b/brand-name/  —  Short')
+                            ),
+                            h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs, fontFamily:'monospace' } },
+                                'Example: ' + (settings.brand_url_pattern||'/brands/{slug}/').replace('{slug}', 'acme') + '  ·  all brands: ' + (settings.brand_url_pattern||'/brands/{slug}/').replace('{slug}/', ''))
+                        ),
                         (settings.product_url_pattern && settings.category_url_pattern &&
                          settings.product_url_pattern.split('/')[1] === settings.category_url_pattern.split('/')[1]) &&
                             h('div', { style:{ padding:'8px 12px', borderRadius:6, marginTop:S.md, fontSize:12, fontWeight:500,
@@ -15205,6 +15347,7 @@
                     [
                         { label:'Products', key:'include_products', change:'products_change', priority:'products_priority' },
                         { label:'Categories', key:'include_categories', change:'categories_change', priority:'categories_priority' },
+                        { label:'Brands', key:'include_brands', change:'brands_change', priority:'brands_priority' },
                         { label:'Pages', key:'include_pages', change:'pages_change', priority:'pages_priority' },
                     ].map(function(item) {
                         var val = settings && settings[item.key];

@@ -225,7 +225,12 @@ if ( empty( $visual_groups ) ) {
               <span class="tc-pdp__var-swatch-circle" style="background:<?php echo esc_attr( titancart_card_swatch_hex( $_va['variant_name'], $_va['color_hex'] ?? '' ) ); ?>"></span>
             </span>
           <?php elseif ( $_vg['type'] === 'brand' ) : ?>
-            <span class="tc-pdp__attr-brand"><?php echo esc_html( $_va['variant_name'] ); ?></span>
+            <?php $_brand_href = ! empty( $_va['variant_id'] ) ? ( new \TitanCart\Modules\Products\BrandRepository() )->url_for_variant( (int) $_va['variant_id'] ) : ''; // 0.2.44 ?>
+            <?php if ( $_brand_href !== '' ) : ?>
+              <a href="<?php echo esc_url( $_brand_href ); ?>" class="tc-pdp__attr-brand tc-pdp__attr-brand--link"><?php echo esc_html( $_va['variant_name'] ); ?></a>
+            <?php else : ?>
+              <span class="tc-pdp__attr-brand"><?php echo esc_html( $_va['variant_name'] ); ?></span>
+            <?php endif; ?>
           <?php else : ?>
             <span class="tc-pdp__attr-pill"><?php echo esc_html( $_va['variant_name'] ); ?></span>
           <?php endif; ?>

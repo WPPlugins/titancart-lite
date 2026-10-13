@@ -516,7 +516,7 @@ class StorefrontModule {
      * @return array<string,mixed>
      */
     public static function strip_wp_search_var( array $vars ): array {
-        if ( ! empty( $vars['tc_shop'] ) || ! empty( $vars['tc_category'] ) || ! empty( $vars['tc_tag'] ) || ! empty( $vars['tc_search'] ) ) {
+        if ( ! empty( $vars['tc_shop'] ) || ! empty( $vars['tc_category'] ) || ! empty( $vars['tc_tag'] ) || ! empty( $vars['tc_brand'] ) || ! empty( $vars['tc_search'] ) ) {
             unset( $vars['s'] );
         }
         return $vars;
@@ -535,10 +535,30 @@ class StorefrontModule {
      * @return string            Our wrapper template path, or the original.
      */
     public static function maybe_load_template( string $template ): string {
+        // ── Brand page 404 (0.2.44) ───────────────────────────────────────
+        // /brands/{slug}/ for an unknown slug, a hidden choice or a choice under
+        // a disabled attribute is a real 404 (status + the theme's 404 template),
+        // not an empty grid — the tag archive's stub-object behaviour is the
+        // thing this deliberately does NOT copy.
+        if ( get_query_var( 'tc_brand' ) ) {
+            $brand = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug(
+                sanitize_title( (string) get_query_var( 'tc_brand' ) )
+            );
+            if ( ! $brand || $brand['status'] !== 'active' ) {
+                global $wp_query;
+                $wp_query->set_404();
+                status_header( 404 );
+                nocache_headers();
+                return get_404_template() ?: $template;
+            }
+        }
+
         $map = [
             'tc_shop'     => 'shop/archive.php',
             'tc_category' => 'category/single.php',  // S163.5 — own template route; default core impl defers to shop/archive.php for backward compat
             'tc_tag'      => 'shop/archive.php',
+            'tc_brand'    => 'shop/archive.php',    // 0.2.44 — one brand's products on the shop archive
+            'tc_brands'   => 'shop/brands.php',     // 0.2.44 — every brand that has products
             'tc_product'  => 'product/single.php',
             'tc_cart'           => 'cart/cart.php',
             'tc_checkout'       => 'checkout/checkout.php',
@@ -1162,6 +1182,61 @@ class StorefrontModule {
                 ];
 
             // ── Single product ────────────────────────────────────────────────
+            // ── Brand archive (0.2.44) ───────────────────────────────────────
+            // /brands/{slug}/ — one brand's products on templates/shop/archive.php
+            // with a $brand context (BrandRepository row). Scope goes through
+            // get_list()'s brand_variant_id so sort / price / rating / updated /
+            // vendor compose on top, exactly as the category and tag pages do.
+            // Unknown or hidden slugs never reach here (maybe_load_template 404s).
+            case 'tc_brand':
+                $brand_repo = new \TitanCart\Modules\Products\BrandRepository();
+                $brand      = $brand_repo->get_by_slug( sanitize_title( (string) get_query_var( 'tc_brand' ) ), $lang );
+                $page       = max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
+                $per_page   = SettingsService::int( 'appearance', 'products_per_page', 24 );
+
+                $list_params = [
+                    'status'           => 'active',
+                    'parent_id'        => 0,
+                    'brand_variant_id' => $brand ? (int) $brand['id'] : 0,
+                    'ids'              => $brand ? [] : [ 0 ],
+                    'page'             => $page,
+                    'items_per_page'   => $per_page,
+                    'sort_by'          => 'date',
+                    'sort_order'       => 'desc',
+                ];
+                [ $list_params, $active_filters ] = self::parse_archive_filters( $list_params );
+
+                $repo     = new \TitanCart\Modules\Products\ProductRepository();
+                $result   = $repo->get_list( $list_params, $lang );
+                $products = self::attach_card_features( $result['products'], $lang );
+                $total    = (int) $result['params']['total_items'];
+
+                return [
+                    'products'       => $products,
+                    'category'       => null,
+                    'category_id'    => 0,
+                    'tag'            => null,
+                    'brand'          => $brand ? (object) $brand : null,
+                    'filter_mode'    => '',
+                    'active_filters' => $active_filters,
+                    'lang'           => $lang,
+                    'params'         => [
+                        'page'        => $page,
+                        'per_page'    => $per_page,
+                        'total_items' => $total,
+                        'total_pages' => $total > 0 ? (int) ceil( $total / $per_page ) : 1,
+                    ],
+                ];
+
+            // ── All brands (0.2.44) ──────────────────────────────────────────
+            // /brands/ — every brand that has at least one active product, in
+            // attribute order, with logo, name and count (templates/shop/brands.php).
+            case 'tc_brands':
+                return [
+                    'brands' => ( new \TitanCart\Modules\Products\BrandRepository() )->get_list( [ 'with_products' => true ], $lang ),
+                    'lang'   => $lang,
+                ];
+
             case 'tc_product':
                 $slug    = get_query_var( 'tc_product' );
                 $product = null;
@@ -2533,12 +2608,12 @@ JS;
         // View mode (grid / list / compact) — S520: shared by the shop, category,
         // tag AND search results pages (templates/shop/view-toggle.php).
         $vm_js = TITANCART_PATH . 'assets/js/view-mode.js';
-        if ( file_exists( $vm_js ) && ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_search' ) ) ) {
+        if ( file_exists( $vm_js ) && ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) || get_query_var( 'tc_search' ) ) ) {
             wp_enqueue_script( 'titancart-view-mode', TITANCART_URL . 'assets/js/view-mode.js', [], filemtime( $vm_js ), true );
         }
 
-        // Shop JS (category/shop/tag pages — offcanvas filter, AJAX product grid).
-        if ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) ) {
+        // Shop JS (category/shop/tag/brand pages — offcanvas filter, AJAX product grid).
+        if ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) ) {
             $shop_js = TITANCART_PATH . 'assets/js/shop.js';
             if ( file_exists( $shop_js ) ) {
                 wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart', 'titancart-view-mode' ], TITANCART_VERSION, true );
@@ -2864,6 +2939,7 @@ JS;
 
         $pages = [
             'shop'       => [ 'title' => __( 'Shop',        'titancart-lite' ), 'url' => SeoService::get_shop_url() ],
+            'brands'     => [ 'title' => __( 'Brands',      'titancart-lite' ), 'url' => SeoService::brands_url() ],
             'cart'       => [ 'title' => __( 'Cart',        'titancart-lite' ), 'url' => home_url( '/cart/' ) ],
             'checkout'   => [ 'title' => __( 'Checkout',    'titancart-lite' ), 'url' => home_url( '/checkout/' ) ],
             'my-account' => [ 'title' => __( 'My Account',  'titancart-lite' ), 'url' => home_url( '/my-account/' ) ],
@@ -3026,6 +3102,141 @@ JS;
         <?php
     }
 
+    // ── Archive helpers (0.2.44) ───────────────────────────────────────────────
+
+    /**
+     * Read the shop archive's user filters from $_GET into get_list() params.
+     *
+     * One copy of the s / q · price_range · sort · min_rating · updated_within ·
+     * vendor · out-of-stock · single-display-group rules that the tc_shop,
+     * tc_category and tc_tag cases each carry inline above. Written for the
+     * brand archive; those three cases can adopt it when next touched (their
+     * behaviour is identical, this is the same code with the duplication folded).
+     *
+     * @param  array $list_params  Caller's base params (scope, page, per_page, default sort).
+     * @return array{0: array, 1: array}  [ $list_params, $active_filters ]
+     */
+    private static function parse_archive_filters( array $list_params ): array {
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (filters), see reviewer notes §6.
+        $active_filters = [
+            'search'         => '',
+            'price_range'    => '',
+            'sort'           => '',
+            'min_rating'     => '',
+            'updated_within' => '',
+            'vendor'         => '',
+        ];
+
+        $search = sanitize_text_field( wp_unslash( (string) ( $_GET['s'] ?? $_GET['q'] ?? '' ) ) );
+        if ( $search !== '' ) {
+            $list_params['search']    = $search;
+            $active_filters['search'] = $search;
+        }
+
+        $price_range = sanitize_text_field( wp_unslash( (string) ( $_GET['price_range'] ?? '' ) ) );
+        if ( $price_range !== '' && preg_match( '/^(\d+)-(\d*)$/', $price_range, $m ) ) {
+            $pmin = (float) $m[1];
+            $pmax = $m[2] !== '' ? (float) $m[2] : null;
+            if ( $pmin > 0 ) {
+                $list_params['price_min'] = $pmin;
+            }
+            if ( $pmax !== null && $pmax > 0 ) {
+                $list_params['price_max'] = $pmax;
+            }
+            $active_filters['price_range'] = $price_range;
+        }
+
+        $sort_param = sanitize_text_field( wp_unslash( (string) ( $_GET['sort'] ?? '' ) ) );
+        if ( $sort_param !== '' && strpos( $sort_param, '-' ) !== false ) {
+            [ $sort_field, $sort_direction ] = explode( '-', $sort_param, 2 );
+            $allowed_fields = [ 'name', 'price', 'position', 'date', 'sales', 'rating', 'discount' ];
+            if ( in_array( $sort_field, $allowed_fields, true ) && in_array( $sort_direction, [ 'asc', 'desc' ], true ) ) {
+                $list_params['sort_by']    = $sort_field;
+                $list_params['sort_order'] = $sort_direction;
+                $active_filters['sort']    = $sort_param;
+            }
+        }
+
+        $min_rating = (float) sanitize_text_field( wp_unslash( $_GET['min_rating'] ?? 0 ) );
+        if ( $min_rating > 0 && $min_rating <= 5 ) {
+            $list_params['min_rating']    = $min_rating;
+            $active_filters['min_rating'] = (string) $min_rating;
+        }
+
+        $updated_within = sanitize_key( $_GET['updated_within'] ?? '' );
+        $updated_map    = [ 'day' => 1, 'week' => 7, 'month' => 30, 'year' => 365 ];
+        if ( isset( $updated_map[ $updated_within ] ) ) {
+            $list_params['updated_within_days'] = $updated_map[ $updated_within ];
+            $active_filters['updated_within']   = $updated_within;
+        }
+
+        $vendor_slug = sanitize_title( wp_unslash( (string) ( $_GET['vendor'] ?? '' ) ) );
+        if ( $vendor_slug !== '' ) {
+            $list_params['vendor_slug'] = $vendor_slug;
+            $active_filters['vendor']   = $vendor_slug;
+        }
+        // phpcs:enable
+
+        if ( ! SettingsService::bool( 'general', 'catalog_show_out_of_stock', true ) ) {
+            $list_params['stock_status'] = 'in_stock';
+        }
+        $list_params['hide_single_group_members'] = true;
+
+        return [ $list_params, $active_filters ];
+    }
+
+    /**
+     * Batch-load the list-view attribute chips for a page of product rows
+     * (one query, no N+1) — the same selection rule as the tc_shop / tc_tag
+     * cases: filter/info attributes shown on cards, plus colour-swatch
+     * variation attributes; six per card. Written for the brand archive.
+     */
+    private static function attach_card_features( array $products, string $lang ): array {
+        $pids = array_values( array_filter( array_map( 'intval', array_column( $products, 'id' ) ) ) );
+        if ( empty( $pids ) ) {
+            return $products;
+        }
+        $db   = titancart_db();
+        $rows = $db->getArray(
+            "SELECT fv.product_id, ft.name AS feature_name,
+                    COALESCE(vt.name, fv.value_str, fv.value_text) AS feature_value,
+                    f.filter_type AS filter_type, fvar.color_hex AS color_hex
+             FROM {$db->table('product_feature_values')} fv
+             INNER JOIN {$db->table('product_features')} f ON f.id = fv.feature_id
+                AND f.filter_type <> 'none'
+                AND (
+                    f.purpose IN ('filter','info')
+                    OR ( f.purpose IN ('variation_shared','variation_split') AND f.filter_type = 'color' )
+                )
+             LEFT JOIN {$db->table('product_feature_translations')} ft ON ft.feature_id = fv.feature_id AND ft.language_code = ?s
+             LEFT JOIN {$db->table('product_feature_variant_translations')} vt ON vt.variant_id = fv.variant_id AND vt.language_code = ?s
+             LEFT JOIN {$db->table('product_feature_variants')} fvar ON fvar.id = fv.variant_id
+             WHERE fv.product_id IN (?a)
+             ORDER BY fv.product_id ASC, f.position ASC, " . \TitanCart\Modules\Products\FeatureValueOrder::clause( 'f', 'fvar', 'vt' ),
+            $lang,
+            $lang,
+            $pids
+        );
+        $feat_map = [];
+        foreach ( $rows as $row ) {
+            $fn = (string) ( $row['feature_name'] ?? '' );
+            $fv = (string) ( $row['feature_value'] ?? '' );
+            if ( $fn !== '' && $fv !== '' ) {
+                $feat_map[ (int) $row['product_id'] ][] = [
+                    'name'         => $fn,
+                    'variant_name' => $fv,
+                    'filter_type'  => $row['filter_type'] ?: 'checkbox',
+                    'color_hex'    => $row['color_hex'] ?: '',
+                ];
+            }
+        }
+        foreach ( $products as &$p ) {
+            $p['features'] = array_slice( $feat_map[ (int) $p['id'] ] ?? [], 0, 6 );
+        }
+        unset( $p );
+        return $products;
+    }
+
     // ── Body classes ───────────────────────────────────────────────────────────
 
     public static function body_classes( array $classes ): array {
@@ -3035,6 +3246,13 @@ JS;
         if ( get_query_var( 'tc_tag' ) ) {
             $classes[] = 'titancart-shop';
             $classes[] = 'titancart-tag';
+        }
+        if ( get_query_var( 'tc_brand' ) ) {
+            $classes[] = 'titancart-shop';
+            $classes[] = 'titancart-brand';
+        }
+        if ( get_query_var( 'tc_brands' ) ) {
+            $classes[] = 'titancart-brands';
         }
         if ( get_query_var( 'tc_product' ) ) {
             $classes[] = 'titancart-product';
@@ -3106,6 +3324,16 @@ JS;
             } else {
                 $parts['title'] = __( 'Tag', 'titancart-lite' );
             }
+        } elseif ( get_query_var( 'tc_brand' ) ) {
+            // 0.2.44: the choice's Page title, else its name (categories' rule).
+            // A hidden or unknown brand is a 404 (maybe_load_template) — leave
+            // WordPress's "Page not found" title alone there.
+            $brand = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( sanitize_title( (string) get_query_var( 'tc_brand' ) ) );
+            if ( $brand && $brand['status'] === 'active' && ! is_404() ) {
+                $parts['title'] = $brand['meta_title'] !== '' ? $brand['meta_title'] : $brand['name'];
+            }
+        } elseif ( get_query_var( 'tc_brands' ) ) {
+            $parts['title'] = __( 'Brands', 'titancart-lite' );
         } elseif ( get_query_var( 'tc_shop' ) ) {
             $parts['title'] = __( 'Shop', 'titancart-lite' );
         } elseif ( get_query_var( 'tc_cart' ) ) {
@@ -3131,6 +3359,8 @@ JS;
             get_query_var( 'tc_shop' )           ||
             get_query_var( 'tc_category' )       ||
             get_query_var( 'tc_tag' )            ||
+            get_query_var( 'tc_brand' )          ||
+            get_query_var( 'tc_brands' )         ||
             get_query_var( 'tc_product' )        ||
             get_query_var( 'tc_cart' )           ||
             get_query_var( 'tc_checkout' )       ||

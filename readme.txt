@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.42
+Stable tag: 0.2.44
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,16 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.44 =
+* New: brand pages. Every choice of a Brand attribute now has its own page (/brands/brand-name/) with a logo, description, website link, page title and meta description, set in Attributes > (your Brand attribute) > Choices. A hidden choice takes its page offline.
+* New: an all-brands page (/brands/) listing every brand that has products, with logos and product counts. Both pages are in the sitemap and the Appearance > Menus "TitanCart Pages" box.
+* New: the brand name on product cards and the product page links to the brand's page.
+* New: Settings > SEO lets you choose the brand URL pattern.
+* Removed: the unused legacy brand tables and the products' brand_id column (never reachable from the admin; dropped only when empty).
+
+= 0.2.43 =
+* Fixed: a fresh install now creates the attribute choices table (tc_product_feature_variants), so attribute choices can be saved and product listings no longer log a database error on new stores.
 
 = 0.2.42 =
 * New: the search results page has the shop's grid / list / compact view toggle. It follows the same Settings > Appearance view options as the shop and remembers the visitor's choice.

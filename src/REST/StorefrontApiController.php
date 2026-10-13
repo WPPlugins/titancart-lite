@@ -390,8 +390,24 @@ class StorefrontApiController {
             'sort_order'     => strtolower( $request->get_param( 'order' ) ?? 'desc' ) === 'asc' ? 'asc' : 'desc',
             'items_per_page' => min( 48, max( 1, (int) ( $request->get_param( 'per_page' ) ?? SettingsService::int( 'appearance', 'products_per_page', 24 ) ) ) ),
             'page'           => max( 1, (int) ( $request->get_param( 'page' ) ?? 1 ) ),
-            'brand_id'       => (int) ( $request->get_param( 'brand' ) ?? 0 ),
         ];
+
+        // Brand scoping (0.2.44). The brand archive (/brands/{slug}/) passes
+        // data-brand-slug down to shop.js, which forwards it as ?brand= on every
+        // AJAX call — the same contract as the tag scope below. A brand is a
+        // choice of a Brand-purpose attribute; get_list() joins the values table
+        // on that choice so sort / price / availability / attribute filters
+        // compose under the brand. Unknown or hidden slug → empty result, never
+        // the whole catalogue.
+        $brand_slug = sanitize_title( (string) ( $request->get_param( 'brand' ) ?? '' ) );
+        if ( $brand_slug !== '' ) {
+            $brand_row = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( $brand_slug, $lang );
+            if ( $brand_row && $brand_row['status'] === 'active' ) {
+                $params['brand_variant_id'] = $brand_row['id'];
+            } else {
+                $params['ids'] = [ 0 ]; // [0] forces empty result
+            }
+        }
 
         // Tag scoping (S123). When the storefront is rendering /product-tag/{slug}/
         // the page passes data-tag-slug down to shop.js, which forwards it as ?tag=
@@ -617,6 +633,7 @@ class StorefrontApiController {
                 'id'             => (int) $p['id'],
                 'name'           => $p['name'] ?? '',
                 'brand'          => $p['brand'] ?? '',
+                'brand_url'      => $p['brand_url'] ?? '',   // 0.2.44: '' = plain text, else the card links the brand
                 'slug'           => $p['slug'] ?? '',
                 'price'          => (float) ( $p['price'] ?? 0 ),
                 'list_price'     => (float) ( $p['list_price'] ?? 0 ),
@@ -852,6 +869,10 @@ class StorefrontApiController {
         $db   = $this->db();
         $cat  = (int) ( $request->get_param( 'category' ) ?? 0 );
         $lang = 'en';
+        // 0.2.44: ?brand={slug} scopes every count to that brand's products so
+        // the brand archive's facet counts match its grid (categories in this
+        // store had this; tags still do not — logged).
+        $brand_slug = sanitize_title( (string) ( $request->get_param( 'brand' ) ?? '' ) );
 
         $tPF   = $this->t( 'product_filters' );
         $tPFT  = $this->t( 'product_filter_translations' );
@@ -892,6 +913,13 @@ class StorefrontApiController {
                             . "                     AND c2.deleted_at IS NULL";
                 $scope_args = [ (int) $cat_row['lft'], (int) $cat_row['rgt'] ];
             }
+        }
+        if ( $brand_slug !== '' ) {
+            $brand_row = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( $brand_slug, $lang );
+            $tFVb      = $this->t( 'product_feature_values' );
+            // An unknown / hidden brand scopes to nothing (variant 0 matches no row).
+            $scope_join  .= " INNER JOIN {$tFVb} bfv ON bfv.product_id = p.id AND bfv.variant_id = ?i";
+            $scope_args[] = ( $brand_row && $brand_row['status'] === 'active' ) ? (int) $brand_row['id'] : 0;
         }
 
         $filters = [];

@@ -69,6 +69,7 @@ class SeoController {
         $out = [
             'product_url_pattern'  => '/product/{slug}/',
             'category_url_pattern' => '/shop/{slug}/',
+            'brand_url_pattern'    => '/brands/{slug}/',
             'canonical_urls'       => 'yes',
             'trailing_slash'       => 'yes',
             'noindex_filter_pages' => 'yes',
@@ -82,20 +83,24 @@ class SeoController {
     }
 
     public function save_settings( WP_REST_Request $request ): WP_REST_Response|WP_Error {
-        $allowed = [ 'product_url_pattern', 'category_url_pattern', 'canonical_urls',
+        $allowed = [ 'product_url_pattern', 'category_url_pattern', 'brand_url_pattern', 'canonical_urls',
                      'trailing_slash', 'noindex_filter_pages', 'default_meta_title', 'default_meta_desc' ];
 
         $url_pattern_changed = false;
 
         // Validate URL patterns against whitelist BEFORE saving.
-        $prod_pattern = $request->get_param( 'product_url_pattern' );
-        $cat_pattern  = $request->get_param( 'category_url_pattern' );
+        $prod_pattern  = $request->get_param( 'product_url_pattern' );
+        $cat_pattern   = $request->get_param( 'category_url_pattern' );
+        $brand_pattern = $request->get_param( 'brand_url_pattern' );
 
         if ( $prod_pattern !== null && ! in_array( $prod_pattern, SeoService::ALLOWED_PRODUCT_PATTERNS, true ) ) {
             return new WP_Error( 'tc_invalid_pattern', 'Invalid product URL pattern. Please select from the available options.', [ 'status' => 422 ] );
         }
         if ( $cat_pattern !== null && ! in_array( $cat_pattern, SeoService::ALLOWED_CATEGORY_PATTERNS, true ) ) {
             return new WP_Error( 'tc_invalid_pattern', 'Invalid category URL pattern. Please select from the available options.', [ 'status' => 422 ] );
+        }
+        if ( $brand_pattern !== null && ! in_array( $brand_pattern, SeoService::ALLOWED_BRAND_PATTERNS, true ) ) {
+            return new WP_Error( 'tc_invalid_pattern', 'Invalid brand URL pattern. Please select from the available options.', [ 'status' => 422 ] );
         }
 
         // Check prefix collision.
@@ -112,7 +117,7 @@ class SeoController {
             $val = sanitize_text_field( $request->get_param( $key ) );
 
             // Track if URL patterns changed.
-            if ( in_array( $key, [ 'product_url_pattern', 'category_url_pattern' ], true ) ) {
+            if ( in_array( $key, [ 'product_url_pattern', 'category_url_pattern', 'brand_url_pattern' ], true ) ) {
                 $old = $this->db->getField(
                     "SELECT value FROM {$this->db->table('settings')} WHERE section = 'seo' AND `key` = ?s LIMIT 1",
                     $key
@@ -137,6 +142,13 @@ class SeoController {
         if ( $url_pattern_changed ) {
             SeoService::reset_cache();
             SeoService::flush_rewrite_rules();
+            // The rules `init` registered earlier in THIS request still carry the
+            // OLD prefix, so the flush above stores old + new side by side (seen
+            // S521: /brands/ and /brand/ both answered after a pattern change).
+            // Dropping the stored set makes WordPress rebuild it on the next
+            // request from `init` alone — new prefix only. Applies to the
+            // product and category patterns too.
+            delete_option( 'rewrite_rules' );
         }
 
         return $this->get_settings( $request );

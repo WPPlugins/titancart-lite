@@ -17,6 +17,7 @@ use WP_REST_Response;
 use WP_REST_Server;
 use WP_Error;
 use TitanCart\Modules\Products\FeatureValueOrder;
+use TitanCart\Modules\Products\BrandRepository;
 
 class FeaturesController {
 
@@ -356,7 +357,9 @@ class FeaturesController {
         $order = FeatureValueOrder::clause_for_mode( $mode, 'v', 'vt' );
 
         $rows = $db->getArray(
-            "SELECT v.id, v.color_hex, v.price_modifier, v.position, v.status, vt.name
+            "SELECT v.id, v.color_hex, v.price_modifier, v.position, v.status,
+                    v.slug, v.logo_id, v.website_url,
+                    vt.name, vt.description, vt.meta_title, vt.meta_desc
              FROM {$this->t('product_feature_variants')} v
              LEFT JOIN {$this->t('product_feature_variant_translations')} vt
                 ON vt.variant_id = v.id AND vt.language_code = 'en'
@@ -364,6 +367,10 @@ class FeaturesController {
              ORDER BY {$order}",
             $feature_id
         );
+
+        // 0.2.44 — brand page fields travel only for a Brand-purpose attribute
+        // (the editor shows them only there; other attributes keep the slim row).
+        $is_brand = $this->is_brand_feature( $feature_id );
 
         // Flag duplicate names (case/whitespace-insensitive) so the editor can
         // warn — e.g. "Soft Sage" entered twice. Rows keep their plain shape;
@@ -380,10 +387,32 @@ class FeaturesController {
             $r['is_duplicate'] = ( $k !== '' && ( $seen[ $k ] ?? 0 ) > 1 );
             // S478: site-wide price change (NULL = none) as a plain number or null.
             $r['price_modifier'] = ( $r['price_modifier'] === null || $r['price_modifier'] === '' ) ? null : (float) $r['price_modifier'];
+            if ( $is_brand ) {
+                $r['logo_id']  = (int) ( $r['logo_id'] ?? 0 );
+                $r['logo_url'] = BrandRepository::logo_url( $r['logo_id'], 'thumbnail' );
+                $r['url']      = ( $r['slug'] !== '' ) ? BrandRepository::url( (string) $r['slug'] ) : '';
+                $r['description'] = (string) ( $r['description'] ?? '' );
+                $r['meta_title']  = (string) ( $r['meta_title'] ?? '' );
+                $r['meta_desc']   = (string) ( $r['meta_desc'] ?? '' );
+            } else {
+                unset( $r['slug'], $r['logo_id'], $r['website_url'], $r['description'], $r['meta_title'], $r['meta_desc'] );
+            }
         }
         unset( $r );
 
         return new WP_REST_Response( $rows );
+    }
+
+    /** True when the attribute's purpose is Brand (its choices carry brand pages). */
+    private function is_brand_feature( int $feature_id ): bool {
+        if ( $feature_id <= 0 ) {
+            return false;
+        }
+        $purpose = $this->db()->getField(
+            "SELECT purpose FROM {$this->t('product_features')} WHERE id = ?i",
+            $feature_id
+        );
+        return $purpose === BrandRepository::PURPOSE;
     }
 
     /**
@@ -428,6 +457,11 @@ class FeaturesController {
             return new WP_REST_Response( [ 'error' => 'variants array required.' ], 400 );
         }
 
+        // 0.2.44 — a Brand attribute's choices carry a brand page. Fields are
+        // read only here, so a non-brand attribute can never grow a slug or
+        // logo through this route.
+        $is_brand = $this->is_brand_feature( $feature_id );
+
         foreach ( $variants as $i => $v ) {
             $vid  = (int) ( $v['id'] ?? 0 );
             $name = \sanitize_text_field( $v['name'] ?? '' );
@@ -445,10 +479,55 @@ class FeaturesController {
                 $row['price_modifier'] = ( $pm === null || $pm === '' || ! is_numeric( $pm ) ) ? null : round( (float) $pm, 4 );
             }
 
+            $trans = [ 'name' => $name ];
+
+            if ( $is_brand ) {
+                // Hidden = status 'disabled': the brand page 404s and the brand
+                // leaves the all-brands list; products keep the value.
+                $row['status'] = ( ( $v['status'] ?? 'active' ) === 'disabled' ) ? 'disabled' : 'active';
+
+                // SEO name: what was typed, else the name; always unique across
+                // every brand attribute (one shared /brands/ address space).
+                $slug_in = isset( $v['slug'] ) ? \sanitize_title( (string) $v['slug'] ) : '';
+                if ( $slug_in === '' && $vid ) {
+                    $slug_in = (string) $db->getField(
+                        "SELECT slug FROM {$this->t('product_feature_variants')} WHERE id = ?i",
+                        $vid
+                    );
+                }
+                $row['slug'] = BrandRepository::unique_slug( $slug_in !== '' ? $slug_in : $name, $vid );
+
+                if ( array_key_exists( 'logo_id', $v ) ) {
+                    $row['logo_id'] = (int) $v['logo_id'] > 0 ? (int) $v['logo_id'] : null;
+                }
+                if ( array_key_exists( 'website_url', $v ) ) {
+                    $site = trim( (string) $v['website_url'] );
+                    if ( $site !== '' && ! preg_match( '#^https?://#i', $site ) ) {
+                        $site = 'https://' . $site;
+                    }
+                    $row['website_url'] = $site === '' ? '' : \esc_url_raw( $site );
+                }
+                if ( array_key_exists( 'description', $v ) ) {
+                    $trans['description'] = \wp_kses_post( (string) $v['description'] );
+                }
+                if ( array_key_exists( 'meta_title', $v ) ) {
+                    $trans['meta_title'] = \sanitize_text_field( (string) $v['meta_title'] );
+                }
+                if ( array_key_exists( 'meta_desc', $v ) ) {
+                    $trans['meta_desc'] = mb_substr( \sanitize_textarea_field( (string) $v['meta_desc'] ), 0, 512 );
+                }
+            }
+
             if ( $vid ) {
                 $db->update( 'product_feature_variants', $row, [ 'id' => $vid ] );
             } else {
                 $vid = $db->insert( 'product_feature_variants', $row );
+                // A new brand choice's slug was made unique against id 0; the
+                // row now has an id, so re-check once (another new row in the
+                // same payload could have taken the same name).
+                if ( $vid && $is_brand ) {
+                    $db->update( 'product_feature_variants', [ 'slug' => BrandRepository::unique_slug( $row['slug'], (int) $vid ) ], [ 'id' => (int) $vid ] );
+                }
             }
 
             if ( $vid ) {
@@ -459,15 +538,14 @@ class FeaturesController {
                 );
                 if ( $existing ) {
                     $db->update( 'product_feature_variant_translations',
-                        [ 'name' => $name ],
+                        $trans,
                         [ 'variant_id' => $vid, 'language_code' => 'en' ]
                     );
                 } else {
-                    $db->insert( 'product_feature_variant_translations', [
+                    $db->insert( 'product_feature_variant_translations', array_merge( [
                         'variant_id'    => $vid,
                         'language_code' => 'en',
-                        'name'          => $name,
-                    ] );
+                    ], $trans ) );
                 }
             }
         }

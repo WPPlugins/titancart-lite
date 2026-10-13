@@ -156,7 +156,12 @@ class Installer {
                 $wpdb->query( str_replace( 'CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS ', $sql ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is Schema.php's own literal CREATE for the tc_settings table (activation DDL, no user input); see KI-104 rationale above.
                 continue;
             }
-            dbDelta( $sql );
+            // Pass an ARRAY, never the bare string: dbDelta() explodes a string
+            // argument on every ";" (wp-admin/includes/upgrade.php), so a semicolon
+            // inside a column COMMENT cut the statement in half and the table was
+            // silently never created — tc_product_feature_variants on every fresh
+            // install up to 0.2.42. An array is taken as one statement per element.
+            dbDelta( [ $sql ] );
         }
 
         // ── Post-dbDelta migrations (ENUM changes, column adds, etc.) ──────

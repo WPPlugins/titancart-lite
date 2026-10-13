@@ -8,6 +8,9 @@
  * @var array  $params        Pagination info
  * @var object $category      Current category (null on shop index)
  * @var int    $category_id   Current category ID (0 = all)
+ * @var object $tag           Tag row (tag archive only)
+ * @var object $brand         Brand row from BrandRepository (brand archive only, 0.2.44):
+ *                            id, name, slug, url, logo_url, website_url, description, product_count
  * @var bool   $is_shortcode  True when via [titancart_shop]
  * @package TitanCart
  */
@@ -19,6 +22,7 @@ $params       = $params       ?? [ 'page' => 1, 'total_items' => 0, 'total_pages
 $category     = $category     ?? null;
 $category_id  = $category_id  ?? 0;
 $tag          = ( isset( $tag ) && is_object( $tag ) && ! empty( $tag->name ) ) ? $tag : null; // hard guard against WP template-loader.php's foreach `$tag` leak (S123)
+$brand        = ( isset( $brand ) && is_object( $brand ) && ! empty( $brand->name ) ) ? $brand : null; // brand archive (0.2.44)
 $is_shortcode = $is_shortcode ?? false;
 $filter_mode  = $filter_mode  ?? sanitize_key( $_GET['filter'] ?? '' );
 $currency     = apply_filters( 'titancart_currency_symbol', '$' );
@@ -96,9 +100,11 @@ $filter_meta = [
     ],
 ];
 $active_filter = $filter_meta[ $filter_mode ] ?? null;
-// Page title precedence: filter-mode landing > tag archive > category > shop default.
+// Page title precedence: filter-mode landing > brand archive > tag archive > category > shop default.
 if ( $active_filter ) {
     $page_title = $active_filter['title'];
+} elseif ( $brand ) {
+    $page_title = $brand->name;
 } elseif ( $tag ) {
     /* translators: %s = tag name */
     $page_title = sprintf( __( 'Products tagged "%s"', 'titancart-lite' ), $tag->name );
@@ -117,12 +123,13 @@ if ( $active_filter ) {
  * lets callbacks target only the bare shop index.
  *
  * @param string $page_title Resolved heading.
- * @param array  $ctx        Context: is_index (bool), category, tag, filter_mode.
+ * @param array  $ctx        Context: is_index (bool), category, tag, brand, filter_mode.
  */
 $page_title = (string) apply_filters( 'titancart_shop_banner_title', $page_title, [
-    'is_index'    => ( ! $active_filter && ! $tag && ! $category ),
+    'is_index'    => ( ! $active_filter && ! $tag && ! $brand && ! $category ),
     'category'    => $category,
     'tag'         => $tag,
+    'brand'       => $brand,
     'filter_mode' => $filter_mode,
 ] );
 
@@ -138,6 +145,10 @@ $_ph_crumbs = [ [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( 
 if ( $category ) {
     $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ), 'url' => titancart_shop_url() ];
     $_ph_crumbs[] = [ 'label' => $category->name ];
+} elseif ( $brand ) {
+    // Home › Brands › Name (0.2.44) — the list page is the brand's parent.
+    $_ph_crumbs[] = [ 'label' => __( 'Brands', 'titancart-lite' ), 'url' => titancart_brands_url() ];
+    $_ph_crumbs[] = [ 'label' => $brand->name ];
 } elseif ( $tag ) {
     $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ), 'url' => titancart_shop_url() ];
     $_ph_crumbs[] = [ 'label' => sprintf( /* translators: %s = tag name */ __( 'Tag: %s', 'titancart-lite' ), $tag->name ) ];
@@ -148,7 +159,7 @@ if ( $category ) {
     $_ph_crumbs[] = [ 'label' => __( 'Shop', 'titancart-lite' ) ];
 }
 $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
-    'page'        => 'shop',
+    'page'        => $brand ? 'brands' : 'shop',   // Settings → Page Header has its own "Brands" row (0.2.44)
     'title'       => $page_title,
     'crumbs'      => $_ph_crumbs,
     'category_id' => (int) $category_id,
@@ -159,6 +170,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
      data-api="<?php echo esc_url( rest_url( 'titancart/v1/store' ) ); ?>"
      data-category="<?php echo esc_attr( $category_id ); ?>"
      data-tag-slug="<?php echo esc_attr( $tag->slug ?? '' ); ?>"
+     data-brand-slug="<?php echo esc_attr( $brand->slug ?? '' ); ?>"
      data-symbol="<?php echo esc_attr( $currency ); ?>"
      data-filter="<?php echo esc_attr( $filter_mode ); ?>"
      data-enable-qv="<?php echo \TitanCart\Services\SettingsService::bool( 'appearance', 'enable_quick_view', true ) ? '1' : '0'; ?>"
@@ -183,6 +195,10 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
           <a href="<?php echo esc_url( titancart_shop_url() ); ?>">Shop</a>
           <i class="bi bi-chevron-right"></i>
           <span class="tc-breadcrumb__current"><?php echo esc_html( $category->name ); ?></span>
+        <?php elseif ( $brand ) : ?>
+          <a href="<?php echo esc_url( titancart_brands_url() ); ?>"><?php esc_html_e( 'Brands', 'titancart-lite' ); ?></a>
+          <i class="bi bi-chevron-right"></i>
+          <span class="tc-breadcrumb__current"><?php echo esc_html( $brand->name ); ?></span>
         <?php elseif ( $tag ) : ?>
           <a href="<?php echo esc_url( titancart_shop_url() ); ?>">Shop</a>
           <i class="bi bi-chevron-right"></i>
@@ -207,6 +223,10 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
       <p style="margin:0; font-size:14px; color:#333; font-weight:500;"><?php echo esc_html( $active_filter['desc'] ); ?></p>
     </div>
   </div>
+  <?php endif; ?>
+
+  <?php if ( $brand ) : ?>
+    <?php \TitanCart\Storefront\TemplateLoader::get( 'shop/brand-header.php', [ 'brand' => $brand ] ); // logo · description · website (0.2.44) ?>
   <?php endif; ?>
 
   <!-- ═══ Shop Content ═══ -->

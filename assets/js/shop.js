@@ -15,6 +15,7 @@
     var API      = app.dataset.api;        // e.g. /wp-json/titancart/v1/store
     var CAT_ID   = parseInt(app.dataset.category) || 0;
     var TAG_SLUG = app.dataset.tagSlug || '';
+    var BRAND_SLUG = app.dataset.brandSlug || '';   // 0.2.44: brand archive scope (/brands/{slug}/)
     var SYMBOL   = app.dataset.symbol || '$';
     var QV_ON    = app.dataset.enableQv !== '0';
 
@@ -165,6 +166,8 @@
         var url = API + '/filters';
         if (CAT_ID) url += '?category=' + CAT_ID;
         if (TAG_SLUG) url += (url.indexOf('?') === -1 ? '?' : '&') + 'tag=' + encodeURIComponent(TAG_SLUG);
+        // 0.2.44: the brand archive's facet counts are brand-scoped server-side.
+        if (BRAND_SLUG) url += (url.indexOf('?') === -1 ? '?' : '&') + 'brand=' + encodeURIComponent(BRAND_SLUG);
         // V1 NOTE: /filters does not yet tag-scope facet counts — facets reflect
         // the global catalog when on a tag archive. The product list itself is
         // still tag-scoped correctly via /products?tag=. Acceptable for V1; revisit
@@ -619,6 +622,8 @@
 
         // Tag: page-level tag archive scope (no filter UI for tags in V1)
         if (TAG_SLUG) params.set('tag', TAG_SLUG);
+        // Brand: page-level brand archive scope (0.2.44)
+        if (BRAND_SLUG) params.set('brand', BRAND_SLUG);
 
         // Price
         if (filters.price_min != null) params.set('price_min', filters.price_min);
@@ -815,7 +820,9 @@
 
                 // ── Info column (body) ──
                 '<div class="product-card__body">' +
-                    (p.brand ? '<span class="product-card__brand">' + esc(p.brand) + '</span>' : '') +
+                    (p.brand ? (p.brand_url
+                        ? '<a href="' + esc(p.brand_url) + '" class="product-card__brand product-card__brand--link">' + esc(p.brand) + '</a>'
+                        : '<span class="product-card__brand">' + esc(p.brand) + '</span>') : '') +
                     '<a href="' + esc(p.url) + '" class="product-title">' + esc(p.name) + '</a>' +
                     '<div class="product-card__meta-row">' + starsHtml +
                         (p.sku ? '<span class="product-card__sku">Code: ' + esc(p.sku) + '</span>' : '') +
