@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.45
+Stable tag: 0.2.46
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.46 =
+* New (Pro): an Authorize.net webhook. The Signature Key field on the gateway's Configure tab now does what its hint always promised: with it saved and the Webhook URL shown in the editor registered in the Merchant Interface, a held-for-review payment you approve or decline, and a payment you capture or void there, update the order in seconds instead of on the hourly check - and a refund made in the Merchant Interface is now recorded on the order (full refunds move it to Refunded), which was never reported back before. Optional: without it the hourly check behaves exactly as in 0.2.45.
 
 = 0.2.45 =
 * Fixed: an order paid with a card that was only authorised - Square "Delayed capture", Authorize.net "Authorize Only", or a payment the gateway is holding for its own fraud review - no longer completes as if it were paid. The order now waits in On Hold with its stock reserved and its cart cleared; coupons, gift cards, points, integrations and the order confirmation all wait for the capture.

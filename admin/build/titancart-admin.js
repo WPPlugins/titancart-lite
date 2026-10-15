@@ -22173,14 +22173,16 @@
                                 h('div', { style:{ fontSize:11, color:mutedColor, marginTop:3 } }, 'Extra fee added to orders using this gateway')
                             ),
                             /* S264 KI-18: inert "Test / Sandbox Mode" toggle removed. The real test/live switch is per-gateway (Stripe key prefix; PayPal/Square/Authorize.net "Sandbox Mode" on the Configure tab). The tc_payment_methods.test_mode column is kept as harmless unused foundation — no consumer, no drop-column migration. */
-                            /* Webhook URL — Stripe only (S264 KI-19: PayPal capture is synchronous; no /webhooks/paypal route exists) */
-                            (form.gateway === 'stripe') && editId && h('div', { style:{ marginTop:S.sm, padding:S.lg, borderRadius:10, background:dark?'rgba(37,99,235,0.06)':'rgba(37,99,235,0.04)', border:'1px solid '+(dark?'rgba(37,99,235,0.15)':'rgba(37,99,235,0.12)') } },
+                            /* Webhook URL — Stripe (required for Card Elements) and Authorize.net (optional, S525 B54). S264 KI-19: no /webhooks/paypal route exists; PayPal capture is synchronous. */
+                            (form.gateway === 'stripe' || form.gateway === 'authorize_net') && editId && h('div', { style:{ marginTop:S.sm, padding:S.lg, borderRadius:10, background:dark?'rgba(37,99,235,0.06)':'rgba(37,99,235,0.04)', border:'1px solid '+(dark?'rgba(37,99,235,0.15)':'rgba(37,99,235,0.12)') } },
                                 h('div', { style:{ fontSize:12, fontWeight:600, color:TC.accent, marginBottom:4 } }, 'Webhook URL'),
                                 h('div', { style:{ fontSize:12, color:mutedColor, fontFamily:'monospace', wordBreak:'break-all' } },
-                                    Config.apiUrl + '/webhooks/stripe'
+                                    Config.apiUrl + '/webhooks/' + form.gateway
                                 ),
                                 h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } },
-                                    'Add this URL in your Stripe Dashboard → Developers → Webhooks'
+                                    form.gateway === 'stripe'
+                                        ? 'Add this URL in your Stripe Dashboard → Developers → Webhooks'
+                                        : 'Optional. Add this URL in Authorize.net → Account → Account and API Settings → Webhooks Notifications (needs a Signature Key on the Configure tab).'
                                 )
                             )
                         )
@@ -22265,6 +22267,15 @@
                                     Config.apiUrl + '/webhooks/stripe'
                                 ),
                                 h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'Paste this URL in Stripe Dashboard \u2192 Developers \u2192 Webhooks. Events needed: payment_intent.succeeded, payment_intent.payment_failed, setup_intent.succeeded, charge.refunded')
+                            ),
+
+                            /* Webhook URL hint inside Configure for Authorize.net (S525, B54 — optional; the hourly check covers the same events) */
+                            form.gateway === 'authorize_net' && h('div', { style:{ marginTop:20, padding:S.lg, borderRadius:10, background:dark?'rgba(37,99,235,0.06)':'rgba(37,99,235,0.04)', border:'1px solid '+(dark?'rgba(37,99,235,0.15)':'rgba(37,99,235,0.12)') } },
+                                h('div', { style:{ fontSize:12, fontWeight:600, color:TC.accent, marginBottom:4 } }, 'Webhook URL (optional)'),
+                                h('div', { style:{ fontSize:12, color:mutedColor, fontFamily:'monospace', wordBreak:'break-all' } },
+                                    Config.apiUrl + '/webhooks/authorize_net'
+                                ),
+                                h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'With a Signature Key saved above, add this URL in Authorize.net \u2192 Account \u2192 Account and API Settings \u2192 Webhooks Notifications \u2192 Create a webhook notification, status Active, events: net.authorize.payment.fraud.approved, fraud.declined, fraud.held, priorAuthCapture.created, void.created, refund.created. Held-for-review decisions, captures, voids and refunds made in the Merchant Interface then reach the store in seconds instead of on the hourly check \u2014 and refunds made there are recorded here at all.')
                             ),
 
                             /* S264 KI-19: PayPal "Webhook URL" block removed — no /webhooks/paypal route exists and PayPal capture is synchronous (no webhook needed). */

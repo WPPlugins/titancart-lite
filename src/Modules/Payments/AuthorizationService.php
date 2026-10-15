@@ -149,6 +149,76 @@ class AuthorizationService {
 	// ACTIONS
 	// ══════════════════════════════════════════════════════════════════════════
 
+	// ══════════════════════════════════════════════════════════════════════════
+	// PER-ORDER LOCK (S525 find 1)
+	// ══════════════════════════════════════════════════════════════════════════
+	//
+	// Three callers can act on the same open authorisation within the same
+	// second: the admin's Capture / Void click, the hourly reconciler, and —
+	// since 0.2.46 — a gateway webhook, which Authorize.net delivers as two
+	// events at once (void.created + fraud.declined, S525 proof item 4). Each
+	// caller reads the row as `pending` before the other has flipped it, so
+	// without a lock both would run fail() (harmless twice) or settle()
+	// (PaymentCommit::finalize() twice — not harmless). A MySQL named lock per
+	// order serialises them; the second caller then sees the row already
+	// closed and gets 'skipped'. GET_LOCK is connection-scoped and released on
+	// disconnect, so a fatal mid-step cannot wedge an order.
+
+	const LOCK_TIMEOUT = 10;
+
+	/** @return bool true when the lock is held (or the server has no GET_LOCK — proceed as before). */
+	private static function lock( int $order_id ): bool {
+		$got = titancart_db()->getField( 'SELECT GET_LOCK(?s, ?i)', 'tc_auth_' . $order_id, self::LOCK_TIMEOUT );
+		if ( $got === null || $got === '' ) {
+			return true; // NULL = the server could not take a lock at all; do not block the merchant.
+		}
+		return (int) $got === 1;
+	}
+
+	private static function unlock( int $order_id ): void {
+		titancart_db()->getField( 'SELECT RELEASE_LOCK(?s)', 'tc_auth_' . $order_id );
+	}
+
+	private static function busy(): array {
+		return [ 'success' => false, 'message' => __( 'Another update of this payment is in progress. Try again in a moment.', 'titancart-lite' ) ];
+	}
+
+	/** Locked entry: capture the open authorisation (or settle what the gateway already took). */
+	public static function capture( int $order_id, string $context = 'admin' ): array {
+		if ( ! self::lock( $order_id ) ) {
+			return self::busy();
+		}
+		try {
+			return self::capture_unlocked( $order_id, $context );
+		} finally {
+			self::unlock( $order_id );
+		}
+	}
+
+	/** Locked entry: void the open authorisation and cancel the order. */
+	public static function void( int $order_id, string $context = 'admin', string $reason = '' ): array {
+		if ( ! self::lock( $order_id ) ) {
+			return self::busy();
+		}
+		try {
+			return self::void_unlocked( $order_id, $context, $reason );
+		} finally {
+			self::unlock( $order_id );
+		}
+	}
+
+	/** Locked entry: one reconciler / webhook step. 'busy' when another caller holds the order. */
+	public static function reconcile( int $order_id, string $context = 'reconciler' ): string {
+		if ( ! self::lock( $order_id ) ) {
+			return 'busy';
+		}
+		try {
+			return self::reconcile_unlocked( $order_id, $context );
+		} finally {
+			self::unlock( $order_id );
+		}
+	}
+
 	/**
 	 * Capture an order's open authorisation and commit the order.
 	 *
@@ -161,7 +231,7 @@ class AuthorizationService {
 	 * @param  string $context   Short caller label for logs ('admin', 'reconciler').
 	 * @return array{success: bool, message: string}
 	 */
-	public static function capture( int $order_id, string $context = 'admin' ): array {
+	private static function capture_unlocked( int $order_id, string $context = 'admin' ): array {
 		$resolved = self::resolve( $order_id );
 		if ( ! empty( $resolved['error'] ) ) {
 			return [ 'success' => false, 'message' => $resolved['error'] ];
@@ -224,7 +294,7 @@ class AuthorizationService {
 	 * @param  string $reason    Staff-visible note; also the customer-facing reason on the order.
 	 * @return array{success: bool, message: string}
 	 */
-	public static function void( int $order_id, string $context = 'admin', string $reason = '' ): array {
+	private static function void_unlocked( int $order_id, string $context = 'admin', string $reason = '' ): array {
 		$resolved = self::resolve( $order_id );
 		if ( ! empty( $resolved['error'] ) ) {
 			return [ 'success' => false, 'message' => $resolved['error'] ];
@@ -400,7 +470,7 @@ class AuthorizationService {
 	 * @param  string $context
 	 * @return string 'committed' | 'cancelled' | 'waiting' | 'skipped'
 	 */
-	public static function reconcile( int $order_id, string $context = 'reconciler' ): string {
+	private static function reconcile_unlocked( int $order_id, string $context = 'reconciler' ): string {
 		$resolved = self::resolve( $order_id );
 		if ( ! empty( $resolved['error'] ) ) {
 			return 'skipped';

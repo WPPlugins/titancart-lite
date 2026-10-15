@@ -69,6 +69,37 @@ class TransactionRepository {
     }
 
     /**
+     * Every row that carries a gateway transaction ID, oldest first. A void or
+     * a refund-by-void at Authorize.net keeps the original transId, so one id
+     * can name a charge row AND the refund row recorded against it; callers
+     * that need "the charge" or "is there already a refund" read the types.
+     *
+     * @param  string $transaction_id
+     * @param  string $gateway  Gateway slug for disambiguation ('' = any).
+     * @return array[]
+     */
+    public function get_all_by_transaction_id( string $transaction_id, string $gateway = '' ): array {
+        if ( $transaction_id === '' ) {
+            return [];
+        }
+        if ( $gateway ) {
+            return $this->db->getArray(
+                "SELECT * FROM {$this->db->table('payment_transactions')}
+                 WHERE transaction_id = ?s AND gateway = ?s
+                 ORDER BY id ASC",
+                $transaction_id,
+                $gateway
+            ) ?: [];
+        }
+        return $this->db->getArray(
+            "SELECT * FROM {$this->db->table('payment_transactions')}
+             WHERE transaction_id = ?s
+             ORDER BY id ASC",
+            $transaction_id
+        ) ?: [];
+    }
+
+    /**
      * Get the most recent completed charge for an order (used to determine
      * the transaction ID to pass to a refund).
      *

@@ -134,6 +134,7 @@ class PaymentsModule {
             ],
         ] );
 
+
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -424,6 +425,7 @@ class PaymentsModule {
         return $gateway->handle_webhook( $request );
     }
 
+
     // ══════════════════════════════════════════════════════════════════════════
     // DEFAULT SEEDING
     // ══════════════════════════════════════════════════════════════════════════
@@ -626,8 +628,9 @@ class PaymentsModule {
     // security flip moves a setting from default-permissive to default-deny.
     //
     // Currently audits Stripe only — PayPal/Square use sync return-to-site
-    // capture with no webhook surface; AN declares a signature_key field but
-    // has no handle_webhook consumer (separate cleanup).
+    // capture with no webhook surface. Authorize.net's webhook (S525, B54) is
+    // optional — the hourly reconciler covers the same ground — so an empty
+    // Signature Key is not a misconfiguration and is deliberately not audited.
 
     /**
      * Render WP admin_notices for any active gateway with a known fail-closed
