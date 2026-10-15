@@ -22133,7 +22133,7 @@
                             /* Payment instructions */
                             h('div', null,
                                 h('label', { style:{ fontSize:13, fontWeight:500, display:'block', marginBottom:4, color:textColor } }, 'Payment instructions'),
-                                h('textarea', { defaultValue:form.instructions, onBlur:function(e){ uf('instructions', e.target.value); }, placeholder:'Shown on the order confirmation page', rows:4,
+                                h('textarea', { defaultValue:form.instructions, onBlur:function(e){ uf('instructions', e.target.value); }, placeholder:'Shown in the Payment Instructions card on the thank-you page, the customer\u2019s order page and the order confirmation e-mail', rows:4,
                                     style:Object.assign({}, fs, { resize:'vertical', minHeight:80 }) }),
                                 h('div', { style:{ fontSize:11, color:mutedColor, marginTop:3 } }, 'Displayed on the thank-you page after checkout')
                             )

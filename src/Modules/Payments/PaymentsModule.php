@@ -83,6 +83,10 @@ class PaymentsModule {
         //     smoke caught customers couldn't see bank details after checkout.
         add_action( 'titancart_order_received_payment_section', [ $instance, 'render_post_checkout_instructions' ], 10, 1 );
         add_action( 'titancart_order_detail_payment_section',   [ $instance, 'render_post_checkout_instructions' ], 10, 1 );
+        //     S525 (B55 / F17): the method's General-tab "Payment instructions"
+        //     text is printed first inside that card, and the Order Confirmation
+        //     e-mail asks for the same block through this filter.
+        add_filter( 'titancart_order_payment_instructions_html', [ $instance, 'filter_payment_instructions_html' ], 10, 2 );
 
         // 11. S504 (B26) — the commit backstop. Neither a returning browser nor
         //     a configured webhook is guaranteed, so an hourly cron re-reads
@@ -267,20 +271,111 @@ class PaymentsModule {
     // ══════════════════════════════════════════════════════════════════════════
 
     /**
+     * The payment-instructions HTML for an order: the method's General-tab
+     * "Payment instructions" text first (B55, S525 — until 0.2.47 that box
+     * was saved and never printed), then whatever the gateway builds from its
+     * own Configure-tab fields (bank details, cheque address, the authorised
+     * line). '' when neither has anything to say.
+     *
+     * Store-default language ('en'), the same translation the checkout
+     * label uses — orders carry no language of their own.
+     *
+     * @param  array $order  Row with `payment_method_id`.
+     * @return string        kses'd HTML (page allowlist), or ''.
+     */
+    public function payment_instructions_html( array $order ): string {
+        $method_id = (int) ( $order['payment_method_id'] ?? 0 );
+        if ( $method_id <= 0 ) {
+            return '';
+        }
+
+        $repo   = new PaymentMethodRepository();
+        $method = $repo->get_by_id( $method_id );
+        if ( ! $method || ( $method['status'] ?? '' ) !== 'active' || empty( $method['gateway'] ) ) {
+            return '';
+        }
+
+        $general = trim( (string) ( $method['instructions'] ?? '' ) );
+        $html    = $general !== '' ? wpautop( wp_kses_post( $general ) ) : '';
+
+        $gateway = GatewayRegistry::instance()->make( (string) $method['gateway'] );
+        if ( $gateway ) {
+            $gw_html = $gateway->render_post_checkout_instructions( $order, $repo->get_settings( $method_id ) );
+            if ( is_string( $gw_html ) && trim( $gw_html ) !== '' ) {
+                $html .= $gw_html;
+            }
+        }
+
+        return trim( $html ) === '' ? '' : wp_kses( $html, self::instructions_allowed_html() );
+    }
+
+    /**
+     * Filter `titancart_order_payment_instructions_html` — the Order
+     * Confirmation e-mail asks for the same block (roadmap F17, S525).
+     *
+     * @param  string $html   Incoming value (normally '').
+     * @param  array  $order
+     * @return string
+     */
+    public function filter_payment_instructions_html( $html, $order ): string {
+        $own = is_array( $order ) ? $this->payment_instructions_html( $order ) : '';
+        return $own !== '' ? $own : (string) $html;
+    }
+
+    /**
+     * WP.org R2 item 6: kses with an explicit gateway-surface allowlist at the
+     * echo (structural containers, lists and definition lists — the offline
+     * gateways build <dl>, the merchant's own text may carry <ul> — form
+     * controls incl. select/option, buttons, and gateway SDK iframes, plus
+     * data-* attrs). Each gateway's build_instructions() still escapes its own
+     * user-supplied settings; the General-tab text went through wp_kses_post
+     * on save and again here.
+     */
+    private static function instructions_allowed_html(): array {
+        $common = [
+            'id'     => true,
+            'class'  => true,
+            'style'  => true,
+            'data-*' => true,
+        ];
+        return [
+            'div'    => $common,
+            'span'   => $common,
+            'p'      => $common,
+            'strong' => $common,
+            'em'     => $common,
+            'br'     => [],
+            'ul'     => $common,
+            'ol'     => $common,
+            'li'     => $common,
+            'dl'     => $common,
+            'dt'     => $common,
+            'dd'     => $common,
+            'h4'     => $common,
+            'a'      => $common + [ 'href' => true, 'target' => true, 'rel' => true ],
+            'label'  => $common + [ 'for' => true ],
+            'input'  => $common + [ 'type' => true, 'name' => true, 'value' => true, 'placeholder' => true, 'required' => true, 'checked' => true, 'readonly' => true, 'disabled' => true, 'autocomplete' => true, 'maxlength' => true, 'inputmode' => true, 'pattern' => true ],
+            'select' => $common + [ 'name' => true, 'required' => true, 'disabled' => true ],
+            'option' => $common + [ 'value' => true, 'selected' => true, 'disabled' => true ],
+            'button' => $common + [ 'type' => true, 'name' => true, 'value' => true, 'disabled' => true ],
+            'iframe' => $common + [ 'src' => true, 'title' => true, 'width' => true, 'height' => true, 'frameborder' => true, 'allow' => true, 'allowtransparency' => true, 'scrolling' => true ],
+        ];
+    }
+
+    /**
      * Listener for `titancart_order_received_payment_section` and
-     * `titancart_order_detail_payment_section`. Looks up the payment method
-     * used on the order, instantiates its gateway, calls
-     * `render_post_checkout_instructions()`, and echoes the result wrapped in
+     * `titancart_order_detail_payment_section`. Takes payment_instructions_html()
+     * (General-tab text + the gateway's own block) and echoes it wrapped in
      * a TitanCart card.
      *
-     * Online gateways and COD return empty strings — we short-circuit before
-     * emitting any wrapper markup so the page stays clean.
+     * Methods with an empty box whose gateway returns '' (Stripe, PayPal, COD
+     * once cleared) short-circuit before any wrapper markup, so the page stays clean.
      *
      * Auth: this method is only invoked from authenticated views — the
      * order-received template uses constant-time `order_key` comparison and
-     * the account order-detail page requires the user to own the order. So
-     * emitting bank account details here is safe; we deliberately do NOT
-     * include this content in confirmation emails for the same reason.
+     * the account order-detail page requires the user to own the order. The
+     * Order Confirmation e-mail carries the same block since 0.2.47 (F17 /
+     * B55, S525): it goes to the order's own address, the same trust level.
      *
      * @param  array $order  Full order row from tc_orders (must contain
      *                       `id`, `payment_method_id`).
@@ -290,39 +385,9 @@ class PaymentsModule {
         if ( ! is_array( $order ) ) {
             return;
         }
-        $method_id = (int) ( $order['payment_method_id'] ?? 0 );
-        if ( $method_id <= 0 ) {
-            return;
-        }
 
-        $db = titancart_db();
-        $method = $db->getRow(
-            "SELECT gateway, settings FROM {$db->table('payment_methods')} WHERE id = ?i AND status = 'active'",
-            $method_id
-        );
-        if ( ! $method || empty( $method['gateway'] ) ) {
-            return;
-        }
-
-        $gateway = GatewayRegistry::instance()->make( (string) $method['gateway'] );
-        if ( ! $gateway ) {
-            return;
-        }
-
-        // Decode JSON settings (column type is JSON; some MySQL drivers return
-        // string, others return an already-decoded array).
-        $settings_raw = $method['settings'] ?? null;
-        if ( is_string( $settings_raw ) ) {
-            $settings = json_decode( $settings_raw, true );
-        } else {
-            $settings = $settings_raw;
-        }
-        if ( ! is_array( $settings ) ) {
-            $settings = [];
-        }
-
-        $html = $gateway->render_post_checkout_instructions( $order, $settings );
-        if ( ! is_string( $html ) || trim( $html ) === '' ) {
+        $html = $this->payment_instructions_html( $order );
+        if ( $html === '' ) {
             return;
         }
 
@@ -352,31 +417,7 @@ class PaymentsModule {
         echo '<' . tag_escape( $heading_tag ) . ' class="' . esc_attr( $heading_class ) . '">'
             . esc_html__( 'Payment Instructions', 'titancart-lite' )
             . '</' . tag_escape( $heading_tag ) . '>';
-        // WP.org R2 item 6: kses with an explicit gateway-surface allowlist at
-        // the echo (structural containers, form controls incl. select/option,
-        // buttons, and gateway SDK iframes, plus data-* attrs). Each gateway's
-        // build_instructions() still escapes its own user-supplied settings.
-        $tc_gw_common = [
-            'id'    => true,
-            'class' => true,
-            'style' => true,
-            'data-*' => true,
-        ];
-        echo wp_kses( $html, [
-            'div'    => $tc_gw_common,
-            'span'   => $tc_gw_common,
-            'p'      => $tc_gw_common,
-            'strong' => $tc_gw_common,
-            'em'     => $tc_gw_common,
-            'br'     => [],
-            'a'      => $tc_gw_common + [ 'href' => true, 'target' => true, 'rel' => true ],
-            'label'  => $tc_gw_common + [ 'for' => true ],
-            'input'  => $tc_gw_common + [ 'type' => true, 'name' => true, 'value' => true, 'placeholder' => true, 'required' => true, 'checked' => true, 'readonly' => true, 'disabled' => true, 'autocomplete' => true, 'maxlength' => true, 'inputmode' => true, 'pattern' => true ],
-            'select' => $tc_gw_common + [ 'name' => true, 'required' => true, 'disabled' => true ],
-            'option' => $tc_gw_common + [ 'value' => true, 'selected' => true, 'disabled' => true ],
-            'button' => $tc_gw_common + [ 'type' => true, 'name' => true, 'value' => true, 'disabled' => true ],
-            'iframe' => $tc_gw_common + [ 'src' => true, 'title' => true, 'width' => true, 'height' => true, 'frameborder' => true, 'allow' => true, 'allowtransparency' => true, 'scrolling' => true ],
-        ] );
+        echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- kses'd in payment_instructions_html() against instructions_allowed_html().
         echo '</div>';
     }
 

@@ -146,6 +146,15 @@ if ( $tc_invoice_url ) : ?>
     </tr>
 </table>
 
+<?php if ( ! empty( $payment_instructions_html ) ) : ?>
+<!-- Payment instructions (B55 / F17, S525): the method's General-tab text + the gateway's own block -->
+<hr class="divider">
+<h2><?php esc_html_e( 'Payment Instructions', 'titancart-lite' ); ?></h2>
+<div class="payment-instructions" style="font-size:13px;line-height:1.55;color:#1F2933;">
+    <?php echo wp_kses_post( $payment_instructions_html ); ?>
+</div>
+<?php endif; ?>
+
 <?php
 // ── Phase 4: Inline downloads block (sync gateway path only) ───────────────
 // When this customer's order included downloadable products AND their gateway

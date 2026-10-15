@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.46
+Stable tag: 0.2.47
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.47 =
+* Fixed: the "Payment instructions" box on a payment method's General tab is now shown where it always said it would be - in the Payment Instructions card on the thank-you page and on the order in the customer's account, above any bank details or cheque address the method itself prints. The default Cash on Delivery method ships with "Please have the exact amount ready." in that box, so stores that kept it will see that sentence appear; clear the box if you do not want it.
+* New: the order confirmation e-mail carries the same Payment Instructions block, so Bank Transfer and Check customers receive the account details or mailing address in the e-mail they keep.
+* Fixed: bank-transfer and cheque details keep their list layout on the thank-you page (the label / value pairs were being flattened to plain text).
 
 = 0.2.46 =
 * New (Pro): an Authorize.net webhook. The Signature Key field on the gateway's Configure tab now does what its hint always promised: with it saved and the Webhook URL shown in the editor registered in the Merchant Interface, a held-for-review payment you approve or decline, and a payment you capture or void there, update the order in seconds instead of on the hourly check - and a refund made in the Merchant Interface is now recorded on the order (full refunds move it to Refunded), which was never reported back before. Optional: without it the hourly check behaves exactly as in 0.2.45.

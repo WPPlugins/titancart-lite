@@ -5360,6 +5360,61 @@ button.tc-pdp__shared-btn.tc-pdp__attr-swatch.tc-pdp__shared-btn--active {
     border-bottom: 1px solid #f0f0f0;
 }
 
+/* ── Payment Instructions card (S525 find 3) ───────────────────────────
+   Emitted by PaymentsModule::render_post_checkout_instructions() on the
+   order-received page and the account order page. These rules used to live
+   only in checkout.css / account.css; checkout.css is not loaded on
+   /order-received/, so the card printed unboxed there. Same chrome as
+   .tc-order-received__card so it sits with the "Your order" cards. */
+.tc-payment-instructions-card {
+    background: #fff;
+    border: 1px solid #e5e5e5;
+    border-radius: 12px;
+    padding: 24px;
+    margin: 0 0 16px;
+}
+.tc-payment-instructions-card__title {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 16px;
+    color: #171717;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #f0f0f0;
+}
+.tc-payment-instructions-card p {
+    margin: 0 0 12px;
+}
+.tc-payment-instructions-card p:last-child {
+    margin-bottom: 0;
+}
+.tc-payment-instructions-card ul,
+.tc-payment-instructions-card ol {
+    margin: 0 0 12px 1.25em;
+    padding: 0;
+}
+.tc-payment-instructions-card li {
+    margin: 0 0 4px;
+}
+.tc-payment-instructions-card dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 16px;
+    margin: 0 0 12px;
+}
+.tc-payment-instructions-card dt {
+    font-weight: 600;
+    color: #171717;
+}
+.tc-payment-instructions-card dd {
+    margin: 0;
+    color: #404040;
+    word-break: break-word;
+}
+.tc-payment-instructions__note {
+    color: #737373;
+    font-size: 13px;
+}
+
 /* ── Items table ───────────────────────────────────────────────────── */
 .tc-order-received__items-wrap {
     overflow-x: auto;

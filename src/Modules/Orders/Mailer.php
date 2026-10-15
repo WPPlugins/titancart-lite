@@ -285,7 +285,17 @@ class Mailer {
             unset( self::$pending_downloads[ $order_id ] );
         }
 
-        $template_vars = compact( 'order', 'items', 'download_groups' );
+        /**
+         * The method's payment instructions (General-tab text + the gateway's
+         * own block — bank details, cheque address). PaymentsModule answers
+         * this; '' when the method has nothing to say. (B55 / F17, S525)
+         *
+         * @param string $html  Default ''.
+         * @param array  $order
+         */
+        $payment_instructions_html = (string) apply_filters( 'titancart_order_payment_instructions_html', '', $order );
+
+        $template_vars = compact( 'order', 'items', 'download_groups', 'payment_instructions_html' );
         $html          = $this->render( 'emails/order-confirmation.php', $template_vars );
         $this->send( $to, $subject, $html );
 
@@ -695,7 +705,8 @@ class Mailer {
                     $order['order_number'],
                     $this->from_name
                 );
-                $html = $this->render( 'emails/order-confirmation.php', compact( 'order', 'items' ) );
+                $payment_instructions_html = (string) apply_filters( 'titancart_order_payment_instructions_html', '', $order );
+                $html = $this->render( 'emails/order-confirmation.php', compact( 'order', 'items', 'payment_instructions_html' ) );
                 break;
 
             case 'new_order_admin':
