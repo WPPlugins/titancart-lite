@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.44
+Stable tag: 0.2.45
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,13 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.45 =
+* Fixed: an order paid with a card that was only authorised - Square "Delayed capture", Authorize.net "Authorize Only", or a payment the gateway is holding for its own fraud review - no longer completes as if it were paid. The order now waits in On Hold with its stock reserved and its cart cleared; coupons, gift cards, points, integrations and the order confirmation all wait for the capture.
+* New: a Payment panel on the order page lists the order's gateway transactions and, while a payment is authorised but not captured, offers Capture (charges the card, moves the order to Processing, sends the confirmation) and Void (releases the hold, cancels the order, returns the stock).
+* New: the hourly payment check also follows authorised payments. A payment captured or approved in the gateway's own dashboard completes the order; one declined, voided or expired there cancels it, e-mails the customer and returns the stock. Settings > General Settings > Order Automation gains "Keep checking authorised payments for (days)".
+* New: customers whose card was authorised or held for review receive an "Order Received" e-mail saying so; the "Order Confirmed" e-mail follows at capture.
+* Changed: an order with an uncaptured authorisation cannot be moved to Processing or Completed by hand - capture or void it first. Cancelling such an order voids the authorisation.
 
 = 0.2.44 =
 * New: brand pages. Every choice of a Brand attribute now has its own page (/brands/brand-name/) with a logo, description, website link, page title and meta description, set in Attributes > (your Brand attribute) > Choices. A hidden choice takes its page offline.

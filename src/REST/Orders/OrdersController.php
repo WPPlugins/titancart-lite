@@ -25,6 +25,7 @@ namespace TitanCart\REST\Orders;
 
 use TitanCart\Modules\Accounts\CustomerRepository;
 use TitanCart\Modules\Orders\OrderManager;
+use TitanCart\Modules\Payments\AuthorizationService;
 use TitanCart\Core\LogService;
 use WP_REST_Controller;
 use WP_REST_Server;
@@ -217,6 +218,39 @@ class OrdersController extends WP_REST_Controller {
         $handle   = (string) $request->get_param( 'status' );
         $comment  = (string) $request->get_param( 'comment' );
         $notify   = (bool) $request->get_param( 'notify' );
+
+        // B27 / F11 (S524): an order whose card payment is authorised but not
+        // yet captured cannot be moved along by hand — a Processing order ships,
+        // and shipping it would leave the money on the card. Cancelling is
+        // allowed and voids the authorisation first; everything else goes
+        // through Capture on the Payment panel.
+        if ( AuthorizationService::pending_authorization( $order_id ) ) {
+            if ( $handle === OrderManager::STATUS_CANCELLED ) {
+                $void = AuthorizationService::void(
+                    $order_id,
+                    'admin',
+                    $comment !== ''
+                        ? $comment
+                        : __( 'Order cancelled by the store; the payment authorisation was released and the card was not charged.', 'titancart-lite' )
+                );
+                if ( empty( $void['success'] ) ) {
+                    return new WP_Error( 'tc_void_failed', (string) $void['message'], [ 'status' => 422 ] );
+                }
+                return rest_ensure_response( [
+                    'success' => true,
+                    'order'   => $this->manager->get_order( $order_id ),
+                    'message' => (string) $void['message'],
+                ] );
+            }
+
+            if ( ! in_array( $handle, [ OrderManager::STATUS_ON_HOLD, OrderManager::STATUS_FAILED ], true ) ) {
+                return new WP_Error(
+                    'tc_authorization_open',
+                    __( 'This order\'s payment is authorised but not yet captured. Capture or void it from the Payment panel first.', 'titancart-lite' ),
+                    [ 'status' => 422 ]
+                );
+            }
+        }
 
         $ok = $this->manager->update_status( $order_id, $handle, $comment, $notify );
 

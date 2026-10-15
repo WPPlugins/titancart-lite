@@ -1332,6 +1332,7 @@ class SettingsController extends WP_REST_Controller {
         $age_default      = (string) \TitanCart\Modules\Orders\OrphanOrderCleanup::DEFAULT_AGE_HOURS;
         $inflight_default = (string) \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_INFLIGHT_HOURS;
         $lookback_default = (string) \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_LOOKBACK_DAYS;
+        $authorized_default = (string) \TitanCart\Modules\Payments\PaymentReconciler::DEFAULT_AUTHORIZED_DAYS;
 
         return [
             'section' => 'orders',
@@ -1360,6 +1361,9 @@ class SettingsController extends WP_REST_Controller {
                         [ 'key' => 'reconcile_lookback_days', 'label' => 'Look back for paid orders (days)', 'type' => 'number', 'default' => $lookback_default,
                           'min' => 1, 'max' => 90, 'integer' => true,
                           'hint' => 'How far back to look for orders whose payment is recorded as completed but which were never completed themselves. Never reaches back past the day this feature was installed.' ],
+                        [ 'key' => 'reconcile_authorized_days', 'label' => 'Keep checking authorised payments for (days)', 'type' => 'number', 'default' => $authorized_default,
+                          'min' => 1, 'max' => 90, 'integer' => true,
+                          'hint' => 'How long an order whose card payment is authorised but not yet captured - Square delayed capture, Authorize.net Authorize Only, or a payment the gateway is holding for review - is re-checked with the gateway, once an hour, while it waits in On Hold. When the gateway reports the payment captured (approved by its reviewer, or captured in its own dashboard) the order is completed exactly as a Capture from the order page would; when it reports it declined, voided or expired, the order is cancelled, the customer e-mailed and the reserved stock returned. Square releases an uncaptured authorisation after 7 days, Authorize.net after 30, so the default covers both.' ],
                     ],
                 ],
             ],

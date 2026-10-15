@@ -16,6 +16,7 @@ namespace TitanCart\Modules\Payments;
 use TitanCart\DB\Database;
 use TitanCart\Modules\Orders\OrderManager;
 use TitanCart\Core\LogService;
+use TitanCart\Services\CurrencyService;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -371,7 +372,10 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
      * @return bool   True if the payment is confirmed settled. False otherwise.
      */
     public function verify_async_payment( string $transaction_id, array $settings ): bool {
-        return false;
+        // A gateway that authorises-then-captures (B27 / F11, S524) answers
+        // through inspect_authorization(): only a captured payment may commit.
+        // Every other gateway's inspect() says 'unknown', so this stays false.
+        return ( $this->inspect_authorization( $transaction_id, $settings )['state'] ?? '' ) === AuthorizationService::STATE_PAID;
     }
 
     /**
@@ -416,6 +420,123 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
      */
     public function handle_setup_intent_succeeded( array $intent, ?array $txn = null ): void {
         // Default: no-op. Vault-capable gateways override.
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // AUTHORISED PAYMENTS — authorise now, capture later (B27 / F11, S524)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Where does an authorisation stand at the gateway right now?
+     *
+     * A gateway that can leave money reserved on the card but not taken — a
+     * delayed-capture or authorise-only card payment, or one its own fraud
+     * review is holding — overrides this. `process_payment()` on such a
+     * gateway logs the payment as an `authorize`/`pending` transaction whose
+     * gateway_response carries `tc_authorization` ('authorized' | 'held') and
+     * `tc_capture_by`, parks the order On Hold, and returns
+     * `payment_data.requires_action = true` + `payment_data.authorized`, so
+     * `CheckoutManager::place_order()` reserves stock and clears the cart
+     * without committing. AuthorizationService settles it later from here.
+     *
+     * States:
+     *   paid        — captured; the order may commit.
+     *   authorized  — reserved on the card, nothing taken yet.
+     *   held        — the gateway's review has it; wait.
+     *   failed      — declined on review, voided, expired or cancelled there.
+     *   unknown     — the gateway cannot say (default): leave the order alone.
+     *
+     * @param  string $transaction_id
+     * @param  array  $settings
+     * @return array{state: string, detail: string, expires_at: ?string, raw: array}
+     */
+    public function inspect_authorization( string $transaction_id, array $settings ): array {
+        return [ 'state' => AuthorizationService::STATE_UNKNOWN, 'detail' => '', 'expires_at' => null, 'raw' => [] ];
+    }
+
+    /**
+     * Capture an authorisation for its full amount.
+     *
+     * @param  int    $order_id
+     * @param  string $transaction_id
+     * @param  float  $amount
+     * @param  string $currency
+     * @param  array  $settings
+     * @return array{success: bool, message: string, raw: array}
+     */
+    public function capture_authorization( int $order_id, string $transaction_id, float $amount, string $currency, array $settings ): array {
+        return [
+            'success' => false,
+            'message' => __( 'This payment method cannot capture an authorised payment.', 'titancart-lite' ),
+            'raw'     => [],
+        ];
+    }
+
+    /**
+     * Void (release) an authorisation so the card is never charged.
+     *
+     * @param  int    $order_id
+     * @param  string $transaction_id
+     * @param  array  $settings
+     * @return array{success: bool, message: string, raw: array}
+     */
+    public function void_authorization( int $order_id, string $transaction_id, array $settings ): array {
+        return [
+            'success' => false,
+            'message' => __( 'This payment method cannot void an authorised payment.', 'titancart-lite' ),
+            'raw'     => [],
+        ];
+    }
+
+    /**
+     * Fire the gateway's own "captured" action once an authorisation has been
+     * captured and the order committed, so extensions that react to a capture
+     * (the subscription extension vaults its renewal token here) act at
+     * capture time and not at authorisation. Default: nothing to fire.
+     *
+     * @param array $raw       The gateway's capture / inspect payload.
+     * @param array $txn_row   { id, transaction_id, amount, currency, payment_method_id, gateway_response }.
+     * @param int   $order_id
+     */
+    public function on_authorization_captured( array $raw, array $txn_row, int $order_id ): void {
+        // Default: no-op.
+    }
+
+    /**
+     * The shared "payment authorised / under review" notice for the thank-you
+     * page and the account order page. Gateways that authorise return this
+     * from `render_post_checkout_instructions()`; it prints nothing once the
+     * authorisation is settled or closed.
+     *
+     * @param  array $order  Order row (needs `id`).
+     * @return string        HTML or ''.
+     */
+    protected function authorization_notice( array $order ): string {
+        $summary = AuthorizationService::summary( (int) ( $order['id'] ?? 0 ) );
+        if ( ! $summary ) {
+            return '';
+        }
+
+        $amount = CurrencyService::format( $summary['amount'] );
+
+        if ( $summary['mode'] === AuthorizationService::STATE_HELD ) {
+            $title = __( 'Your payment is being reviewed', 'titancart-lite' );
+            $body  = __( 'Your card has not been charged yet. We will email your order confirmation as soon as the review is complete — this usually takes less than a day. If the payment cannot be approved, the order is cancelled and nothing is charged.', 'titancart-lite' );
+        } else {
+            /* translators: %s: amount authorised */
+            $title = sprintf( __( 'Your card has been authorised for %s', 'titancart-lite' ), $amount );
+            $body  = __( 'The amount is reserved on your card but not yet charged. It will be charged when your order is processed, and we will email your order confirmation at that point.', 'titancart-lite' );
+            if ( $summary['capture_by'] !== '' ) {
+                $body .= ' ' . sprintf(
+                    /* translators: %s: date the authorisation lapses */
+                    __( 'If the order is not processed by %s, the authorisation lapses and nothing is charged.', 'titancart-lite' ),
+                    titancart_format_date( $summary['capture_by'] )
+                );
+            }
+        }
+
+        return '<p class="tc-payment-authorised__title"><strong>' . esc_html( $title ) . '</strong></p>'
+             . '<p class="tc-payment-authorised__body">' . esc_html( $body ) . '</p>';
     }
 
     // ══════════════════════════════════════════════════════════════════════════

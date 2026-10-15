@@ -100,6 +100,14 @@ class PaymentReconciler {
 	const BATCH_LIMIT = 50;
 
 	/**
+	 * How long an authorised-but-uncaptured card payment is re-checked (days).
+	 * Covers Square's 7-day and Authorize.net's 30-day authorisation lifetimes,
+	 * so the gateway's own expiry is what closes the order — there is no
+	 * second clock here (B27 / F11, S524).
+	 */
+	const DEFAULT_AUTHORIZED_DAYS = 31;
+
+	/**
 	 * Register the WP-Cron action handler. Called from PaymentsModule::init().
 	 * Idempotent — add_action dedupes identical callbacks.
 	 */
@@ -153,6 +161,11 @@ class PaymentReconciler {
 		if ( $flight_floor < $floor ) {
 			$flight_floor = $floor;
 		}
+
+		// Authorised-but-uncaptured payments (B27 / F11, S524) get their own
+		// pass: their orders already hold stock (stock_state = reduced), so the
+		// query below never sees them, and their window is days, not hours.
+		self::reconcile_authorizations( $floor, $delay_cutoff );
 
 		$db             = titancart_db();
 		$orders_table   = $db->table( 'orders' );
@@ -261,6 +274,103 @@ class PaymentReconciler {
 					'cron'      => self::CRON_HOOK,
 					'committed' => $committed,
 					'stranded'  => $stranded,
+				]
+			);
+		}
+	}
+
+	/**
+	 * The authorisation pass (B27 / F11, S524).
+	 *
+	 * Picks every uncommitted, open order whose latest charge/authorize
+	 * transaction is an `authorize`/`pending` row, within
+	 * `reconcile_authorized_days` of the install floor, and asks the gateway
+	 * where it stands through AuthorizationService::reconcile():
+	 *
+	 *   paid    → captured in the gateway's own dashboard, or approved by its
+	 *             reviewer on an auth-capture: settle (commit, Processing,
+	 *             confirmation email).
+	 *   failed  → declined on review, voided, expired or cancelled there:
+	 *             close the row, cancel the order, customer told, stock back.
+	 *   held / authorized / unknown → wait for the next hour.
+	 *
+	 * Own cap, so long-lived authorisations cannot starve the main pass (B39).
+	 * A vault-only SetupIntent row (S279) is also `authorize`/`pending` but
+	 * carries no `tc_authorization` marker; reconcile() returns 'skipped' for
+	 * it and the main pass keeps handling it as before.
+	 *
+	 * @param string $floor         Install floor (FLOOR_OPTION).
+	 * @param string $delay_cutoff  Orders younger than this are not looked at yet.
+	 */
+	private static function reconcile_authorizations( string $floor, string $delay_cutoff ): void {
+		$days       = self::setting_int( 'reconcile_authorized_days', self::DEFAULT_AUTHORIZED_DAYS, 1 );
+		$auth_floor = gmdate( 'Y-m-d H:i:s', time() - ( $days * DAY_IN_SECONDS ) );
+		if ( $auth_floor < $floor ) {
+			$auth_floor = $floor;
+		}
+
+		$db             = titancart_db();
+		$orders_table   = $db->table( 'orders' );
+		$statuses_table = $db->table( 'order_statuses' );
+		$txns_table     = $db->table( 'payment_transactions' );
+
+		$candidates = $db->getArray(
+			"SELECT o.id, o.order_number
+			 FROM {$orders_table} o
+			 INNER JOIN {$statuses_table} os ON os.id = o.status_id
+			 INNER JOIN {$txns_table} t ON t.id = (
+			   SELECT t2.id FROM {$txns_table} t2
+			   WHERE t2.order_id = o.id AND t2.type IN ('charge','authorize')
+			   ORDER BY t2.id DESC LIMIT 1
+			 )
+			 WHERE o.committed_at IS NULL
+			   AND o.deleted_at IS NULL
+			   AND o.created_at >= ?s
+			   AND o.created_at < ?s
+			   AND t.type = 'authorize'
+			   AND t.status = 'pending'
+			   AND os.handle NOT IN ('cancelled','refunded','failed')
+			 ORDER BY o.id ASC
+			 LIMIT ?i",
+			$auth_floor,
+			$delay_cutoff,
+			self::BATCH_LIMIT
+		);
+
+		if ( empty( $candidates ) ) {
+			return;
+		}
+
+		$committed = 0;
+		$cancelled = 0;
+		$approved  = 0;
+
+		foreach ( $candidates as $row ) {
+			$outcome = AuthorizationService::reconcile( (int) $row['id'], 'reconciler' );
+			if ( $outcome === 'committed' ) {
+				$committed++;
+			} elseif ( $outcome === 'cancelled' ) {
+				$cancelled++;
+			} elseif ( $outcome === 'approved' ) {
+				$approved++;
+			}
+		}
+
+		if ( $committed > 0 || $cancelled > 0 || $approved > 0 ) {
+			LogService::info(
+				'payments',
+				'reconcile_authorizations_summary',
+				sprintf(
+					'Authorised-payment check ran — %d order(s) captured and completed, %d cancelled because the gateway closed the authorisation, %d cleared review and now await capture.',
+					$committed,
+					$cancelled,
+					$approved
+				),
+				[
+					'cron'      => self::CRON_HOOK,
+					'committed' => $committed,
+					'cancelled' => $cancelled,
+					'approved'  => $approved,
 				]
 			);
 		}

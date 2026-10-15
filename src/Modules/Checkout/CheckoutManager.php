@@ -895,6 +895,7 @@ class CheckoutManager {
         // Gating prevents the prior bug where a declined transaction left the
         // customer with an empty cart, short stock counts, and an orphan
         // pending order they could not retry without re-adding everything.
+        $payment_result = null;
         if ( $payment_method_id === 0 ) {
             // Zero-total orders bypass the gateway entirely (e.g. 100% coupon).
             // No transient gets set in that path, so we treat them as committed.
@@ -905,6 +906,18 @@ class CheckoutManager {
                 && ! empty( $payment_result['success'] )
                 && empty( $payment_result['payment_data']['requires_action'] );
         }
+
+        // An authorised-but-uncaptured card payment — delayed capture, authorise
+        // only, or held for the gateway's fraud review (B27 / F11, S524) — is
+        // PLACED but not PAID. The shopper is done, so the cart goes and the
+        // stock is reserved below (14d); the commit itself (coupons, gift cards,
+        // points, extensions, the confirmation email) waits for the capture,
+        // which AuthorizationService runs through finalize_order().
+        $payment_authorized = ! $payment_committed
+            && is_array( $payment_result )
+            && ! empty( $payment_result['success'] )
+            && ! empty( $payment_result['payment_data']['requires_action'] )
+            && ! empty( $payment_result['payment_data']['authorized'] );
 
         if ( $payment_committed ) {
             // ── 14a. Decrement stock ──────────────────────────────────────────
@@ -946,6 +959,40 @@ class CheckoutManager {
             set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
             $this->db()->update( 'orders', [ 'committed_at' => gmdate( 'Y-m-d H:i:s' ) ], [ 'id' => $order_id ] );
             do_action( 'titancart_order_committed', $order_id, $order_data, $totals );
+        } elseif ( $payment_authorized ) {
+            // ── 14d. Placed, not paid: reserve stock + clear the cart ─────────
+            // Same stock gate as 14a. stock_state = 'reduced' does double duty:
+            // the cancelled status's restore listener returns the units if the
+            // authorisation is voided or lapses, and the reconciler's main pass
+            // (which requires stock_state = 'none') leaves this order to the
+            // authorisation pass. finalize_order() skips its own stock step
+            // when it sees 'reduced', so the capture never takes stock twice.
+            // committed_at stays NULL and titancart_order_committed does NOT
+            // fire — nothing downstream may treat this order as paid yet.
+            if ( $global_tracking ) {
+                foreach ( $totals['line_items'] as $line ) {
+                    $pid = (int) $line['product_id'];
+                    if ( $pid === 0 ) {
+                        continue; // Gift card items — no stock to decrement.
+                    }
+                    $this->products->update_stock( $pid, -( (int) $line['quantity'] ) );
+                }
+                $this->db()->update( 'orders', [ 'stock_state' => 'reduced' ], [ 'id' => $order_id ] );
+            }
+
+            $this->cart_manager->destroy_after_order();
+
+            /**
+             * Fires when an order is placed on an authorised-but-uncaptured card
+             * payment. OrdersModule sends the customer "order received, payment
+             * authorised / under review" email and the admin new-order notice.
+             *
+             * @param int    $order_id
+             * @param array  $order_data
+             * @param array  $totals
+             * @param string $mode        'authorized' | 'held'
+             */
+            do_action( 'titancart_order_authorized', $order_id, $order_data, $totals, (string) $payment_result['payment_data']['authorized'] );
         }
 
         // The order_key gates public viewing of the thank-you page and the
@@ -1155,7 +1202,11 @@ class CheckoutManager {
         // update_stock() further filters per-product via `WHERE track_inventory = 1`.
         $global_tracking = SettingsService::bool( 'general', 'catalog_track_inventory', true );
 
-        if ( $global_tracking ) {
+        // An authorised order reserved its stock at placement (step 14d) and
+        // reads stock_state = 'reduced' here; taking it again at capture would
+        // double-count (B27 / F11, S524). Every other deferred commit arrives
+        // with 'none'.
+        if ( $global_tracking && ( $order['stock_state'] ?? 'none' ) !== 'reduced' ) {
             $items = $db->getArray(
                 "SELECT product_id, quantity FROM {$db->table('order_items')} WHERE order_id = ?i",
                 $order_id

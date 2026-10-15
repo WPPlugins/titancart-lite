@@ -119,6 +119,16 @@ class Mailer {
             return;
         }
 
+        // One admin notice per order. An authorised-but-uncaptured order sends
+        // it at placement (OrdersModule::on_order_authorized — there is a
+        // payment to capture or a review to watch); the capture, hours or days
+        // later, must not send it again. The marker lives in tc_orders.meta so
+        // it outlives any transient. (B27 / F11, S524)
+        $admin_order_id = (int) ( $order['id'] ?? 0 );
+        if ( $admin_order_id > 0 && $this->order_meta_flag( $admin_order_id, 'admin_notified_at' ) !== '' ) {
+            return;
+        }
+
         $to      = apply_filters( 'titancart_new_order_admin_email', $this->get_admin_email() );
         $subject = apply_filters(
             'titancart_new_order_admin_subject',
@@ -133,6 +143,91 @@ class Mailer {
 
         $html = $this->render( 'emails/new-order-admin.php', compact( 'order', 'items' ) );
         $this->send( $to, $subject, $html );
+
+        if ( $admin_order_id > 0 ) {
+            $this->set_order_meta_flag( $admin_order_id, 'admin_notified_at', gmdate( 'Y-m-d H:i:s' ) );
+        }
+    }
+
+    /**
+     * Send the "order received — payment authorised / under review" email.
+     *
+     * Goes out at placement for an order whose card payment is authorised but
+     * not yet captured (B27 / F11, S524). It is NOT the confirmation: that
+     * follows from send_order_confirmation() once the payment is captured, so
+     * this method deliberately leaves the confirm-sent transient alone.
+     *
+     * @param array  $order  Full hydrated order row.
+     * @param array  $items  Order line items.
+     * @param string $mode   'authorized' | 'held'.
+     */
+    public function send_order_authorized( array $order, array $items, string $mode ): void {
+        /**
+         * Filter whether the order-authorised email should be sent.
+         *
+         * @param bool   $send   Default true.
+         * @param array  $order
+         * @param string $mode
+         */
+        if ( ! apply_filters( 'titancart_send_order_authorized_email', true, $order, $mode ) ) {
+            return;
+        }
+
+        $to = sanitize_email( $order['billing_email'] ?? '' );
+        if ( ! is_email( $to ) ) {
+            return;
+        }
+
+        $mode    = ( $mode === 'held' ) ? 'held' : 'authorized';
+        $subject = apply_filters(
+            'titancart_order_authorized_subject',
+            sprintf(
+                /* translators: 1: site name, 2: order number */
+                __( '[%1$s] Order Received: %2$s', 'titancart-lite' ),
+                $this->site_name,
+                $order['order_number']
+            ),
+            $order,
+            $mode
+        );
+
+        $capture_by = '';
+        $summary    = \TitanCart\Modules\Payments\AuthorizationService::summary( (int) ( $order['id'] ?? 0 ) );
+        if ( $summary && $summary['capture_by'] !== '' ) {
+            $capture_by = titancart_format_date( $summary['capture_by'] );
+        }
+
+        $html = $this->render( 'emails/order-authorized.php', compact( 'order', 'items', 'mode', 'capture_by' ) );
+        $this->send( $to, $subject, $html );
+    }
+
+    /**
+     * Read one key from tc_orders.meta (JSON).
+     *
+     * @param  int    $order_id
+     * @param  string $key
+     * @return string  '' when absent.
+     */
+    private function order_meta_flag( int $order_id, string $key ): string {
+        $db  = titancart_db();
+        $raw = $db->getField( "SELECT meta FROM {$db->table('orders')} WHERE id = ?i LIMIT 1", $order_id );
+        $meta = is_string( $raw ) && $raw !== '' ? ( json_decode( $raw, true ) ?: [] ) : ( is_array( $raw ) ? $raw : [] );
+        return isset( $meta[ $key ] ) && is_scalar( $meta[ $key ] ) ? (string) $meta[ $key ] : '';
+    }
+
+    /**
+     * Write one key into tc_orders.meta (JSON), keeping the rest.
+     *
+     * @param int    $order_id
+     * @param string $key
+     * @param string $value
+     */
+    private function set_order_meta_flag( int $order_id, string $key, string $value ): void {
+        $db  = titancart_db();
+        $raw = $db->getField( "SELECT meta FROM {$db->table('orders')} WHERE id = ?i LIMIT 1", $order_id );
+        $meta = is_string( $raw ) && $raw !== '' ? ( json_decode( $raw, true ) ?: [] ) : ( is_array( $raw ) ? $raw : [] );
+        $meta[ $key ] = $value;
+        $db->update( 'orders', [ 'meta' => wp_json_encode( $meta ) ], [ 'id' => $order_id ] );
     }
 
     /**

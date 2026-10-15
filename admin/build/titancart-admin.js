@@ -11738,6 +11738,153 @@
         );
     }
 
+    /**
+     * Payment panel (roadmap F3 / B27 safeguard — S524).
+     *
+     * Lists the order's gateway transactions from GET /orders/{id}/transactions
+     * (the route existed since S135; nothing rendered it until now) and, while
+     * the latest charge/authorize row is an OPEN AUTHORISATION (type authorize,
+     * status pending, gateway_response.tc_authorization set — a delayed-capture,
+     * authorise-only or held-for-review card payment), offers Capture and Void
+     * through POST /orders/{id}/capture and /void. Module-scope sibling of
+     * OrderDetailPage (components are never nested — focus loss). Renders
+     * nothing for orders with no gateway rows (offline methods, zero totals),
+     * so those pages look exactly as before.
+     */
+    var TC_GATEWAY_LABELS = { square:'Square', authorize_net:'Authorize.net', stripe:'Stripe', paypal:'PayPal', venmo:'Venmo', cod:'Cash on Delivery', bank_transfer:'Bank Transfer', check:'Check' };
+    function tcGatewayLabel(slug) { return TC_GATEWAY_LABELS[slug] || (slug || '').replace(/_/g, ' '); }
+
+    function OrderPaymentPanel({ orderId, order, onChanged, dark, cardBg, textColor, mutedColor, borderColor }) {
+        const [txns,       setTxns]       = useState(null);
+        const [busy,       setBusy]       = useState('');
+        const [err,        setErr]        = useState('');
+        const [cCapture,   setCCapture]   = useState(false);
+        const [cVoid,      setCVoid]      = useState(false);
+        const [voidReason, setVoidReason] = useState('');
+
+        var statusKey = order ? (order.status_handle || order.status || '') : '';
+
+        useEffect(function() {
+            var alive = true;
+            apiFetch('/orders/' + orderId + '/transactions').then(function(d) {
+                if (alive) setTxns(Array.isArray(d) ? d : []);
+            }).catch(function() { if (alive) setTxns([]); });
+            return function() { alive = false; };
+        }, [orderId, statusKey]);
+
+        if (!txns || !txns.length) return null;
+
+        // The latest charge/authorize row is the one finalize and the reconciler read.
+        var latest = null;
+        for (var i = txns.length - 1; i >= 0; i--) {
+            if (txns[i].type === 'charge' || txns[i].type === 'authorize') { latest = txns[i]; break; }
+        }
+        var gr        = (latest && latest.gateway_response && typeof latest.gateway_response === 'object') ? latest.gateway_response : {};
+        var open      = !!(latest && latest.type === 'authorize' && latest.status === 'pending' && gr.tc_authorization);
+        var held      = open && gr.tc_authorization === 'held';
+        var captureBy = (open && gr.tc_capture_by) ? tcFmtDateTime(gr.tc_capture_by) : '';
+        var gwLabel   = latest ? tcGatewayLabel(latest.gateway) : '';
+        var amountStr = latest ? tcFmtMoney(latest.amount, latest.currency) : '';
+
+        function act(kind) {
+            setBusy(kind); setErr('');
+            var body = kind === 'void' ? { reason: voidReason.trim() } : {};
+            apiFetch('/orders/' + orderId + '/' + kind, { method:'POST', body: body }).then(function(res) {
+                setBusy(''); setCCapture(false); setCVoid(false); setVoidReason('');
+                if (onChanged) onChanged((res && res.message) ? res.message : null);
+            }).catch(function(e) {
+                setBusy(''); setCCapture(false); setCVoid(false);
+                var reason = (e && e.message) ? e.message : 'The request failed.';
+                setErr(reason);
+                // A refused capture may have cancelled the order (gateway says expired /
+                // declined) — reload either way. The reload unmounts this panel (the page
+                // shows its spinner), so the reason travels up to the page banner too.
+                if (onChanged) onChanged(null, reason);
+            });
+        }
+
+        var statusColor = { completed:TC.success, pending:TC.amber, failed:TC.error, refunded:TC.error, voided:TC.muted };
+        var mono = { fontFamily:'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize:11, wordBreak:'break-all' };
+
+        return h(Card, { cardBg, borderColor, dark, style:{ marginBottom:S.lg } },
+            h('h4', { style:{ fontSize:13, fontWeight:600, marginBottom:S.lg, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, 'Payment'),
+
+            open && h('div', { style:{ padding:'12px 14px', borderRadius:10, marginBottom:S.lg,
+                    background: dark ? 'rgba(217,119,6,.10)' : '#FFF7ED', border:'1px solid ' + (dark ? 'rgba(217,119,6,.35)' : '#FED7AA') } },
+                h('div', { style:{ fontSize:13, fontWeight:600, color: dark ? '#FDBA74' : '#9A3412', marginBottom:4 } },
+                    held ? ('Held for review at ' + gwLabel) : ('Authorised ' + amountStr + ' — not yet charged')),
+                h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:1.5 } },
+                    held
+                        ? ('The gateway\u2019s fraud filter is holding this payment. Approve or decline it in your ' + gwLabel + ' account; the order completes or cancels itself within the hour of the review landing. You can also void it here.')
+                        : ('Capture to charge the card and move the order to Processing' + (captureBy ? ' \u2014 the authorisation lapses ' + captureBy : '') + '. Void releases the hold, cancels the order and returns its stock.')),
+                h('div', { style:{ display:'flex', gap:S.sm, marginTop:S.md, flexWrap:'wrap' } },
+                    // No Capture while the gateway's own review holds the payment — it would be refused
+                    // until a reviewer approves it, and the hourly check flips this to an ordinary
+                    // authorisation (Capture appears) or cancels the order (S524 proof find 3).
+                    !held && h(Btn, { variant:'primary', onClick:function(){ setCCapture(true); }, disabled:!!busy, mutedColor, borderColor, style:{ flex:1, justifyContent:'center' } },
+                        busy === 'capture' ? 'Capturing\u2026' : 'Capture ' + amountStr),
+                    h('button', {
+                        onClick:function(){ setCVoid(true); }, disabled:!!busy,
+                        style:{ flex:1, padding:'8px 14px', borderRadius:8, border:'1px solid #FCA5A5', background:dark?'rgba(220,38,38,.08)':'#FEF2F2', color:'#DC2626', fontSize:13, fontWeight:500, cursor:busy?'not-allowed':'pointer' }
+                    }, busy === 'void' ? 'Voiding\u2026' : 'Void')
+                )
+            ),
+
+            err && h('div', { style:{ fontSize:12, color:TC.error, marginBottom:S.md, lineHeight:1.5 } }, err),
+
+            // Transaction rows, newest last (the order they happened in).
+            txns.map(function(t) {
+                var r = (t.gateway_response && typeof t.gateway_response === 'object') ? t.gateway_response : {};
+                var isOpen = t.type === 'authorize' && t.status === 'pending' && r.tc_authorization;
+                var label  = isOpen ? (r.tc_authorization === 'held' ? 'authorisation \u00b7 held for review' : 'authorisation \u00b7 awaiting capture')
+                                    : (t.type + ' \u00b7 ' + t.status);
+                return h('div', { key:t.id, style:{ padding:'8px 0', borderTop:'1px solid ' + borderColor, fontSize:12 } },
+                    h('div', { style:{ display:'flex', justifyContent:'space-between', gap:S.sm } },
+                        h('span', { style:{ fontWeight:500, color: statusColor[t.status] || textColor, textTransform:'capitalize' } }, label),
+                        h('span', { style:{ fontWeight:500, whiteSpace:'nowrap' } }, (t.type === 'refund' || t.type === 'void' ? '\u2212' : '') + tcFmtMoney(t.amount, t.currency))
+                    ),
+                    h('div', { style:{ display:'flex', justifyContent:'space-between', gap:S.sm, color:mutedColor, marginTop:2 } },
+                        h('span', null, tcGatewayLabel(t.gateway) + ' \u00b7 ' + tcFmtDateTime(t.created_at)),
+                        t.transaction_id && t.transaction_id !== 'failed' && t.transaction_id !== 'declined' && h('span', { style:mono, title:'Gateway transaction id' }, t.transaction_id)
+                    )
+                );
+            }),
+
+            h(ConfirmModal, {
+                open: cCapture,
+                tone: 'positive',
+                title: 'Capture this payment?',
+                detail: order ? (order.order_number || ('Order #' + orderId)) : null,
+                message: 'The card is charged ' + amountStr + ' now. The order moves to Processing, the customer receives their order confirmation, and anything waiting on payment (coupons, gift cards, points, integrations) runs.',
+                confirmLabel: 'Capture ' + amountStr,
+                cancelLabel: 'Not now',
+                busy: busy === 'capture',
+                busyLabel: 'Capturing\u2026',
+                onConfirm: function(){ act('capture'); },
+                onCancel: function(){ if (!busy) setCCapture(false); },
+                dark, cardBg, borderColor, textColor, mutedColor
+            }),
+            h(ConfirmModal, {
+                open: cVoid,
+                title: 'Void this authorisation?',
+                detail: order ? (order.order_number || ('Order #' + orderId)) : null,
+                message: 'The hold on the card is released and the card is never charged. The order is cancelled, the customer is e-mailed, and the reserved stock returns to inventory.',
+                confirmLabel: 'Void and cancel order',
+                cancelLabel: 'Keep order',
+                busy: busy === 'void',
+                busyLabel: 'Voiding\u2026',
+                showReason: true,
+                reasonValue: voidReason,
+                onReasonChange: setVoidReason,
+                reasonLabel: 'Reason (optional, shown on the order)',
+                reasonPlaceholder: 'e.g. Out of stock, customer asked to cancel',
+                onConfirm: function(){ act('void'); },
+                onCancel: function(){ if (!busy) setCVoid(false); },
+                dark, cardBg, borderColor, textColor, mutedColor
+            })
+        );
+    }
+
     function OrderDetailPage({ orderId, dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
         const [order,      setOrder]      = useState(null);
         const [loading,    setLoading]    = useState(true);
@@ -11810,6 +11957,18 @@
         function refundOrder() {
             if (!order) return;
             setShowRefundModal(true);
+        }
+
+        // Payment panel callback (S524): reload after Capture / Void; a message
+        // means the action succeeded and is worth a banner.
+        function handlePaymentChanged(message, error) {
+            loadOrder();
+            if (message) {
+                setMsg({ type:'success', text:message });
+                setTimeout(function(){ setMsg(null); }, 6000);
+            } else if (error) {
+                setMsg({ type:'error', text:error });
+            }
         }
 
         function handleRefundSuccess(res) {
@@ -12122,6 +12281,9 @@
                             fmtAddrObj(sa).map(function(line, i) { return h('div', { key:i, style:{ fontSize:12, lineHeight:'1.6' } }, line); })
                         )
                     ),
+
+                    // ── Payment panel — transactions, Capture / Void while an authorisation is open (F3 / B27, S524)
+                    h(OrderPaymentPanel, { orderId:orderId, order:o, onChanged:handlePaymentChanged, dark, cardBg, textColor, mutedColor, borderColor }),
 
                     // ── Payment & Shipping info
                     h(Card, { cardBg, borderColor, dark, style:{ marginBottom:S.lg } },

@@ -57,6 +57,17 @@ class OrdersModule {
         // scan reads comments too, and the class token would fail it: S505.)
         add_action( 'titancart_paypal_capture_succeeded', [ $this, 'on_async_payment_confirmed' ], 10, 3 );
 
+        // B27 / F11 (S524): an authorised-but-uncaptured card payment (delayed
+        // capture, authorise only, held for the gateway's review). At placement
+        // the customer gets "order received — payment authorised / under
+        // review" and the admin the new-order notice (there is a payment to
+        // capture or a review to watch). The confirmation follows from
+        // titancart_authorization_captured once the money is real, through the
+        // same handler the other async gateways use; the admin notice is not
+        // repeated (Mailer keeps an admin_notified_at marker on the order).
+        add_action( 'titancart_order_authorized',       [ $this, 'on_order_authorized' ],       10, 4 );
+        add_action( 'titancart_authorization_captured', [ $this, 'on_async_payment_confirmed' ], 10, 3 );
+
         // Email hook — fires after OrderManager::update_status().
         add_action( 'titancart_order_status_changed', [ $this, 'on_status_changed' ], 10, 4 );
 
@@ -251,6 +262,34 @@ class OrdersModule {
 
         // Customer confirmation.
         $this->mailer->send_order_confirmation( $order, $items );
+    }
+
+    /**
+     * Hook: titancart_order_authorized (CheckoutManager step 14d, S524).
+     *
+     * The order is placed on an authorised-but-uncaptured card payment. Tell
+     * the customer what happened to their card and the admin that an order is
+     * waiting; the confirmation itself waits for the capture.
+     *
+     * @param int    $order_id
+     * @param array  $order_data  Unused — the order is re-read for the hydrated row.
+     * @param array  $totals      Unused.
+     * @param string $mode        'authorized' | 'held'.
+     */
+    public function on_order_authorized( int $order_id, array $order_data, array $totals, string $mode = 'authorized' ): void {
+        if ( $order_id <= 0 ) {
+            return;
+        }
+
+        $order = $this->order_manager->get_order( $order_id );
+        if ( ! $order ) {
+            return;
+        }
+
+        $items = $order['items'] ?? [];
+
+        $this->mailer->send_new_order_admin( $order, $items );
+        $this->mailer->send_order_authorized( $order, $items, $mode );
     }
 
     /**

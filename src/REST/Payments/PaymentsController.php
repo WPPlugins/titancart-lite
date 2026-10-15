@@ -22,6 +22,7 @@ namespace TitanCart\REST\Payments;
 
 use TitanCart\Modules\Payments\PaymentMethodRepository;
 use TitanCart\Modules\Payments\TransactionRepository;
+use TitanCart\Modules\Payments\AuthorizationService;
 use TitanCart\Modules\Payments\GatewayRegistry;
 use TitanCart\Core\LogService;
 use TitanCart\Core\Secrets;
@@ -159,6 +160,22 @@ class PaymentsController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [ $this, 'get_transactions' ],
+                'permission_callback' => [ $this, 'admin_permission' ],
+            ],
+        ] );
+
+        // ── Authorised payments: capture / void (admin) — B27 / F11, S524 ──────
+        register_rest_route( $this->namespace, '/orders/(?P<id>\d+)/capture', [
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => [ $this, 'capture_authorization' ],
+                'permission_callback' => [ $this, 'admin_permission' ],
+            ],
+        ] );
+        register_rest_route( $this->namespace, '/orders/(?P<id>\d+)/void', [
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => [ $this, 'void_authorization' ],
                 'permission_callback' => [ $this, 'admin_permission' ],
             ],
         ] );
@@ -849,6 +866,50 @@ class PaymentsController extends WP_REST_Controller {
         }, $transactions );
 
         return new WP_REST_Response( $transactions );
+    }
+
+    /**
+     * POST /orders/{id}/capture — capture an authorised payment and commit the
+     * order (B27 / F11, S524). The gateway is asked where the authorisation
+     * stands first, so a payment already captured in the gateway's dashboard
+     * settles without a second capture call.
+     */
+    public function capture_authorization( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $order_id = (int) $request->get_param( 'id' );
+        $result   = AuthorizationService::capture( $order_id, 'admin' );
+
+        if ( empty( $result['success'] ) ) {
+            return new WP_Error( 'tc_capture_failed', (string) $result['message'], [ 'status' => 422 ] );
+        }
+
+        LogService::info( 'payments', 'capture', 'Order #' . $order_id . ' — authorised payment captured from the order page.', [
+            'object_type' => 'order',
+            'object_id'   => $order_id,
+        ] );
+
+        return new WP_REST_Response( [ 'success' => true, 'message' => (string) $result['message'] ] );
+    }
+
+    /**
+     * POST /orders/{id}/void — release an authorised payment and cancel the
+     * order (B27 / F11, S524). Optional `reason` becomes the order note.
+     */
+    public function void_authorization( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $order_id = (int) $request->get_param( 'id' );
+        $reason   = sanitize_text_field( (string) $request->get_param( 'reason' ) );
+        $result   = AuthorizationService::void( $order_id, 'admin', $reason );
+
+        if ( empty( $result['success'] ) ) {
+            return new WP_Error( 'tc_void_failed', (string) $result['message'], [ 'status' => 422 ] );
+        }
+
+        LogService::info( 'payments', 'void', 'Order #' . $order_id . ' — authorised payment voided from the order page.', [
+            'object_type' => 'order',
+            'object_id'   => $order_id,
+            'reason'      => $reason,
+        ] );
+
+        return new WP_REST_Response( [ 'success' => true, 'message' => (string) $result['message'] ] );
     }
 
     // ══════════════════════════════════════════════════════════════════════════
