@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.47
+Stable tag: 0.2.48
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,10 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.48 =
+* Changed (Pro): the RMA return period now counts from the latest ship date you recorded on the order's shipments in Fulfillment, and from the order date only when no ship date was recorded - so a customer gets the full period from the day the parcel actually left. The setting's hint, which used to speak of "delivery", now says exactly that.
+* Fixed: the Catalog "Download link TTL (hours)" hint described a per-product control that does not exist. It now points to the real one (the product's own Download link TTL on its Downloads tab) and says that 0 means links never expire.
 
 = 0.2.47 =
 * Fixed: the "Payment instructions" box on a payment method's General tab is now shown where it always said it would be - in the Payment Instructions card on the thank-you page and on the order in the customer's account, above any bank details or cheque address the method itself prints. The default Cash on Delivery method ships with "Please have the exact amount ready." in that box, so stores that kept it will see that sentence appear; clear the box if you do not want it.
