@@ -203,8 +203,11 @@ class NotificationsController {
         // Key by event_id|receiver|transport
         $map = [];
         foreach ( $rows as $r ) {
-            $key = $r->event_id . '|' . $r->receiver . '|' . $r->transport;
-            $map[ $key ] = (int) $r->enabled;
+            // S527 find 1: getArray() returns ARRAY_A rows — the object reads here
+            // collapsed every saved toggle into one "||" key, so the SPA never
+            // showed a switched-off event (and logged three E_WARNINGs per row).
+            $key = $r['event_id'] . '|' . $r['receiver'] . '|' . $r['transport'];
+            $map[ $key ] = (int) $r['enabled'];
         }
         return new \WP_REST_Response( $map, 200 );
     }
@@ -412,6 +415,19 @@ class NotificationsController {
     /* ────────────────────────────────────────────────────────────────────
      * Seed default email templates on first access
      * ──────────────────────────────────────────────────────────────────── */
+    /**
+     * Seed the default templates when the table has never been populated.
+     * The seeder is lazy by design (Installer leaves the table empty), so a
+     * sender that needs a row before anyone has opened the Templates tab
+     * calls this first (Services\TemplateMailer, S527 B58). No-op otherwise.
+     */
+    public function ensure_default_templates(): void {
+        $count = (int) $this->db->getField( "SELECT COUNT(*) FROM {$this->t('email_templates')}" );
+        if ( $count === 0 ) {
+            $this->seed_default_templates();
+        }
+    }
+
     private function seed_default_templates(): void {
 
         $btn = function( $url, $label, $bg = '#171717' ) { return $this->btn( $url, $label, $bg ); };

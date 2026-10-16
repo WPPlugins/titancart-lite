@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.48
+Stable tag: 0.2.49
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.49 =
+* New: the "Product low stock alert" under Settings > Notifications is now really sent. When a sale or an order edit takes a tracked product down to the Catalog "Low stock notification threshold", the store administrator receives the "Product Low Stock Notification" e-mail (editable under Settings > Notifications > Templates) - once per product each time it drops into the band. Stores that set a threshold will start receiving it; switch the event off under Settings > Notifications if you only want the dashboard card and the log.
+* Changed: the Waitlist tab's Notify button now sends the "Back in Stock Notification" template (HTML, greeting by name, a button to the product page, in the store's default language) instead of a fixed plain-text message, and respects the "Product is back in stock" switch and the template's Active/Disabled status. When nothing can be sent the tab says why.
+* Under the hood: these two events are the first to read the Settings > Notifications toggles and templates; every other notification still uses its built-in layout for now.
 
 = 0.2.48 =
 * Changed (Pro): the RMA return period now counts from the latest ship date you recorded on the order's shipments in Fulfillment, and from the order date only when no ship date was recorded - so a customer gets the full period from the day the parcel actually left. The setting's hint, which used to speak of "delivery", now says exactly that.

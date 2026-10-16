@@ -129,7 +129,7 @@ class Mailer {
             return;
         }
 
-        $to      = apply_filters( 'titancart_new_order_admin_email', $this->get_admin_email() );
+        $to      = apply_filters( 'titancart_new_order_admin_email', self::get_admin_email() );
         $subject = apply_filters(
             'titancart_new_order_admin_subject',
             sprintf(
@@ -817,8 +817,7 @@ class Mailer {
      * @return bool
      */
     private function send( string $to, string $subject, string $html, array $headers = [] ): bool {
-        $from     = sprintf( 'From: %s <%s>', $this->from_name, $this->from_email );
-        $headers  = array_merge( [ $from, 'Content-Type: text/html; charset=UTF-8' ], $headers );
+        $headers  = array_merge( $this->header_lines(), $headers );
 
         /**
          * Filter the compiled headers before sending.
@@ -838,6 +837,20 @@ class Mailer {
         }
 
         return $sent;
+    }
+
+    /**
+     * The From + Content-Type header lines every TitanCart e-mail carries.
+     * Shared with Services\TemplateMailer (S527, B58) so a templated send
+     * leaves with the same sender identity as the PHP-rendered mails.
+     *
+     * @return string[]
+     */
+    public function header_lines(): array {
+        return [
+            sprintf( 'From: %s <%s>', $this->from_name, $this->from_email ),
+            'Content-Type: text/html; charset=UTF-8',
+        ];
     }
 
     /**
@@ -866,11 +879,13 @@ class Mailer {
     }
 
     /**
-     * Get the admin email address to send new-order notifications to.
+     * Get the admin email address to send admin notifications to (new order,
+     * low stock, …). Public static since S527 (B58) so the Notifications
+     * module resolves the address through the same filter.
      *
      * @return string
      */
-    private function get_admin_email(): string {
+    public static function get_admin_email(): string {
         return (string) apply_filters(
             'titancart_admin_order_notification_email',
             get_option( 'admin_email' )

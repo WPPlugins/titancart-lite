@@ -18,8 +18,11 @@
  *                              the action simply never fires where the marketplace
  *                              extension is inactive, so the listener self-disables)
  *
+ *   - titancart_product_low_stock → admin e-mail (S527, B58 — the `low_stock`
+ *                              template via Services\TemplateMailer; no bell row)
+ *
  * The source set is intentionally an extensible registry: add a listener +
- * a record_* helper to surface low-stock, RMA requests, payout requests, etc.
+ * a record_* helper to surface RMA requests, payout requests, etc.
  *
  * @package TitanCart\Modules\Notifications
  */
@@ -83,6 +86,75 @@ class NotificationManager {
 			] );
 		} catch ( \Throwable $e ) {
 			titancart_log( '[TitanCart Notifications] on_order_created failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * Product crossed INTO the low-stock band (S527, B58). Fired by
+	 * ProductRepository::update_stock() as
+	 * do_action( 'titancart_product_low_stock', $product_id, $new_qty ) — once per
+	 * crossing, never on further decrements while already low (#359).
+	 *
+	 * E-mails the store administrator with the `low_stock` admin template through
+	 * Services\TemplateMailer, which applies the Settings → Notifications toggle
+	 * (`product.low_stock|admin|email`) and the template's Active/Disabled status.
+	 * Runs inside the request that moved the stock (checkout commit, order edit,
+	 * stock adjust) — the same place the new-order admin mail goes out — so it
+	 * must never throw.
+	 *
+	 * @param int $product_id
+	 * @param int $qty         Stock after the change (> 0, <= threshold).
+	 */
+	public static function on_product_low_stock( int $product_id, int $qty ): void {
+		if ( $product_id <= 0 ) {
+			return;
+		}
+		try {
+			$db      = titancart_db();
+			$product = $db->getRow(
+				'SELECT sku, stock_quantity FROM ' . $db->table( 'products' ) . ' WHERE id = ?i',
+				$product_id
+			);
+			if ( ! $product ) {
+				return;
+			}
+
+			$lang = class_exists( '\TitanCart\Core\I18n' ) ? \TitanCart\Core\I18n::get_default_language() : 'en';
+			$name = (string) $db->getField(
+				'SELECT name FROM ' . $db->table( 'product_translations' ) . '
+				 WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+				$product_id,
+				$lang
+			);
+			if ( $name === '' && $lang !== 'en' ) {
+				$name = (string) $db->getField(
+					'SELECT name FROM ' . $db->table( 'product_translations' ) . '
+					 WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+					$product_id,
+					'en'
+				);
+			}
+			if ( $name === '' ) {
+				$name = 'Product #' . $product_id;
+			}
+
+			$threshold = \TitanCart\Services\SettingsService::int( 'general', 'catalog_low_stock_threshold', 0 );
+
+			\TitanCart\Services\TemplateMailer::send(
+				'product.low_stock',
+				'low_stock',
+				'admin',
+				\TitanCart\Modules\Orders\Mailer::get_admin_email(),
+				[
+					'product_name' => $name,
+					'product_code' => (string) ( $product['sku'] ?? '' ),
+					'product_id'   => $product_id,
+					'stock_amount' => $qty,
+					'threshold'    => $threshold,
+				]
+			);
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_product_low_stock failed: ' . $e->getMessage() );
 		}
 	}
 

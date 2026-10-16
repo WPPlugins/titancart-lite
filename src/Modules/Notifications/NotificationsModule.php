@@ -8,7 +8,8 @@
  * KI-26 (S304). Self-contained: own table/ORM (NotificationManager), own REST
  * (NotificationsController, titancart/v1/notifications), and WordPress actions
  * only as the thin event layer — the listeners hook the same `titancart_order_committed`
- * / `tcmp_vendor_created` actions the engine and marketplace already fire.
+ * / `tcmp_vendor_created` / `titancart_product_low_stock` actions the engine and
+ * marketplace already fire.
  *
  * @package TitanCart\Modules\Notifications
  */
@@ -29,6 +30,11 @@ class NotificationsModule {
 		// Marketplace vendor applications. The action only fires where the
 		// marketplace extension is active, so this self-disables on a plain store.
 		add_action( 'tcmp_vendor_created', [ NotificationManager::class, 'on_vendor_created' ], 10, 3 );
+		// Low stock (S527, B58). ProductRepository::update_stock() fires this once
+		// per crossing INTO the band (#359); the listener e-mails the store
+		// administrator with the "Product Low Stock Notification" template,
+		// honouring the Settings → Notifications toggle and the template status.
+		add_action( 'titancart_product_low_stock', [ NotificationManager::class, 'on_product_low_stock' ], 10, 2 );
 
 		// REST surface for the SPA bell.
 		add_action( 'rest_api_init', [ self::class, 'register_routes' ] );

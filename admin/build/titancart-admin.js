@@ -5057,7 +5057,7 @@
             if (!confirm('Send back-in-stock notification to all waiting subscribers?')) return;
             setWlNotifying(true);
             apiFetch('/products/' + numId + '/waitlist/notify', { method:'POST' })
-                .then(function(d) { setWlNotifying(false); alert('Notified ' + (d.notified||0) + ' of ' + (d.total||0) + ' subscribers.'); wlLoad(); })
+                .then(function(d) { setWlNotifying(false); alert(d.message || ('Notified ' + (d.notified||0) + ' of ' + (d.total||0) + ' subscribers.')); wlLoad(); })
                 .catch(function() { setWlNotifying(false); });
         }
         function wlAddSubscriber() {

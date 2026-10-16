@@ -17,6 +17,9 @@ use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
 use WP_Error;
+use TitanCart\Services\TemplateMailer;
+use TitanCart\Services\SeoService;
+use TitanCart\Core\I18n;
 
 class WaitlistController {
 
@@ -206,7 +209,17 @@ class WaitlistController {
         return new WP_REST_Response( [ 'success' => true, 'deleted' => count( $ids ) ] );
     }
 
-    /** POST /products/{id}/waitlist/notify — notify all waiting subscribers */
+    /**
+     * POST /products/{id}/waitlist/notify — notify all waiting subscribers.
+     *
+     * S527 (B59): renders the customer "Back in Stock Notification" template
+     * (`back_in_stock`) through Services\TemplateMailer, which applies the
+     * Settings → Notifications toggle (`product.back_in_stock|customer|email`)
+     * and the template's Active/Disabled status. The product name and link are
+     * resolved in the store's default language — the waitlist row carries no
+     * language of its own. When nothing can go out the response says why in
+     * `message` so the Waitlist tab can show it instead of "Notified 0 of N".
+     */
     public function notify_subscribers( WP_REST_Request $request ): WP_REST_Response {
         $product_id = (int) $request->get_param( 'id' );
         $db         = $this->db();
@@ -216,25 +229,61 @@ class WaitlistController {
              WHERE product_id = ?i AND status = 'waiting'",
             $product_id
         );
+        $total = count( $waiting );
 
-        // Get product name for the email.
-        $product_name = $db->getField(
-            "SELECT pt.name FROM {$this->t('product_translations')} pt
-             WHERE pt.product_id = ?i AND pt.language_code = 'en'",
-            $product_id
+        if ( ! TemplateMailer::event_enabled( 'product.back_in_stock', 'customer' ) ) {
+            return new WP_REST_Response( [
+                'success'  => true,
+                'notified' => 0,
+                'total'    => $total,
+                'message'  => 'Nothing sent: "Product is back in stock" is switched off under Settings → Notifications.',
+            ] );
+        }
+
+        $tpl_status = $db->getField(
+            "SELECT status FROM {$this->t('email_templates')} WHERE slug = ?s AND receiver = ?s LIMIT 1",
+            'back_in_stock', 'customer'
         );
+        if ( $tpl_status === 'disabled' ) {
+            return new WP_REST_Response( [
+                'success'  => true,
+                'notified' => 0,
+                'total'    => $total,
+                'message'  => 'Nothing sent: the "Back in Stock Notification" template is disabled under Settings → Notifications → Templates.',
+            ] );
+        }
+
+        // Product name + link in the store's default language ('en', then "Product #id" as fallbacks).
+        $lang         = class_exists( I18n::class ) ? I18n::get_default_language() : 'en';
+        $product_row  = $db->getRow( "SELECT sku FROM {$this->t('products')} WHERE id = ?i", $product_id );
+        $product_name = (string) $db->getField(
+            "SELECT name FROM {$this->t('product_translations')} WHERE product_id = ?i AND language_code = ?s LIMIT 1",
+            $product_id, $lang
+        );
+        if ( $product_name === '' && $lang !== 'en' ) {
+            $product_name = (string) $db->getField(
+                "SELECT name FROM {$this->t('product_translations')} WHERE product_id = ?i AND language_code = ?s LIMIT 1",
+                $product_id, 'en'
+            );
+        }
+        if ( $product_name === '' ) {
+            $product_name = 'Product #' . $product_id;
+        }
+        $product_url = SeoService::get_product_url( $product_id, $lang );
 
         $notified = 0;
         foreach ( $waiting as $sub ) {
-            // Send back-in-stock email.
-            $sent = wp_mail(
-                $sub['email'],
-                sprintf( '%s is back in stock!', $product_name ?: 'Product' ),
-                sprintf(
-                    "Hi %s,\n\nGreat news! %s is back in stock and ready to order.\n\nVisit our store to get yours before it sells out again.\n\nThank you!",
-                    $sub['name'] ?: 'there',
-                    $product_name ?: 'The product you were waiting for'
-                )
+            $sent = TemplateMailer::send(
+                'product.back_in_stock',
+                'back_in_stock',
+                'customer',
+                (string) $sub['email'],
+                [
+                    'customer_name' => $sub['name'] !== '' ? $sub['name'] : 'there',
+                    'product_name'  => $product_name,
+                    'product_url'   => $product_url,
+                    'product_code'  => (string) ( $product_row['sku'] ?? '' ),
+                ]
             );
 
             if ( $sent ) {
@@ -249,7 +298,7 @@ class WaitlistController {
         return new WP_REST_Response( [
             'success'  => true,
             'notified' => $notified,
-            'total'    => count( $waiting ),
+            'total'    => $total,
         ] );
     }
 
