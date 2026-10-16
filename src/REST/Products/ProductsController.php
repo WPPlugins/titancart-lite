@@ -306,6 +306,10 @@ class ProductsController {
             'total'       => $result['params']['total_items'],
             'total_pages' => $result['params']['total_pages'],
             'page'        => $result['params']['page'],
+            // B60 (S528): the Products list colours its Low Stock badge and stat
+            // cards from this, read fresh on every load — so a threshold saved
+            // under General Settings is right on the very next visit, no reload.
+            'low_stock_threshold' => ProductRepository::low_stock_display_threshold(),
         ] );
         $response->header( 'X-TC-Total',       $result['params']['total_items'] );
         $response->header( 'X-TC-Total-Pages', $result['params']['total_pages'] );

@@ -113,6 +113,23 @@ class ProductRepository {
     }
 
     /**
+     * The quantity at or below which admin screens COLOUR a tracked product
+     * as "Low Stock" (B60, S528). One rule for the Products list badge, its
+     * stat cards and the Revenue Reports stock cell.
+     *
+     * "Low stock notification threshold" (General Settings → Catalog) when it
+     * is set; otherwise 5. That setting's 0 means "no e-mail / no event", not
+     * "no colour" — 5 matches the Product Ribbons "Low Stock threshold"
+     * default, so the storefront and the admin agree out of the box. The
+     * dashboard widget and /reports/low-stock deliberately keep reading the
+     * raw setting: they answer "what is under the notification line".
+     */
+    public static function low_stock_display_threshold(): int {
+        $set = SettingsService::int( 'general', 'catalog_low_stock_threshold', 0 );
+        return $set > 0 ? $set : 5;
+    }
+
+    /**
      * Retrieve a paginated, filtered list of products.
      *
      * Supported $params keys:
@@ -382,7 +399,7 @@ class ProductRepository {
 
         $products = $this->db->getArray(
             "SELECT DISTINCT p.id, p.sku, p.slug, p.price, p.list_price, p.stock_quantity,
-                    p.stock_status, p.type, p.status, p.featured, p.rating_avg,
+                    p.stock_status, p.track_inventory, p.type, p.status, p.featured, p.rating_avg,
                     p.rating_count, p.sales_count, p.created_at, p.updated_at,
                     p.weight, p.weight_unit, p.free_shipping,
                     pt.name, pt.short_desc

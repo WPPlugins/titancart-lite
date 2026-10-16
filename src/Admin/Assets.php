@@ -152,6 +152,11 @@ class Assets {
                 // ProductsController::create_item() so the SPA's required-field
                 // check doesn't block a save the server would happily accept.
                 'productCodeAutogenerate' => SettingsService::bool( 'general', 'product_code_autogenerate', false ),
+                // B60 (S528): the admin "Low Stock" colour line (the Catalog
+                // threshold, else 5). Page-load value for surfaces with no
+                // payload of their own (Revenue Reports → Products tab); the
+                // Products list prefers the live copy in its own list response.
+                'lowStockThreshold' => \TitanCart\Modules\Products\ProductRepository::low_stock_display_threshold(),
                 'subscriptionsActive' => defined( 'TCS_VERSION' ),
                 // Theme Options card/page visibility — true only when the active
                 // TitanCart theme advertises per-preset controls via the

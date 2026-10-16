@@ -2570,6 +2570,11 @@
 
         // KPI stats
         var _stats = useState({ total:0, inStock:0, lowStock:0, inactive:0 }), stats = _stats[0], setStats = _stats[1];
+        // B60 (S528): the "Low Stock" colour line — the Catalog "Low stock
+        // notification threshold", else 5. Seeded from Config (page load) and
+        // replaced by the live value every list response carries, so a threshold
+        // saved under General Settings is right on the next visit without a reload.
+        var _thr = useState(Number(Config.lowStockThreshold) || 5), thr = _thr[0], setThr = _thr[1];
 
         function load() {
             setLoading(true);
@@ -2597,8 +2602,12 @@
                     setTotalPages(pgs);
                     setLoading(false);
                     // Compute quick stats from the total + current page data
-                    var inSt = rows.filter(function(p){ return (p.stock_quantity||0) > 5 || p.track_inventory===0; }).length;
-                    var lowSt = rows.filter(function(p){ return p.track_inventory!==0 && (p.stock_quantity||0) > 0 && (p.stock_quantity||0) <= 5; }).length;
+                    // (B60: same threshold + untracked rule as stockLabel; list
+                    // rows arrive as strings, so compare numbers, never ===0)
+                    var lowThr = Number(d && d.low_stock_threshold) > 0 ? Number(d.low_stock_threshold) : thr;
+                    setThr(lowThr);
+                    var inSt = rows.filter(function(p){ return isUntracked(p) || (Number(p.stock_quantity)||0) > lowThr; }).length;
+                    var lowSt = rows.filter(function(p){ var q = Number(p.stock_quantity)||0; return !isUntracked(p) && q > 0 && q <= lowThr; }).length;
                     var inact = rows.filter(function(p){ return p.status==='disabled' || p.status==='D'; }).length;
                     setStats({ total:tot, inStock:inSt, lowStock:lowSt, inactive:inact });
                 });
@@ -2742,12 +2751,18 @@
             var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'products.csv'; a.click();
         }
 
-        // Stock label helper
-        function stockLabel(p) {
-            if (p.track_inventory === 0) return { text:'Unlimited', cls:'muted' };
-            var q = p.stock_quantity || 0;
+        // Stock label helper. B60 (S528): the list SELECT now carries
+        // track_inventory (it never did before, so "Unlimited" never showed);
+        // it arrives as "0"/"1", hence the Number() compare. `lowThr` is the
+        // display threshold from the list response (see `thr` above).
+        function isUntracked(p) {
+            return p.track_inventory != null && Number(p.track_inventory) === 0;
+        }
+        function stockLabel(p, lowThr) {
+            if (isUntracked(p)) return { text:'Unlimited', cls:'muted' };
+            var q = Number(p.stock_quantity) || 0;
             if (q <= 0) return { text:'Out of Stock', cls:'error' };
-            if (q <= 5) return { text:'Low Stock (' + q + ')', cls:'amber' };
+            if (q <= lowThr) return { text:'Low Stock (' + q + ')', cls:'amber' };
             return { text:'In Stock (' + q + ')', cls:'success' };
         }
         function stockColor(cls) {
@@ -3263,7 +3278,7 @@
                                     var pid    = p.product_id || p.id;
                                     var isSel  = selected.has(pid);
                                     var imgUrl = (p.image && p.image.thumb) || p.main_image_url || p.image_url || null;
-                                    var stk    = stockLabel(p);
+                                    var stk    = stockLabel(p, thr);
                                     var badge  = statusBadge(p.status);
 
                                     return h('tr', { key:pid,

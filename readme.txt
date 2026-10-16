@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.49
+Stable tag: 0.2.50
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,10 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.50 =
+* Changed: the Products list now colours its "Low Stock" badge and its In Stock / Low Stock cards at the Catalog "Low stock notification threshold" (5 while that setting is 0, as before), and the Revenue Reports Products tab uses the same number - so the list, the dashboard and the reports agree on what "low" means.
+* Fixed: products with Track Inventory switched off now show "Unlimited" in the Products list instead of "Out of Stock" when their quantity is 0.
 
 = 0.2.49 =
 * New: the "Product low stock alert" under Settings > Notifications is now really sent. When a sale or an order edit takes a tracked product down to the Catalog "Low stock notification threshold", the store administrator receives the "Product Low Stock Notification" e-mail (editable under Settings > Notifications > Templates) - once per product each time it drops into the band. Stores that set a threshold will start receiving it; switch the event off under Settings > Notifications if you only want the dashboard card and the log.
