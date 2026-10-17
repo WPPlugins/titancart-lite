@@ -313,23 +313,6 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
               </a>
             </div>
 
-            <!-- Promo Code -->
-            <div class="tc-cartpage__promo-card">
-              <p class="tc-cartpage__promo-label"><i class="bi bi-percent"></i> Apply promo code</p>
-              <div class="tc-cartpage__promo-row">
-                <input type="text"
-                       id="tc-coupon-code"
-                       class="tc-cartpage__promo-input"
-                       value="<?php echo esc_attr( $cart['coupon_code'] ?? '' ); ?>"
-                       placeholder="Enter promo code" />
-                <?php if ( ! empty( $cart['coupon_code'] ) ) : ?>
-                  <button type="button" class="tc-cartpage__promo-btn tc-remove-coupon-btn">Remove</button>
-                <?php else : ?>
-                  <button type="button" class="tc-cartpage__promo-btn tc-apply-coupon-btn">Apply</button>
-                <?php endif; ?>
-              </div>
-              <span class="tc-cart__msg" id="tc-coupon-msg" aria-live="polite" style="display:none"></span>
-            </div>
 
             <!-- Order Notes -->
             <div class="tc-cartpage__notes-card">

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.54
+Stable tag: 0.2.55
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,7 +19,7 @@ No license key is required. TitanCart Lite is free and GPL, and it never contact
 = What you get =
 
 * **Products** — simple and variable products, categories, product filters, attributes, image galleries, digital downloads.
-* **Cart and checkout** — a real cart session, guest checkout, coupon codes, order notes.
+* **Cart and checkout** — a real cart session, guest checkout, order notes.
 * **Payments** — Stripe, plus cash on delivery, bank transfer and cheque.
 * **Shipping** — flat rate, free shipping, and table-based rates with zones and conditions.
 * **Tax** — full tax classes, zones and rate rules. Not a stripped-down version; tax is a legal requirement, not an upsell.
@@ -48,7 +48,7 @@ The admin interface, `admin/build/titancart-admin.js`, is hand-written JavaScrip
 
 1. In your WordPress admin, go to Plugins → Add New and search for "TitanCart".
 2. Click **Install Now**, then **Activate**.
-3. Follow the setup prompt, or go to **TitanCart → Settings** to configure your store, currency, shipping and tax.
+3. Open **TitanCart → Settings** to set your store details, currency, payment, shipping and tax. There is no setup wizard; the store setup checklist at https://help.titancart.io/docs/store-setup-checklist/ walks through the order.
 4. Optionally install the free **Prism** storefront theme, available from the TitanCart marketplace at market.titancart.io.
 
 No account, key or sign-up is required.
@@ -118,7 +118,7 @@ TitanCart uses its own indexed tables instead of `wp_postmeta`, so catalog queri
 
 = What is the difference between Lite and Pro? =
 
-Lite is a complete, working store: products, cart, checkout, Stripe, shipping, tax, orders, customers, reviews, import/export and SEO. Pro adds promotions and discount rules, loyalty rewards, gift cards, product bundles and options, email campaigns, returns (RMA), advanced reporting, additional payment gateways, live carrier shipping rates, the external REST API, and the first-party extension suite.
+Lite is a complete, working store: products, cart, checkout, Stripe, shipping, tax, orders, customers, reviews, import/export and SEO. Pro adds promotions, coupon codes and discount rules, loyalty rewards, gift cards, product bundles and options, email campaigns, returns (RMA), advanced reporting, additional payment gateways, live carrier shipping rates, the external REST API, and the first-party extension suite.
 
 Everything in Lite stays in Lite. Pro is additional capability, never a paywall in front of something that used to be free.
 
@@ -136,6 +136,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.55 =
+* Changed: TitanCart Lite no longer shows controls for coupon codes it cannot create - the promo-code box on the cart page, the Promotions tile under the dashboard's Quick Actions, the Promotions card in General Settings and the Coupons step of the WooCommerce migration are gone from Lite. Coupon codes are part of Promotions, a Pro feature. Pro stores are unchanged.
 
 = 0.2.54 =
 * Changed: the product page's Reviews tab now shows the full review list - review titles, the Verified Purchase badge, helpful / not-helpful votes, a sort control (newest, oldest, highest, lowest, most helpful) and page links - instead of a cut-down list of the newest reviews. It is the [titancart_reviews] shortcode, so a theme can place the same list elsewhere.

@@ -68,7 +68,6 @@ class WooImportService {
         $categories = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->term_taxonomy} WHERE taxonomy = 'product_cat'" );
         $tags       = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->term_taxonomy} WHERE taxonomy = 'product_tag'" );
         $reviews    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->comments} WHERE comment_type = 'review' AND comment_approved IN ('1','0')" );
-        $coupons    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'shop_coupon' AND post_status = 'publish'" );
 
         if ( $hpos ) {
             $hpos_table = $wpdb->prefix . 'wc_orders';
@@ -85,7 +84,14 @@ class WooImportService {
                AND um.meta_value LIKE '%\"customer\"%'"
         );
 
-        return compact( 'products', 'categories', 'tags', 'orders', 'customers', 'reviews', 'coupons' );
+        return [
+            'products'   => $products,
+            'categories' => $categories,
+            'tags'       => $tags,
+            'orders'     => $orders,
+            'customers'  => $customers,
+            'reviews'    => $reviews,
+        ];
     }
 
     /* ───────────────────────────────────────────────────────────────────
@@ -182,9 +188,6 @@ class WooImportService {
             $this->import_reviews( $product_map );
         }
 
-        if ( in_array( 'coupons', $entities, true ) ) {
-            $this->import_coupons();
-        }
 
         $this->update_progress( [ 'status' => 'complete', 'finished' => current_time( 'mysql' ) ] );
         $this->log( 'Import complete.' );
@@ -1642,120 +1645,4 @@ class WooImportService {
         $this->log( "Reviews: {$done} imported." );
     }
 
-    /* ───────────────────────────────────────────────────────────────────
-     *  COUPONS
-     * ─────────────────────────────────────────────────────────────────── */
-
-    private function import_coupons(): void {
-        global $wpdb;
-        $this->update_progress( [ 'current' => 'coupons', 'step' => 0, 'done' => 0 ] );
-        $this->log( 'Importing coupons...' );
-
-        $p = $this->db->prefix;
-
-        $rows = $wpdb->get_results(
-            "SELECT ID, post_title, post_excerpt, post_date
-             FROM {$wpdb->posts}
-             WHERE post_type = 'shop_coupon' AND post_status = 'publish'
-             ORDER BY ID ASC"
-        );
-
-        $this->update_progress( [ 'total' => count( $rows ) ] );
-        $done = 0;
-
-        foreach ( $rows as $c ) {
-            $code = strtoupper( $c->post_title );
-
-            // Check existing coupon code.
-            $exists = $wpdb->get_var( $wpdb->prepare(
-                "SELECT id FROM {$p}coupon_codes WHERE code = %s", $code
-            ) );
-            if ( $exists ) { $done++; $this->update_progress( [ 'done' => $done ] ); continue; }
-
-            // Get coupon meta.
-            $raw = $wpdb->get_results( $wpdb->prepare(
-                "SELECT meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d", $c->ID
-            ) );
-            $meta = [];
-            foreach ( $raw as $m ) $meta[ $m->meta_key ] = $m->meta_value;
-
-            $discount_type = $meta['discount_type'] ?? 'fixed_cart';
-            $amount        = (float) ( $meta['coupon_amount'] ?? 0 );
-            $free_shipping = ( $meta['free_shipping'] ?? 'no' ) === 'yes';
-            $min_amount    = (float) ( $meta['minimum_amount'] ?? 0 );
-            $usage_limit   = (int) ( $meta['usage_limit'] ?? 0 );
-            $usage_count   = (int) ( $meta['usage_count'] ?? 0 );
-            $expiry        = $meta['date_expires'] ?? null;
-            if ( $expiry && is_numeric( $expiry ) ) $expiry = gmdate( 'Y-m-d H:i:s', (int) $expiry );
-
-            // Create promotion.
-            $wpdb->insert( "{$p}promotions", [
-                'type'         => 'cart',
-                'priority'     => 0,
-                'uses_coupons' => 1,
-                'usage_limit'  => $usage_limit ?: null,
-                'usage_count'  => $usage_count,
-                'valid_from'   => $c->post_date,
-                'valid_to'     => $expiry,
-                'status'       => 'active',
-                'created_at'   => $c->post_date,
-            ] );
-
-            $promo_id = (int) $wpdb->insert_id;
-            if ( ! $promo_id ) { $done++; $this->update_progress( [ 'done' => $done ] ); continue; }
-
-            // Promotion translation.
-            $wpdb->insert( "{$p}promotion_translations", [
-                'promotion_id'  => $promo_id,
-                'language_code' => $this->lang,
-                'name'          => "Coupon: {$code}",
-                'description'   => $c->post_excerpt ?: null,
-            ] );
-
-            // Conditions (separate table rows).
-            if ( $min_amount > 0 ) {
-                $wpdb->insert( "{$p}promotion_conditions", [
-                    'promotion_id' => $promo_id,
-                    'type'         => 'subtotal_gte',
-                    'operator'     => 'gte',
-                    'value'        => wp_json_encode( $min_amount ),
-                    'position'     => 0,
-                ] );
-            }
-
-            // Bonuses (separate table rows).
-            if ( $free_shipping ) {
-                $wpdb->insert( "{$p}promotion_bonuses", [
-                    'promotion_id' => $promo_id,
-                    'type'         => 'free_shipping',
-                    'value'        => wp_json_encode( true ),
-                    'position'     => 0,
-                ] );
-            }
-            if ( $amount > 0 ) {
-                $bonus_type = ( $discount_type === 'percent' ) ? 'order_discount_percent' : 'order_discount_fixed';
-                $wpdb->insert( "{$p}promotion_bonuses", [
-                    'promotion_id' => $promo_id,
-                    'type'         => $bonus_type,
-                    'value'        => wp_json_encode( $amount ),
-                    'position'     => 1,
-                ] );
-            }
-
-            // Create coupon code linked to promotion.
-            $wpdb->insert( "{$p}coupon_codes", [
-                'promotion_id' => $promo_id,
-                'code'         => $code,
-                'usage_limit'  => $usage_limit ?: null,
-                'usage_count'  => $usage_count,
-                'expires_at'   => $expiry,
-                'status'       => 'active',
-            ] );
-
-            $done++;
-            $this->update_progress( [ 'done' => $done ] );
-        }
-
-        $this->log( "Coupons: {$done} imported." );
-    }
 }

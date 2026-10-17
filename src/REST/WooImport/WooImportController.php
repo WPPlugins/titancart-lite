@@ -53,7 +53,9 @@ class WooImportController {
             return new WP_REST_Response( [ 'error' => 'No entities selected.' ], 400 );
         }
 
-        $allowed = [ 'categories', 'tags', 'products', 'customers', 'orders', 'reviews', 'coupons' ];
+        $allowed = [
+            'categories', 'tags', 'products', 'customers', 'orders', 'reviews',
+        ];
         $entities = array_intersect( $entities, $allowed );
 
         $svc    = new WooImportService();

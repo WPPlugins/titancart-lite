@@ -854,7 +854,6 @@
             var actions = [
                 { label:'Add Product',   slug:'products/new',   color:TC.accent,  icon:'📦' },
                 { label:'View Orders',   slug:'orders',         color:TC.success, icon:'🛒' },
-                { label:'Promotions',    slug:'promotions',     color:TC.amber,   icon:'🏷️' },
                 { label:'Customers',     slug:'customers',      color:TC.chart1,  icon:'👥' },
                 { label:'Import Data',   slug:'import-export',  color:TC.chart3,  icon:'📁' },
                 { label:'Settings',      slug:'settings',       color:TC.muted,   icon:'⚙️' },
@@ -27488,7 +27487,6 @@
             customers:  { label:'Customers',  icon:'👤' },
             orders:     { label:'Orders',     icon:'🛒' },
             reviews:    { label:'Reviews',    icon:'⭐' },
-            coupons:    { label:'Coupons',    icon:'🎟️' },
         };
 
         var selectedCount = Object.keys(checked).filter(function(k) { return checked[k] && detection && detection.counts[k] > 0; }).length;

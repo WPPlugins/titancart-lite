@@ -68,9 +68,8 @@ The public-by-design set, in brief (full rationale at each registration): **anon
 | `/products/bestsellers`, `/products/on-sale` (Bestsellers ext.) | GET | Storefront read | None needed — public catalog data only |
 | `/products/{id}/reviews`, `/products/{id}/reviews/stats` | GET | Storefront read | Approved reviews only |
 | `/products/{id}/agreement` | GET | Storefront read | Public agreement text for the PDP gate |
-| `/cart`, `/cart/count`, `/cart/items*`, `/cart/coupon*`, `/cart/notes`, `/cart/gift-cards*`, `/cart/bundles/{id}` | GET/POST/PUT/DELETE | Guest cart | Cart-session cookie binds every call to the caller's own cart; server-side price/stock validation |
+| `/cart`, `/cart/count`, `/cart/items*`, `/cart/notes`, `/cart/gift-cards*`, `/cart/bundles/{id}` | GET/POST/PUT/DELETE | Guest cart | Cart-session cookie binds every call to the caller's own cart; server-side price/stock validation |
 | `/checkout`, `/checkout/validate-address`, `/checkout/place-order`, `/checkout/finalize`, `/checkout/shipping-methods`, `/checkout/tax`, `/checkout/shipping-rates`, `/checkout/payment-methods` | GET/POST | Guest checkout | Same cart-session binding; payment roster is credential-masked |
-| `/coupon/{code}/check` | GET | Guest checkout | Validates against the caller's own cart session |
 | `/account/register` | POST | Guest write-in | Insert-only; sanitizer/schema-validated; reCAPTCHA when configured |
 | `/products/{id}/waitlist`, `/newsletter/subscribe` | POST | Guest write-in | Insert-only; double-opt-in (newsletter); reCAPTCHA when configured |
 | `/reviews` (POST), `/products/{id}/reviews` (POST), `/reviews/{id}/vote` | POST | Guest write-in | Module checks login/verified-purchase per settings; moderation queue |

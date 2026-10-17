@@ -8,8 +8,6 @@
  *   PUT    /titancart/v1/cart/items/{id}       Update item quantity
  *   DELETE /titancart/v1/cart/items/{id}       Remove item
  *   DELETE /titancart/v1/cart                  Clear cart
- *   POST   /titancart/v1/cart/coupon           Apply coupon
- *   DELETE /titancart/v1/cart/coupon           Remove coupon
  *   PATCH  /titancart/v1/cart/notes            Update notes
  *   GET    /titancart/v1/cart/count            Item count only (lightweight)
  *
@@ -108,23 +106,6 @@ class CartController extends WP_REST_Controller {
             ],
         ] );
 
-        // POST /cart/coupon — apply coupon.
-        register_rest_route( $this->namespace, '/' . $this->rest_base . '/coupon', [
-            [
-                'methods'             => WP_REST_Server::CREATABLE,
-                'callback'            => [ $this, 'apply_coupon' ],
-                'permission_callback' => '__return_true', // Public by design: guest cart — coupon validity/limits enforced server-side against the caller's OWN cart session.
-                'args'                => [
-                    'code' => [ 'type' => 'string', 'required' => true ],
-                ],
-            ],
-            // DELETE /cart/coupon.
-            [
-                'methods'             => WP_REST_Server::DELETABLE,
-                'callback'            => [ $this, 'remove_coupon' ],
-                'permission_callback' => '__return_true', // Public by design: guest cart — removes a coupon from the caller's OWN cart session only.
-            ],
-        ] );
 
         // PATCH /cart/notes.
         register_rest_route( $this->namespace, '/' . $this->rest_base . '/notes', [
@@ -364,23 +345,6 @@ class CartController extends WP_REST_Controller {
         return new WP_REST_Response( $result );
     }
 
-    /** POST /cart/coupon */
-    public function apply_coupon( WP_REST_Request $request ): WP_REST_Response|WP_Error {
-        $code   = sanitize_text_field( $request->get_param( 'code' ) );
-        $result = $this->manager->apply_coupon( $code );
-
-        if ( ! $result['success'] ) {
-            return new WP_Error( 'tc_coupon_error', $result['message'], [ 'status' => 422 ] );
-        }
-
-        return new WP_REST_Response( $result );
-    }
-
-    /** DELETE /cart/coupon */
-    public function remove_coupon( WP_REST_Request $request ): WP_REST_Response {
-        $result = $this->manager->remove_coupon();
-        return new WP_REST_Response( $result );
-    }
 
     /** PATCH /cart/notes */
     public function update_notes( WP_REST_Request $request ): WP_REST_Response {

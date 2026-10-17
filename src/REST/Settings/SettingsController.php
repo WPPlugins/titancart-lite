@@ -509,14 +509,6 @@ class SettingsController extends WP_REST_Controller {
                     ],
                 ],
                 [
-                    'id'     => 'promotions',
-                    'title'  => 'Promotions',
-                    'fields' => [
-                        [ 'key' => 'promo_single_coupon_only', 'label' => 'Block applying a coupon when another is already on the cart', 'type' => 'checkbox', 'default' => '1',
-                          'hint' => 'When enabled, customers must remove the current coupon before applying a new one. When disabled, the new coupon replaces the existing one. Multiple simultaneous coupons are not supported.' ],
-                    ],
-                ],
-                [
                     'id'     => 'customers',
                     'title'  => 'Customers',
                     'fields' => [

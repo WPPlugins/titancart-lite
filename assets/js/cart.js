@@ -638,46 +638,6 @@
             }
         } );
 
-        // ── Apply coupon ─────────────────────────────────────────────────────
-        const applyBtn = cartEl.querySelector( '.tc-apply-coupon-btn' );
-        if ( applyBtn ) {
-            applyBtn.addEventListener( 'click', async function () {
-                const input = document.getElementById( 'tc-coupon-code' );
-                const code  = input?.value?.trim();
-                if ( ! code ) return;
-
-                setLoading( applyBtn, true );
-                const msgEl = document.getElementById( 'tc-coupon-msg' );
-
-                try {
-                    const result = await apiRequest( `${API}/coupon`, {
-                        method: 'POST',
-                        body:   JSON.stringify( { code } ),
-                    } );
-                    showMessage( msgEl, result.message || 'Coupon applied!' );
-                    updateTotalsDisplay( ( result.cart || result ).totals );
-                } catch ( err ) {
-                    showMessage( msgEl, err.message, true );
-                } finally {
-                    setLoading( applyBtn, false );
-                }
-            } );
-        }
-
-        // ── Remove coupon ────────────────────────────────────────────────────
-        const removeCouponBtn = cartEl.querySelector( '.tc-remove-coupon-btn' );
-        if ( removeCouponBtn ) {
-            removeCouponBtn.addEventListener( 'click', async function () {
-                setLoading( removeCouponBtn, true );
-                try {
-                    await apiRequest( `${API}/coupon`, { method: 'DELETE' } );
-                    location.reload();
-                } catch ( err ) {
-                    showMessage( document.getElementById( 'tc-coupon-msg' ), err.message, true );
-                    setLoading( removeCouponBtn, false );
-                }
-            } );
-        }
 
         // ── Notes autosave ───────────────────────────────────────────────────
         const notesEl = document.getElementById( 'tc-order-notes' );
