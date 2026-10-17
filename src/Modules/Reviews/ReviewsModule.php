@@ -94,9 +94,14 @@ class ReviewsModule {
     // ══════════════════════════════════════════════════════════════════════════
 
     /**
-     * [titancart_reviews product_id="42" per_page="10" sort="newest"]
+     * [titancart_reviews product_id="42" per_page="10" sort="newest" show_heading="1"]
      *
-     * Renders the paginated review list with rating summary bar.
+     * Renders the paginated review list with rating summary bar. A
+     * ?reviews_sort= URL parameter (set by the list's own sort select,
+     * reviews.js) overrides the sort attribute — before 0.2.54 the select
+     * reloaded the page and nothing changed (B68). show_heading="0" drops
+     * the list's own "Customer Reviews (N)" heading for hosts that already
+     * print one (the product page tab).
      *
      * @param  array $atts  Shortcode attributes.
      * @return string
@@ -107,9 +112,10 @@ class ReviewsModule {
         }
         $atts = shortcode_atts(
             [
-                'product_id' => 0,
-                'per_page'   => self::per_page(),
-                'sort'       => 'newest',
+                'product_id'   => 0,
+                'per_page'     => self::per_page(),
+                'sort'         => 'newest',
+                'show_heading' => '1',
             ],
             $atts,
             'titancart_reviews'
@@ -122,9 +128,12 @@ class ReviewsModule {
 
         ob_start();
         $page   = max( 1, absint( wp_unslash( $_GET['reviews_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-        $sort   = in_array( $atts['sort'], [ 'newest', 'oldest', 'highest', 'lowest', 'helpful' ], true )
-                    ? $atts['sort']
-                    : 'newest';
+        $sorts  = [ 'newest', 'oldest', 'highest', 'lowest', 'helpful' ];
+        $sort   = in_array( $atts['sort'], $sorts, true ) ? $atts['sort'] : 'newest';
+        $qs     = sanitize_key( (string) wp_unslash( $_GET['reviews_sort'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (sort order), same contract as reviews_page above.
+        if ( $qs !== '' && in_array( $qs, $sorts, true ) ) {
+            $sort = $qs;
+        }
 
         $result = self::$manager->get_reviews( $product_id, $page, (int) $atts['per_page'], $sort );
         $stats  = self::$manager->get_review_stats( $product_id );
@@ -137,6 +146,7 @@ class ReviewsModule {
             'current_page' => $page,
             'stats'        => $stats,
             'sort'         => $sort,
+            'show_heading' => ! in_array( (string) $atts['show_heading'], [ '0', '', 'false', 'no' ], true ),
         ] );
 
         return (string) ob_get_clean();

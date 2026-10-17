@@ -63,10 +63,12 @@ $features    = $product['features']    ?? [];
 $reviews_on  = array_key_exists( 'reviews_enabled', $product )
     ? (bool) $product['reviews_enabled']
     : \TitanCart\Modules\Reviews\ReviewsModule::storefront_enabled();
-$reviews     = $reviews_on ? ( $product['reviews'] ?? [] ) : [];
+// B68 (0.2.54): the Reviews tab is rendered by [titancart_reviews] (the full
+// product/reviews.php — titles, Verified badge, votes, sort, paging), so
+// $product['reviews'] / 'review_dist' are no longer read here; count + avg
+// still feed the header rating row.
 $review_count= $reviews_on ? (int) ( $product['review_count'] ?? $product['rating_count'] ?? 0 ) : 0;
 $review_avg  = $reviews_on ? (float) ( $product['review_avg'] ?? $product['rating_avg'] ?? 0 ) : 0.0;
-$review_dist = $reviews_on ? ( $product['review_dist'] ?? [] ) : [];
 $sizing      = $product['sizing_chart'] ?? null;
 $related     = $product['related']     ?? [];
 $bundles     = $product['bundles']     ?? [];
@@ -1091,50 +1093,17 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
 
         <?php elseif ( $_tt === 'builtin' && $_tk === 'reviews' ) : ?>
         <div class="tc-pdp__reviews">
-          <div class="tc-reviews__summary">
-            <div class="tc-reviews__summary-score">
-              <span class="tc-reviews__avg"><?php echo esc_html( number_format( $review_avg, 1 ) ); ?></span>
-              <span class="tc-stars"><?php for ($s=1;$s<=5;$s++) echo $s<=round($review_avg)?'★':'☆'; ?></span>
-              <span class="tc-reviews__count tc-muted">(<?php echo esc_html( $review_count ); ?> Ratings)</span>
-            </div>
-            <?php if ( $review_dist ) : ?>
-              <div class="tc-reviews__summary-bars">
-                <?php foreach ( $review_dist as $star => $count ) :
-                  $pct = $review_count > 0 ? round( $count / $review_count * 100 ) : 0;
-                ?>
-                  <div class="tc-reviews__bar-row">
-                    <span class="tc-reviews__bar-label"><?php echo (int) $star; ?> ★</span>
-                    <div class="tc-reviews__bar-track"><div class="tc-reviews__bar-fill" style="width:<?php echo esc_attr( $pct ); ?>%"></div></div>
-                    <span class="tc-reviews__bar-count tc-muted"><?php echo (int) $count; ?></span>
-                  </div>
-                <?php endforeach; ?>
-              </div>
-            <?php endif; ?>
-          </div>
-
-          <?php if ( $reviews ) : ?>
-            <div class="tc-reviews__list">
-              <?php foreach ( $reviews as $review ) : ?>
-                <article class="tc-review">
-                  <header class="tc-review__header">
-                    <div class="tc-review__meta">
-                      <div class="tc-review__avatar"><?php echo esc_html( strtoupper( substr( $review['name'] ?? 'A', 0, 1 ) ) ); ?></div>
-                      <div>
-                        <strong class="tc-review__author"><?php echo esc_html( $review['name'] ?? 'Anonymous' ); ?></strong>
-                        <time class="tc-review__date tc-muted"><?php echo esc_html( gmdate( 'j F Y', strtotime( $review['created_at'] ) ) ); ?></time>
-                      </div>
-                    </div>
-                    <span class="tc-stars"><?php for($s=1;$s<=5;$s++) echo $s<=(int)$review['rating']?'★':'☆'; ?></span>
-                  </header>
-                  <div class="tc-review__content"><?php echo esc_html( $review['content'] ?? '' ); ?></div>
-                </article>
-              <?php endforeach; ?>
-            </div>
-          <?php else : ?>
-            <p class="tc-muted" style="text-align:center;padding:32px 0;">No reviews yet. Be the first to review this product!</p>
-          <?php endif; ?>
-
           <?php
+          // B68 (0.2.54): the full review list — summary, sort, titles,
+          // Verified Purchase badge, helpful votes, pagination — comes from
+          // the [titancart_reviews] shortcode (templates/product/reviews.php,
+          // theme-overridable). show_heading="0": the tab already carries the
+          // "Customer Reviews" heading above. Before 0.2.54 this block built
+          // its own cut-down list (no titles / badge / votes / sort / paging).
+          if ( $product_id ) {
+              echo do_shortcode( '[titancart_reviews product_id="' . (int) $product_id . '" show_heading="0"]' );
+          }
+
           // Render the submission form via the [titancart_review_form] shortcode
           // so ReviewsModule::render_review_form() runs the proper
           // ReviewManager::can_review() check (already-reviewed detection,
@@ -1503,6 +1472,22 @@ $tc_pdp_js  = <<<'JS'
       document.querySelectorAll('.tc-pdp__tab-panel').forEach(function(p){ p.classList.toggle('tc-pdp__tab-panel--active', p.dataset.panel===key); });
     });
   });
+
+  // ── Reviews tab self-opens on a reviews URL (B68, 0.2.54) ──
+  // The review list's sort select and page links reload the page with
+  // ?reviews_sort= / ?reviews_page= and #tc-reviews; the tab must be the
+  // active panel on that load or the list sits hidden behind Description.
+  (function () {
+    var q = window.location.search || '';
+    if (window.location.hash === '#tc-reviews' || /[?&]reviews_(page|sort)=/.test(q)) {
+      var rb = document.querySelector('[data-tab=reviews]');
+      if (rb) {
+        rb.click();
+        var rp = document.getElementById('tc-pdp-reviews');
+        if (rp) rp.scrollIntoView({ block:'start' });
+      }
+    }
+  })();
 
   // ── Review link → tab ──
   var rl = document.querySelector('.tc-pdp__rating-text');

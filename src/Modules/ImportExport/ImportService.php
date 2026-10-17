@@ -30,6 +30,15 @@ class ImportService {
 	/** Settings from current job, available during writeRow. */
 	private array $current_job_settings = [];
 
+	/**
+	 * Product ids whose reviews this batch wrote (B70, 0.2.54). Flushed by
+	 * flushReviewRatings() at every exit of processJob(), so an import never
+	 * leaves tc_products.rating_avg / rating_count stale.
+	 *
+	 * @var array<int,true>
+	 */
+	private array $touched_review_products = [];
+
 	/** Allowed MIME types for upload. */
 	const ALLOWED_MIMES = [ 'text/csv', 'text/plain', 'application/csv', 'application/octet-stream' ];
 
@@ -312,10 +321,16 @@ class ImportService {
 						'errors'     => $error_count,
 						'log'        => implode( "\n", array_slice( $log_lines, -200 ) ),
 					], [ 'id' => $job_id ] );
+					$this->flushReviewRatings(); // B70: rows written before the failure still count.
 					return;
 				}
 			}
 		}
+
+		// B70 (0.2.54): every product that received a review in this batch gets
+		// its rating_avg / rating_count recomputed — once per batch, before the
+		// job is marked complete or re-scheduled.
+		$this->flushReviewRatings();
 
 		$new_processed = $offset + $processed;
 
@@ -953,6 +968,31 @@ class ImportService {
 	 *
 	 * @throws \RuntimeException On write failure.
 	 */
+	/**
+	 * Recompute the denormalised product rating for every product whose
+	 * reviews this batch wrote, then forget them (B70, 0.2.54). Before, a
+	 * reviews import bypassed ReviewManager::create() and the rating stayed
+	 * at its old value until the next moderate / delete on that product.
+	 */
+	private function flushReviewRatings(): void {
+		if ( ! $this->touched_review_products ) {
+			return;
+		}
+		$ids = array_keys( $this->touched_review_products );
+		$this->touched_review_products = [];
+		if ( ! class_exists( '\\TitanCart\\Modules\\Reviews\\ReviewManager' ) ) {
+			return;
+		}
+		$manager = new \TitanCart\Modules\Reviews\ReviewManager();
+		foreach ( $ids as $pid ) {
+			try {
+				$manager->update_product_rating( (int) $pid );
+			} catch ( \Throwable $e ) {
+				titancart_log( '[TitanCart Import] rating recalc failed for product ' . (int) $pid . ': ' . $e->getMessage() );
+			}
+		}
+	}
+
 	private function writeRow( array $row, string $type, bool $update_existing ): void {
 		global $wpdb;
 		$settings = $this->current_job_settings ?? [];
@@ -2039,6 +2079,7 @@ class ImportService {
 			'ip_address'    => sanitize_text_field( $row['ip_address'] ?? '' ),
 			'created_at'    => ! empty( $row['date'] ) ? sanitize_text_field( $row['date'] ) : current_time( 'mysql' ),
 		] );
+		$this->touched_review_products[ (int) $product_id ] = true; // B70: recalc at the end of the batch.
 	}
 
 	// ── Waitlist/subscriber writer ───────────────────────────────────────────

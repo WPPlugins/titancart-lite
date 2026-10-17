@@ -1273,7 +1273,6 @@ class StorefrontModule {
                             $product['review_count'] = 0;
                             $product['review_avg']   = 0.0;
                             $product['reviews']      = [];
-                            $product['review_dist']  = [];
                         } else {
                         $product['review_count'] = (int) $wpdb->get_var( $wpdb->prepare(
                             "SELECT COUNT(*) FROM {$p}reviews WHERE product_id = %d AND status = 'approved'",
@@ -1284,8 +1283,11 @@ class StorefrontModule {
                             $product_id
                         ) );
                         // Page size = the "Reviews per page" setting (was a hard LIMIT 5;
-                        // B66, 0.2.52). Newest-first, no paging — B68 replaces this
-                        // panel with the paginated [titancart_reviews] template.
+                        // B66, 0.2.52). Newest-first, no paging. Since 0.2.54 (B68) the
+                        // core product page renders its tab through [titancart_reviews]
+                        // and no longer reads this list; it is kept for the marketplace
+                        // extension's PDP pane (templates/product/partials/tabs.php),
+                        // which still renders $product['reviews'] itself.
                         // Reviewer name: customer first name + last initial (the
                         // public rule in ReviewManager::get_reviews()), else the
                         // guest's own name (author_name, B67 0.2.53), else
@@ -1319,14 +1321,10 @@ class StorefrontModule {
                             $r['content'] = $r['body'] ?? '';
                             return $r;
                         }, $raw_reviews );
-                        // Rating distribution
-                        $product['review_dist'] = [];
-                        for ( $star = 5; $star >= 1; $star-- ) {
-                            $product['review_dist'][ $star ] = (int) $wpdb->get_var( $wpdb->prepare(
-                                "SELECT COUNT(*) FROM {$p}reviews WHERE product_id = %d AND status = 'approved' AND rating = %d",
-                                $product_id, $star
-                            ) );
-                        }
+                        // The per-star distribution (five COUNT queries) went with the
+                        // inline panel (B68, 0.2.54): ReviewManager::get_review_stats()
+                        // computes it for the template in one GROUP BY. Nothing else
+                        // read $product['review_dist'] (whole-tree grep, S532).
                         } // end reviews_enabled
 
                         // Category breadcrumb — walk up parent chain from primary category

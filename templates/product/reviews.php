@@ -12,6 +12,7 @@
  *   $current_page int
  *   $stats        array   { avg_rating: float, total_count: int, distribution: array<int,int> }
  *   $sort         string  Current sort mode
+ *   $show_heading bool    false = host prints its own heading (PDP tab; B68, 0.2.54)
  *
  * Override: copy to your-theme/titancart/product/reviews.php
  *
@@ -26,12 +27,17 @@ $total_pages  = (int) ( $total_pages  ?? 1 );
 $current_page = (int) ( $current_page ?? 1 );
 $stats        = $stats        ?? [ 'avg_rating' => 0, 'total_count' => 0, 'distribution' => [] ];
 $sort         = $sort         ?? 'newest';
+$show_heading = (bool) ( $show_heading ?? true );
 
 $avg_rating  = (float) ( $stats['avg_rating']  ?? 0 );
 $total_count = (int)   ( $stats['total_count'] ?? 0 );
 $dist        = $stats['distribution'] ?? [];
 
 // Helper: render star SVGs (filled/empty) for a given rating.
+// Guarded: the template can render more than once per request (the product
+// page tab plus a theme's own [titancart_reviews]) — an unguarded declaration
+// is a fatal on the second include (B68, 0.2.54).
+if ( ! function_exists( 'titancart_render_stars' ) ) :
 function titancart_render_stars( float $rating, string $size = '16' ): string {
     $out = '<span class="tc-stars" aria-hidden="true">';
     for ( $i = 1; $i <= 5; $i++ ) {
@@ -48,6 +54,7 @@ function titancart_render_stars( float $rating, string $size = '16' ): string {
     $out .= '</span>';
     return $out;
 }
+endif;
 
 // WP.org R2 item 6: allowlist matching exactly what titancart_render_stars() builds —
 // passed to wp_kses() at both echo sites below (kses_post strips SVG, hence scoped).
@@ -60,6 +67,7 @@ $tc_stars_kses_allowed = [
 
 <section class="tc-reviews" id="tc-reviews" data-product-id="<?php echo esc_attr( $product_id ); ?>">
 
+    <?php if ( $show_heading ) : ?>
     <h2 class="tc-reviews__heading">
         <?php
         if ( $total_count ) {
@@ -73,6 +81,7 @@ $tc_stars_kses_allowed = [
         }
         ?>
     </h2>
+    <?php endif; ?>
 
     <?php if ( $total_count ) : ?>
 

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.53
+Stable tag: 0.2.54
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.54 =
+* Changed: the product page's Reviews tab now shows the full review list - review titles, the Verified Purchase badge, helpful / not-helpful votes, a sort control (newest, oldest, highest, lowest, most helpful) and page links - instead of a cut-down list of the newest reviews. It is the [titancart_reviews] shortcode, so a theme can place the same list elsewhere.
+* Fixed: the review list's sort control did nothing (the page reloaded with the same order); it now sorts, and opening a reviews page or sort link lands on the Reviews tab instead of the Description tab.
+* Fixed: the review summary on the product page and the reviews API's stats are computed live from the approved reviews, so they always agree with the review count under the product name.
+* Fixed: importing reviews (Tools - Import, type Reviews, and the WooCommerce importer) now recalculates each product's average rating and review count; before, product cards, the Top Rated sort and the Rating filter kept the pre-import values until a review on that product was moderated.
 
 = 0.2.53 =
 * Changed: "Allow guest reviews" (Customer Product Reviews settings) now reaches the product page - with it on, a visitor who is not signed in gets the review form with a required name and an optional e-mail (shown only to the merchant); with it off, or while "Only buyers can review" is on, the form asks them to log in. Before, the page always asked for a login whatever the setting said, so "Check for duplicate IP addresses" (guest reviews only) could never apply.

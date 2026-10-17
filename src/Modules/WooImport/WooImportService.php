@@ -1556,6 +1556,7 @@ class WooImportService {
     private function import_reviews( array $product_map ): void {
         global $wpdb;
         $this->update_progress( [ 'current' => 'reviews', 'step' => 0, 'done' => 0 ] );
+        $touched = []; // B70 (0.2.54): product ids that received a review in this run.
         $this->log( 'Importing reviews...' );
 
         $p = $this->db->prefix;
@@ -1581,6 +1582,8 @@ class WooImportService {
                 $this->update_progress( [ 'done' => $done ] );
                 continue;
             }
+
+            $touched[ (int) $tc_product ] = true; // B70 (0.2.54): recalc the rating after the loop.
 
             // Resolve TC customer_id from WP user_id.
             $tc_customer = null;
@@ -1623,6 +1626,17 @@ class WooImportService {
 
             $done++;
             $this->update_progress( [ 'done' => $done ] );
+        }
+
+        // B70 (0.2.54): the rows above bypass ReviewManager::create(), so
+        // recompute tc_products.rating_avg / rating_count for every product
+        // that received a review — before, the stored rating stayed at its
+        // pre-import value until the next moderate / delete on that product.
+        if ( ! empty( $touched ) && class_exists( '\\TitanCart\\Modules\\Reviews\\ReviewManager' ) ) {
+            $manager = new \TitanCart\Modules\Reviews\ReviewManager();
+            foreach ( array_keys( $touched ) as $pid ) {
+                $manager->update_product_rating( (int) $pid );
+            }
         }
 
         $this->log( "Reviews: {$done} imported." );

@@ -156,13 +156,11 @@ class ReviewManager {
     public function get_review_stats( int $product_id ): array {
         $db = titancart_db();
 
-        // Quick avg + count from denormalised product columns.
-        $product = $db->getRow(
-            "SELECT rating_avg, rating_count FROM {$db->table('products')} WHERE id = ?i LIMIT 1",
-            $product_id
-        );
-
-        // Per-star distribution (only from approved reviews).
+        // Count + average are derived from the same per-star GROUP BY as the
+        // distribution (B68, 0.2.54) — live, so the product page summary
+        // always agrees with its "(N reviews)" header. Before, they came
+        // from the denormalised tc_products.rating_avg / rating_count, which
+        // an import could leave stale (B70).
         $dist_rows = $db->getArray(
             "SELECT rating, COUNT(*) AS cnt
              FROM {$db->table('reviews')}
@@ -172,16 +170,21 @@ class ReviewManager {
         );
 
         $distribution = [ 5 => 0, 4 => 0, 3 => 0, 2 => 0, 1 => 0 ];
+        $total        = 0;
+        $weighted     = 0;
         foreach ( $dist_rows as $d ) {
             $star = (int) $d['rating'];
+            $cnt  = (int) $d['cnt'];
             if ( isset( $distribution[ $star ] ) ) {
-                $distribution[ $star ] = (int) $d['cnt'];
+                $distribution[ $star ] = $cnt;
             }
+            $total    += $cnt;
+            $weighted += $star * $cnt;
         }
 
         return [
-            'avg_rating'   => round( (float) ( $product['rating_avg']   ?? 0 ), 2 ),
-            'total_count'  => (int) ( $product['rating_count'] ?? 0 ),
+            'avg_rating'   => $total > 0 ? round( $weighted / $total, 2 ) : 0.0,
+            'total_count'  => $total,
             'distribution' => $distribution,
         ];
     }
