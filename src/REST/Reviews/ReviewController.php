@@ -20,6 +20,7 @@
 namespace TitanCart\REST\Reviews;
 
 use TitanCart\Modules\Reviews\ReviewManager;
+use TitanCart\Modules\Reviews\ReviewsModule;
 use TitanCart\Modules\Accounts\AccountManager;
 use WP_REST_Controller;
 use WP_REST_Server;
@@ -60,7 +61,9 @@ class ReviewController extends WP_REST_Controller {
                 'args'                => [
                     'id'       => [ 'type' => 'integer', 'minimum' => 1 ],
                     'page'     => [ 'type' => 'integer', 'default' => 1, 'minimum' => 1 ],
-                    'per_page' => [ 'type' => 'integer', 'default' => 10, 'minimum' => 1, 'maximum' => 50 ],
+                    // Default = the "Reviews per page" setting so the API pages the
+                    // way the product page does (B66, 0.2.52).
+                    'per_page' => [ 'type' => 'integer', 'default' => ReviewsModule::per_page(), 'minimum' => 1, 'maximum' => 50 ],
                     'sort'     => [
                         'type'    => 'string',
                         'default' => 'newest',

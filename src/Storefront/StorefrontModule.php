@@ -1263,7 +1263,18 @@ class StorefrontModule {
                             $product['options'] = $repo->topo_sort_options_for_storefront( $product['options'] );
                         }
 
-                        // Reviews summary
+                        // Reviews summary — only while reviews are shown on the
+                        // storefront (extension active AND "Enable product reviews"
+                        // on; B66/B69, 0.2.52). When off, the template gets explicit
+                        // zeros so its rating_count fallback cannot resurrect the
+                        // "(N reviews)" line, and the five queries below are skipped.
+                        $product['reviews_enabled'] = \TitanCart\Modules\Reviews\ReviewsModule::storefront_enabled();
+                        if ( ! $product['reviews_enabled'] ) {
+                            $product['review_count'] = 0;
+                            $product['review_avg']   = 0.0;
+                            $product['reviews']      = [];
+                            $product['review_dist']  = [];
+                        } else {
                         $product['review_count'] = (int) $wpdb->get_var( $wpdb->prepare(
                             "SELECT COUNT(*) FROM {$p}reviews WHERE product_id = %d AND status = 'approved'",
                             $product_id
@@ -1272,12 +1283,16 @@ class StorefrontModule {
                             "SELECT AVG(rating) FROM {$p}reviews WHERE product_id = %d AND status = 'approved'",
                             $product_id
                         ) );
+                        // Page size = the "Reviews per page" setting (was a hard LIMIT 5;
+                        // B66, 0.2.52). Newest-first, no paging — B68 replaces this
+                        // panel with the paginated [titancart_reviews] template.
                         $raw_reviews = $wpdb->get_results( $wpdb->prepare(
                             "SELECT r.id, r.rating, r.title, r.body, r.customer_id, r.created_at
                              FROM {$p}reviews r
                              WHERE r.product_id = %d AND r.status = 'approved'
-                             ORDER BY r.created_at DESC LIMIT 5",
-                            $product_id
+                             ORDER BY r.created_at DESC LIMIT %d",
+                            $product_id,
+                            \TitanCart\Modules\Reviews\ReviewsModule::per_page()
                         ), ARRAY_A ) ?: [];
                         // Enrich with customer display name
                         $product['reviews'] = array_map( function( $r ) {
@@ -1298,6 +1313,7 @@ class StorefrontModule {
                                 $product_id, $star
                             ) );
                         }
+                        } // end reviews_enabled
 
                         // Category breadcrumb — walk up parent chain from primary category
                         $cat_ids = $product['categories'] ?? [];
@@ -1384,6 +1400,13 @@ class StorefrontModule {
                             $_has_ov  = isset( $tab_overrides[ $_tid ] );
                             $_status  = $_has_ov ? $tab_overrides[ $_tid ]['status'] : $_g['status'];
                             if ( $_status !== 'active' ) continue;
+                            // B66/B69 (0.2.52): the builtin Reviews tab follows the
+                            // reviews storefront switch (extension toggle + "Enable
+                            // product reviews"). With the extension inactive the
+                            // template used to reach do_shortcode() with no handler
+                            // registered and print the literal shortcode text.
+                            if ( ( $_g['tab_type'] ?? '' ) === 'builtin' && ( $_g['tab_key'] ?? '' ) === 'reviews'
+                                 && empty( $product['reviews_enabled'] ) ) continue;
 
                             $_content = $_g['content'] ?? '';
                             if ( $_has_ov ) {

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.51
+Stable tag: 0.2.52
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.52 =
+* Changed: "Enable product reviews" (Customer Product Reviews settings) off now hides the Reviews tab, the review form and the star line on the product page; existing reviews, ratings and the moderation queue are kept. Turning the Customer Product Reviews extension off hides the tab the same way (it used to leave the tab in place with the raw shortcode text where the form should be).
+* Changed: "Reviews per page" is now honoured - the product page shows that many of the newest approved reviews (10 by default; it always showed five), and the reviews API pages by the same number.
+* Changed: the review settings' "Display" group (review form style, image uploads, customer location) is removed - nothing collected those yet; they return with the review photos build.
 
 = 0.2.51 =
 * Fixed: a quantity-based price now follows the quantity in the cart. Adding to a product already in the cart, changing the quantity on the cart page and signing in all re-check the price for the quantity (and customer group) the line ends up with, so a "10+" price is charged for ten units however they got there - and is no longer kept when the quantity drops below ten.

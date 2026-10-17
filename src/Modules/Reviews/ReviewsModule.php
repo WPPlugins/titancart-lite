@@ -49,6 +49,47 @@ class ReviewsModule {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
+    // STOREFRONT SWITCHES (B66 / B69, 0.2.52)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Are reviews shown on the storefront at all?
+     *
+     * Two switches mean "reviews on" to a merchant: the Customer Product
+     * Reviews extension toggle and its "Enable product reviews" setting.
+     * Before 0.2.52 only ReviewManager::create() read the setting, so an
+     * "off" store still rendered the Reviews tab, the list and a form that
+     * failed on submit; and with the extension inactive the product page
+     * printed the literal [titancart_review_form] text because no shortcode
+     * was registered. Every storefront surface now asks this one question:
+     * the tab resolver (StorefrontModule), the product-page panel and
+     * header rating row (single.php) and both shortcodes.
+     *
+     * Admin surfaces (moderation queue, Products → Product Reviews) are
+     * deliberately NOT gated on the setting — existing reviews stay
+     * manageable while the storefront hides them.
+     *
+     * @return bool
+     */
+    public static function storefront_enabled(): bool {
+        return ExtensionsController::is_active( 'reviews' )
+            && \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_enabled', true );
+    }
+
+    /**
+     * "Reviews per page" (Customer Product Reviews settings), clamped to the
+     * same 1–50 band ReviewManager::get_reviews() enforces. Read by the
+     * product-page panel, the [titancart_reviews] default and the public
+     * GET /products/{id}/reviews default so page, shortcode and API agree.
+     *
+     * @return int
+     */
+    public static function per_page(): int {
+        $n = \TitanCart\Services\SettingsService::int( 'reviews', 'reviews_per_page', 10 );
+        return max( 1, min( 50, $n ?: 10 ) );
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
     // SHORTCODES
     // ══════════════════════════════════════════════════════════════════════════
 
@@ -61,11 +102,13 @@ class ReviewsModule {
      * @return string
      */
     public function render_reviews( array $atts = [] ): string {
-        $default_epp = \TitanCart\Services\SettingsService::int( 'appearance', 'elements_per_page', 10 );
+        if ( ! self::storefront_enabled() ) {
+            return '';
+        }
         $atts = shortcode_atts(
             [
                 'product_id' => 0,
-                'per_page'   => $default_epp,
+                'per_page'   => self::per_page(),
                 'sort'       => 'newest',
             ],
             $atts,
@@ -108,6 +151,9 @@ class ReviewsModule {
      * @return string
      */
     public function render_review_form( array $atts = [] ): string {
+        if ( ! self::storefront_enabled() ) {
+            return '';
+        }
         $atts = shortcode_atts(
             [ 'product_id' => 0 ],
             $atts,

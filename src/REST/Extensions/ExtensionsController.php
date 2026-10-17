@@ -436,8 +436,15 @@ class ExtensionsController extends WP_REST_Controller {
     // ─────────────────────────────────────────────────────────────────────
     // 2. CUSTOMER PRODUCT REVIEWS  (section: reviews)
     //    ReviewManager reads: reviews_enabled, reviews_allow_guest,
-    //    reviews_require_purchase, reviews_auto_approve, reviews_ip_check
-    //    Reference fields: reviews_per_page, review_approval, review_fields, etc.
+    //    reviews_require_purchase, reviews_auto_approve, reviews_ip_check.
+    //    ReviewsModule::storefront_enabled() reads reviews_enabled (tab,
+    //    panel and form on the product page); reviews_per_page is read by
+    //    the product-page panel, the [titancart_reviews] shortcode default
+    //    and the public reviews route default (B66, 0.2.52).
+    //    The former "Display" group (review form style, image uploads,
+    //    customer location) was removed in 0.2.52: nothing read those keys
+    //    and tc_reviews has no columns for them — the build is roadmap
+    //    F28(d). Any stored rows are left in place and ignored.
     // ─────────────────────────────────────────────────────────────────────
     private static function schema_reviews(): array {
         return [
@@ -447,23 +454,12 @@ class ExtensionsController extends WP_REST_Controller {
                     'id'     => 'general',
                     'title'  => 'General',
                     'fields' => [
-                        [ 'key' => 'reviews_enabled',          'label' => 'Enable product reviews',                   'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'reviews_per_page',         'label' => 'Reviews per page',                         'type' => 'number',   'default' => '10' ],
+                        [ 'key' => 'reviews_enabled',          'label' => 'Enable product reviews',                   'type' => 'checkbox', 'default' => '1', 'hint' => 'Off hides the Reviews tab and the review form on the product page. Existing reviews and the moderation queue are kept.' ],
+                        [ 'key' => 'reviews_per_page',         'label' => 'Reviews per page',                         'type' => 'number',   'default' => '10', 'hint' => 'How many reviews the product page shows (1–50).' ],
                         [ 'key' => 'reviews_allow_guest',      'label' => 'Allow guest reviews',                      'type' => 'checkbox', 'default' => '1', 'hint' => 'Non-logged-in visitors can leave reviews.' ],
                         [ 'key' => 'reviews_auto_approve',     'label' => 'Auto-approve new reviews',                 'type' => 'checkbox', 'default' => '0', 'hint' => 'When off, reviews go to a moderation queue.' ],
                         [ 'key' => 'reviews_ip_check',         'label' => 'Check for duplicate IP addresses',         'type' => 'checkbox', 'default' => '0', 'hint' => 'Prevent multiple reviews from the same IP.' ],
                         [ 'key' => 'reviews_require_purchase', 'label' => 'Only buyers can review',                   'type' => 'checkbox', 'default' => '0', 'hint' => 'Customer must have purchased the product.' ],
-                    ],
-                ],
-                [
-                    'id'     => 'display',
-                    'title'  => 'Display',
-                    'fields' => [
-                        [ 'key' => 'reviews_form_fields', 'label' => 'Review form style', 'type' => 'select', 'default' => 'advanced',
-                          'options' => [['value'=>'advanced','label'=>'Advanced (title + pros + cons + comment)'],['value'=>'simple','label'=>'Simple (rating + comment only)']] ],
-                        [ 'key' => 'reviews_images_allowed', 'label' => 'Allow image uploads in reviews', 'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'reviews_customer_location', 'label' => 'Ask for customer location', 'type' => 'select', 'default' => 'none',
-                          'options' => [['value'=>'none','label'=>'Do not ask'],['value'=>'country','label'=>'Country'],['value'=>'city','label'=>'City']] ],
                     ],
                 ],
             ],

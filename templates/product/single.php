@@ -57,10 +57,16 @@ $purchasable = $in_stock || ( $_oos_action === 'buy' );
 $images      = $product['images']      ?? [];
 $options     = $product['options']     ?? [];
 $features    = $product['features']    ?? [];
-$reviews     = $product['reviews']     ?? [];
-$review_count= (int) ( $product['review_count'] ?? $product['rating_count'] ?? 0 );
-$review_avg  = (float) ( $product['review_avg'] ?? $product['rating_avg'] ?? 0 );
-$review_dist = $product['review_dist'] ?? [];
+// Reviews on the storefront at all? (extension toggle + "Enable product
+// reviews" — B66/B69, 0.2.52). StorefrontModule sets the key; a product array
+// built elsewhere (theme / extension) falls back to the module's own answer.
+$reviews_on  = array_key_exists( 'reviews_enabled', $product )
+    ? (bool) $product['reviews_enabled']
+    : \TitanCart\Modules\Reviews\ReviewsModule::storefront_enabled();
+$reviews     = $reviews_on ? ( $product['reviews'] ?? [] ) : [];
+$review_count= $reviews_on ? (int) ( $product['review_count'] ?? $product['rating_count'] ?? 0 ) : 0;
+$review_avg  = $reviews_on ? (float) ( $product['review_avg'] ?? $product['rating_avg'] ?? 0 ) : 0.0;
+$review_dist = $reviews_on ? ( $product['review_dist'] ?? [] ) : [];
 $sizing      = $product['sizing_chart'] ?? null;
 $related     = $product['related']     ?? [];
 $bundles     = $product['bundles']     ?? [];
@@ -402,7 +408,9 @@ foreach ( $resolved_tabs as $_rt ) {
 // migration hasn't run, or where all global tabs were manually deleted.
 if ( empty( $tabs ) ) {
     $tabs[] = [ 'key' => 'description', 'label' => 'Description',      'type' => 'builtin', 'content' => '', 'template' => '', 'id' => 0 ];
-    $tabs[] = [ 'key' => 'reviews',     'label' => 'Customer Reviews', 'type' => 'builtin', 'content' => '', 'template' => '', 'id' => 0 ];
+    if ( $reviews_on ) { // B66/B69: same switch as the resolver.
+        $tabs[] = [ 'key' => 'reviews',     'label' => 'Customer Reviews', 'type' => 'builtin', 'content' => '', 'template' => '', 'id' => 0 ];
+    }
     if ( $sizing ) {
         $tabs[] = [ 'key' => 'sizing_chart', 'label' => 'Sizing Chart', 'type' => 'sizing_chart', 'content' => '', 'template' => '', 'id' => 0 ];
     }
@@ -692,10 +700,12 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
 
       <h2 class="tc-pdp__title"><?php echo esc_html( $name ); ?></h2>
 
+      <?php if ( $reviews_on ) : // B66/B69: no "(N reviews)" line while reviews are off. ?>
       <div class="tc-pdp__rating">
         <span class="tc-stars"><?php for ( $s = 1; $s <= 5; $s++ ) echo $s <= round( $review_avg ) ? '★' : '☆'; ?></span>
         <span class="tc-pdp__rating-text">(<?php echo esc_html( $review_count ); ?> reviews)</span>
       </div>
+      <?php endif; ?>
 
       <?php if ( $_hide_price ) : ?>
         <div class="tc-pdp__price">
