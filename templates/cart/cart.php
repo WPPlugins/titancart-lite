@@ -188,7 +188,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     <a href="<?php echo esc_url( $product_url ); ?>" class="tc-cartpage__item-name">
                       <?php echo esc_html( $name ); ?>
                     </a>
-                    <span class="tc-cartpage__item-unit-price"><?php echo esc_html( $currency . number_format( $eff_price, 2 ) ); ?></span>
+                    <span class="tc-cartpage__item-unit-price" data-item-id="<?php echo esc_attr( $item_id ); ?>"><?php echo esc_html( $currency . number_format( $eff_price, 2 ) ); ?></span>
                     <?php if ( ! empty( $options ) ) : ?>
                       <div class="tc-cartpage__item-opts">
                         <?php foreach ( $options as $opt ) : ?>

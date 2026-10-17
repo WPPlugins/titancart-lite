@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.50
+Stable tag: 0.2.51
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.51 =
+* Fixed: a quantity-based price now follows the quantity in the cart. Adding to a product already in the cart, changing the quantity on the cart page and signing in all re-check the price for the quantity (and customer group) the line ends up with, so a "10+" price is charged for ten units however they got there - and is no longer kept when the quantity drops below ten.
+* Changed: the product editor's quantity-pricing "Customer group" list now shows the store's own Customer Groups by name. "Guests" is no longer offered (a signed-out shopper could never match it), and a group the list cannot name is kept as it is instead of being reset to "All customers" on save.
+* Changed: the "File upload" option type is no longer offered when creating a product option, since the store does not collect the file yet; existing options of that type still load and save, and the product page no longer shows a file picker for them.
+* Changed: the product editor's Availability "User groups" checkboxes are hidden until product visibility by customer group is built; they were never saved.
 
 = 0.2.50 =
 * Changed: the Products list now colours its "Low Stock" badge and its In Stock / Low Stock cards at the Catalog "Low stock notification threshold" (5 while that setting is 0, as before), and the Revenue Reports Products tab uses the same number - so the list, the dashboard and the reports agree on what "low" means.

@@ -474,6 +474,12 @@ class CartManager {
             }
         }
 
+        // B62 (S529): remember what the CATALOG says this unit costs before the
+        // add hook runs — a listener that substitutes the price (a subscription
+        // plan, a bundle, a theme deal) makes the line "not catalog-explained",
+        // and such a line is never re-priced by quantity below.
+        $catalog_price = $unit_price;
+
         // ── Required-option enforcement ───────────────────────────────────────
         // Reject the add if any required option is missing or empty. Type F
         // (File) is exempt — file-upload pipeline is a separate feature and
@@ -527,9 +533,18 @@ class CartManager {
                 $trim_reason    = 'max';
                 $trim_available = $max_qty;
             }
+            // B62 (S529): the line now holds $new_qty units, so a Bulk Buys
+            // tier must be resolved on THAT quantity, not on the amount just
+            // added (add 5, add 5 more → ten units at the 10+ price). Only when
+            // no listener substituted the price: a plan / bundle / deal price
+            // is kept exactly as the hook left it.
+            $line_price = $unit_price;
+            if ( $new_qty !== $quantity && abs( $unit_price - $catalog_price ) < 0.00005 ) {
+                $line_price = round( $this->catalog_unit_price( $target_id, $new_qty, $usergroup_ids, $meta ), 4 );
+            }
             $this->repo->update_item( (int) $existing['id'], [
                 'quantity'   => $new_qty,
-                'unit_price' => $unit_price,
+                'unit_price' => $line_price,
             ] );
         } else {
             $this->repo->add_item( $cart_id, [
@@ -953,6 +968,12 @@ class CartManager {
             }
         }
 
+        // B62 (S529): a cart-page quantity change re-resolves the Bulk Buys
+        // tier on the new quantity (10 → 3 loses the 10+ price, 3 → 10 earns
+        // it) — only for a line whose stored price is the catalog's price at
+        // its current quantity; a substituted price is left alone.
+        $this->reprice_catalog_line( $item, $quantity, $this->current_usergroup_ids() );
+
         $this->repo->update_item( $item_id, [ 'quantity' => $quantity ] );
 
         do_action( 'titancart_cart_item_updated', $item_id, $quantity, (int) $cart['id'] );
@@ -1189,6 +1210,13 @@ class CartManager {
 
         $saved_cart = $this->repo->get_by_customer( $customer_id );
 
+        // B62 (S529): the viewer's groups change on login (guest = [0] → the
+        // customer's Customer Groups), so every catalog-priced line of the cart
+        // the customer ends up with is re-resolved for those groups. wp_login
+        // fires before the current user is set, so the groups come from the
+        // customer id, not from is_user_logged_in().
+        $login_groups = $this->usergroup_ids_for_customer( $customer_id );
+
         if ( ! $saved_cart ) {
             // No saved cart — just tag the guest cart.
             if ( $guest_cart ) {
@@ -1198,6 +1226,7 @@ class CartManager {
                     [ 'customer_id' => $customer_id ],
                     [ 'id' => $guest_cart['id'] ]
                 );
+                $this->reprice_cart_lines( (int) $guest_cart['id'], $login_groups );
             }
             return;
         }
@@ -1205,6 +1234,7 @@ class CartManager {
         if ( ! $guest_cart || (int) $guest_cart['id'] === (int) $saved_cart['id'] ) {
             // Same cart or no guest cart — just reassign session key.
             $this->repo->reassign_session( (int) $saved_cart['id'], $session_key );
+            $this->reprice_cart_lines( (int) $saved_cart['id'], $login_groups );
             return;
         }
 
@@ -1253,6 +1283,10 @@ class CartManager {
         // in-memory $guest_cart) has already happened, so deleting it here is safe.
         $this->repo->delete_cart( (int) $guest_cart['id'] );
         $this->repo->reassign_session( (int) $saved_cart['id'], $session_key );
+
+        // B62 (S529): merged lines carry the guest's price — re-resolve for the
+        // customer's groups on the quantities the merge settled on.
+        $this->reprice_cart_lines( (int) $saved_cart['id'], $login_groups );
 
         do_action( 'titancart_cart_merged', (int) $saved_cart['id'], $customer_id );
     }
@@ -1972,6 +2006,21 @@ class CartManager {
             return [0];
         }
 
+        return $this->usergroup_ids_for_customer( $customer_id );
+    }
+
+    /**
+     * Usergroup IDs for a known customer (always includes 0 = all customers).
+     * Split out of current_usergroup_ids() in S529 (B62) so the login merge —
+     * which runs before WordPress has set the current user — can resolve them.
+     *
+     * @param  int $customer_id tc_customers.id
+     * @return int[]
+     */
+    private function usergroup_ids_for_customer( int $customer_id ): array {
+        if ( $customer_id <= 0 ) {
+            return [0];
+        }
         $db    = titancart_db();
         $table = $db->table( 'customer_usergroups' );
         $ids   = $db->getColumn(
@@ -1980,6 +2029,97 @@ class CartManager {
         );
 
         return array_merge( [0], array_map( 'intval', $ids ) );
+    }
+
+    /**
+     * B62 (S529) — what the CATALOG charges for one unit of a cart line at a
+     * given quantity for a given set of groups: the effective shelf price
+     * (base / list-price sale / Bulk Buys tier / catalog promo, lowest wins)
+     * plus the line's shared-variation modifier. Lite has no Promotions module
+     * and charges the base price, exactly as add_to_cart() does there.
+     *
+     * @param  int   $target_id     Product (or legacy variation) row priced.
+     * @param  int   $quantity      Quantity the tier is resolved on.
+     * @param  int[] $usergroup_ids Viewer groups (0 always present).
+     * @param  array $meta          The line's meta (shared_variants is read).
+     * @return float
+     */
+    private function catalog_unit_price( int $target_id, int $quantity, array $usergroup_ids, array $meta ): float {
+        if ( class_exists( \TitanCart\Modules\Promotions\CatalogPromotionService::class ) ) {
+            $price = (float) \TitanCart\Modules\Promotions\CatalogPromotionService::instance()
+                          ->effective_price( $target_id, max( 1, $quantity ), $usergroup_ids )['price'];
+        } else {
+            $row   = $this->products->get( $target_id );
+            $price = (float) ( $row['price'] ?? 0 );
+        }
+
+        if ( function_exists( 'titancart_shared_variation_modifier_total' )
+             && isset( $meta['shared_variants'] ) && is_array( $meta['shared_variants'] ) ) {
+            $sv_mod = titancart_shared_variation_modifier_total( $target_id, $meta['shared_variants'] );
+            if ( 0.0 !== $sv_mod ) {
+                $price = max( 0.0, round( $price + $sv_mod, 4 ) );
+            }
+        }
+
+        return $price;
+    }
+
+    /**
+     * B62 (S529) — re-resolve a cart line's unit price for a new quantity (or
+     * new viewer groups), but ONLY when its stored price is "catalog-explained":
+     * equal to what the catalog charged at the line's current quantity for
+     * either the given groups or a guest. A line whose price a listener
+     * substituted (subscription plan, bundle, theme deal) or whose product
+     * price changed since it was added is never touched — same as before.
+     *
+     * @param  array $item          Raw tc_cart_items row.
+     * @param  int   $new_qty       Quantity the line is about to hold.
+     * @param  int[] $usergroup_ids Groups to resolve the new price for.
+     */
+    private function reprice_catalog_line( array $item, int $new_qty, array $usergroup_ids ): void {
+        $target_id = (int) ( $item['variation_id'] ?? 0 ) ?: (int) ( $item['product_id'] ?? 0 );
+        if ( $target_id <= 0 ) {
+            return;
+        }
+        $meta = $item['meta'] ?? [];
+        if ( ! is_array( $meta ) ) {
+            $meta = json_decode( (string) $meta, true );
+            $meta = is_array( $meta ) ? $meta : [];
+        }
+
+        $stored  = round( (float) ( $item['unit_price'] ?? 0 ), 4 );
+        $old_qty = max( 1, (int) ( $item['quantity'] ?? 1 ) );
+
+        $explained = false;
+        foreach ( [ $usergroup_ids, [0] ] as $groups ) {
+            if ( abs( $this->catalog_unit_price( $target_id, $old_qty, $groups, $meta ) - $stored ) < 0.00005 ) {
+                $explained = true;
+                break;
+            }
+        }
+        if ( ! $explained ) {
+            return;
+        }
+
+        $new_price = round( $this->catalog_unit_price( $target_id, max( 1, $new_qty ), $usergroup_ids, $meta ), 4 );
+        if ( abs( $new_price - $stored ) < 0.00005 ) {
+            return;
+        }
+
+        $this->repo->update_item( (int) $item['id'], [ 'unit_price' => $new_price ] );
+    }
+
+    /**
+     * B62 (S529) — reprice_catalog_line() over every line of a cart at its
+     * current quantity (the login path: the groups changed, not the quantity).
+     *
+     * @param  int   $cart_id
+     * @param  int[] $usergroup_ids
+     */
+    private function reprice_cart_lines( int $cart_id, array $usergroup_ids ): void {
+        foreach ( $this->repo->get_items( $cart_id ) as $item ) {
+            $this->reprice_catalog_line( $item, (int) ( $item['quantity'] ?? 1 ), $usergroup_ids );
+        }
     }
 
     /**

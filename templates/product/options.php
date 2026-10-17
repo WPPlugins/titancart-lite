@@ -31,6 +31,13 @@ if ( empty( $options ) || ! is_array( $options ) ) {
 $show_option_modifiers = \TitanCart\Services\SettingsService::bool( 'general', 'catalog_display_option_modifiers', true );
 
 foreach ( $options as $option ) :
+    // B65 (S529) — a "File upload" option has no collection path yet (cart.js
+    // never posts it, the cart never stores it), so the picker is not shown:
+    // a control that silently discards the shopper's file is worse than none.
+    // A required one never blocks the add (CartManager::check_required_options).
+    if ( ( $option['type'] ?? 'S' ) === 'F' ) {
+        continue;
+    }
     \TitanCart\Storefront\TemplateLoader::get_template( 'product/option.php', compact( 'option', 'product_id', 'show_option_modifiers' ) );
 endforeach;
 

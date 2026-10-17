@@ -751,66 +751,6 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
         <p class="tc-pdp__short-desc"><?php echo wp_kses_post( $short_desc ); ?></p>
       <?php endif; ?>
 
-      <?php
-      // ═══ Bulk Discounts (Quantity Tiers) ═════════════════════════════════
-      // S120: Surface tc_product_prices rows where min_quantity > 1 and the
-      // cached effective price beats the base price. Mirrors CartManager's
-      // current_usergroup_ids() resolution so the displayed tier price is
-      // exactly what cart will charge for this viewer.
-      $_viewer_groups = [ 0 ]; // 0 = "All" — every customer always belongs.
-      if ( is_user_logged_in() ) {
-          $_db_t = titancart_db();
-          $_uid  = (int) $_db_t->getField(
-              "SELECT id FROM {$_db_t->table('customers')} WHERE wp_user_id = ?i LIMIT 1",
-              get_current_user_id()
-          );
-          if ( $_uid ) {
-              $_extra = $_db_t->getColumn(
-                  "SELECT group_id FROM {$_db_t->table('customer_usergroups')} WHERE customer_id = ?i",
-                  $_uid
-              );
-              if ( ! empty( $_extra ) ) {
-                  $_viewer_groups = array_unique( array_merge( $_viewer_groups, array_map( 'intval', $_extra ) ) );
-              }
-          }
-      }
-
-      $_tiers = [];
-      if ( ! empty( $product['prices'] ) && is_array( $product['prices'] ) ) {
-          foreach ( $product['prices'] as $_pr ) {
-              $_qty = max( 1, (int) ( $_pr['min_quantity'] ?? 1 ) );
-              $_grp = (int) ( $_pr['usergroup_id'] ?? 0 );
-              $_p   = (float) ( $_pr['price'] ?? 0 );
-              if ( $_qty <= 1 )                                 continue; // Skip base "1+" tier.
-              if ( ! in_array( $_grp, $_viewer_groups, true ) ) continue; // Not for this viewer.
-              if ( $_p <= 0 || $_p >= $price )                  continue; // Not actually a discount.
-              // For each min_quantity, keep the lowest price across applicable groups.
-              if ( ! isset( $_tiers[ $_qty ] ) || $_p < $_tiers[ $_qty ]['price'] ) {
-                  $_tiers[ $_qty ] = [ 'qty' => $_qty, 'price' => $_p ];
-              }
-          }
-          ksort( $_tiers, SORT_NUMERIC );
-      }
-      ?>
-      <?php if ( ! empty( $_tiers ) && ! $_hide_price && ! $_deny_cart ) : ?>
-      <div class="tc-pdp__tiers" aria-label="<?php esc_attr_e( 'Quantity discounts', 'titancart-lite' ); ?>">
-        <div class="tc-pdp__tiers-title"><?php esc_html_e( 'Buy more, save more', 'titancart-lite' ); ?></div>
-        <div class="tc-pdp__tiers-grid">
-          <?php foreach ( $_tiers as $_t ) :
-              $_save_pct = $price > 0 ? (int) round( ( ( $price - $_t['price'] ) / $price ) * 100 ) : 0;
-          ?>
-            <div class="tc-pdp__tier" data-min-qty="<?php echo esc_attr( $_t['qty'] ); ?>">
-              <div class="tc-pdp__tier-qty"><?php echo esc_html( $_t['qty'] ); ?>+</div>
-              <div class="tc-pdp__tier-price"><?php echo esc_html( $currency . number_format( $_t['price'], 2 ) ); ?></div>
-              <?php if ( $_save_pct > 0 ) : ?>
-                <?php /* translators: %d: discount percentage. */ ?>
-                <div class="tc-pdp__tier-save"><?php echo esc_html( sprintf( __( 'Save %d%%', 'titancart-lite' ), $_save_pct ) ); ?></div>
-              <?php endif; ?>
-            </div>
-          <?php endforeach; ?>
-        </div>
-      </div>
-      <?php endif; ?>
 
       <?php do_action( 'titancart_pdp_after_price', $product ); ?>
 

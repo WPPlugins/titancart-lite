@@ -4567,38 +4567,6 @@
         function removeVideo(i) { setVideos(prev => prev.filter((_,idx)=>idx!==i)); }
         function toggleSection(k) { setOpen(prev => Object.assign({}, prev, { [k]: !prev[k] })); }
 
-        // Bulk Buys state — one default empty row
-        const QTY_TYPES = [
-            { v:'absolute', l:'Absolute (' + tcMoneySymbol() + ')' },
-            { v:'percent',  l:'Percent (%)' },
-        ];
-        const QTY_GROUPS = ['All','Guests','Registered users'];
-        const defaultQtyRow = function() { return { qty:'', value:'0.00', type:'absolute', usergroup:'All', checked:false }; };
-        const [qtyDiscounts, setQtyDiscounts] = useState([ defaultQtyRow() ]);
-        function qtySet(i, k, v) { setQtyDiscounts(prev => prev.map((r,idx) => idx===i ? Object.assign({},r,{[k]:v}) : r)); }
-        function qtyAdd() { setQtyDiscounts(prev => [...prev, defaultQtyRow()]); }
-        function qtyClone(i) { setQtyDiscounts(prev => { const c=Object.assign({},prev[i],{checked:false}); const n=[...prev]; n.splice(i+1,0,c); return n; }); }
-        function qtyDelete(i) { setQtyDiscounts(prev => prev.length===1 ? [defaultQtyRow()] : prev.filter((_,idx)=>idx!==i)); }
-        function qtyToggle(i) { setQtyDiscounts(prev => prev.map((r,idx) => idx===i ? Object.assign({},r,{checked:!r.checked}) : r)); }
-        // S120: Map editor's hardcoded usergroup labels ↔ DB integer IDs.
-        // Reads TitanCartConfig.usergroupIds (localized server-side via Admin/Assets.php).
-        // 'All' → 0 (system-wide "all customers" group); other labels resolve via handle.
-        // If a handle isn't in the map (DB hasn't seeded that usergroup yet), we fall back
-        // to 0 so the row still saves under "All" instead of failing silently.
-        function ugLabelToId(label) {
-            const map = (window.TitanCartConfig && window.TitanCartConfig.usergroupIds) || {};
-            if (label === 'Guests') return map.guest || 0;
-            if (label === 'Registered users') return map.customer || 0;
-            return 0; // 'All' or anything unrecognized
-        }
-        function ugIdToLabel(id) {
-            const map = (window.TitanCartConfig && window.TitanCartConfig.usergroupIds) || {};
-            const intId = parseInt(id, 10) || 0;
-            if (intId === 0) return 'All';
-            if (map.guest && intId === map.guest) return 'Guests';
-            if (map.customer && intId === map.customer) return 'Registered users';
-            return 'All'; // unknown ID falls back to All so editor stays usable
-        }
 
 
         // ── Product Attributes state ─────────────────────────────────────────
@@ -5513,6 +5481,7 @@
                 apiFetch('/tax/classes').then(function(d) {
                     setTaxClasses(Array.isArray(d) ? d : (d.classes||[]));
                 }).catch(function(){});
+
             }
 
             if (!isNew && numId) {
@@ -5574,22 +5543,6 @@
                         }).filter(function(n){ return n > 0; }) : [],
                         tags:               Array.isArray(p.tags) ? p.tags : (typeof p.tags === 'string' && p.tags ? p.tags.split(',').map(t=>t.trim()).filter(Boolean) : []),
                     });
-                    // S120: Bulk Buys — populate editor rows from API prices array.
-                    // Inverse of save-side: integer usergroup_id → display label.
-                    // Empty array (no rows yet) falls back to a single empty placeholder row.
-                    if (Array.isArray(p.prices) && p.prices.length > 0) {
-                        setQtyDiscounts(p.prices.map(function(row) {
-                            return {
-                                qty:       row.min_quantity != null ? String(row.min_quantity) : '',
-                                value:     String(parseFloat(row.discount_value) || 0),
-                                type:      row.discount_type || 'absolute',
-                                usergroup: ugIdToLabel(row.usergroup_id),
-                                checked:   false,
-                            };
-                        }));
-                    } else {
-                        setQtyDiscounts([defaultQtyRow()]);
-                    }
                     setImages(Array.isArray(p.images) ? p.images : []);
                     setVideos(Array.isArray(p.videos) ? p.videos : []);
                     setPreviewUrl(p.url || '');
@@ -5700,15 +5653,6 @@
                 videos:               videos.filter(function(v){ return v.url.trim() !== ''; }),
                 // Categories (PHP expects 'categories', not 'category_ids')
                 categories:           form.category_ids,
-                // Bulk Buys (S120: new shape — see ProductsController L1607-1628)
-                // Old shape `qty_discounts` was silently dropped by the sanitizer.
-                // New shape: prices: [{ usergroup_id, min_quantity, discount_type, discount_value }]
-                prices: qtyDiscounts.filter(r => r.qty !== '').map(r => ({
-                    usergroup_id:   ugLabelToId(r.usergroup),
-                    min_quantity:   parseInt(r.qty) || 1,
-                    discount_type:  r.type,
-                    discount_value: parseFloat(r.value) || 0,
-                })),
                 // S124: rp_* per-product fields removed — earning rates are now
                 // group-keyed and managed on the Loyalty Rewards admin page.
             };
@@ -6011,7 +5955,6 @@
                 { v:'attributes',    l:'Attributes' },
                 { v:'product-group', l:'Product Group', ext:'variations' },
             ] : []),
-            { v:'qty',       l:'Bulk Buys' },
             { v:'tags',      l:'Tags' },
             ...(!isNew ? [
                 { v:'shipping',      l:'Shipping' },
@@ -6550,20 +6493,11 @@
                     h(Card, { cardBg, borderColor, dark, style:{ marginBottom:S.lg } },
                         h(SectionHead, { id:'availability', title:'Availability', ctx:edCtx }),
                         open.availability && h('div', null,
-                            h(FR, { label:'User groups', ctx:edCtx },
-                                h('div', { style:{ display:'flex', gap:S.xl, alignItems:'center', paddingTop:6 } },
-                                    ...['all','guest','registered'].map(function(g) {
-                                        const labels = { all:'All', guest:'Guest', registered:'Registered user' };
-                                        const checked = form.usergroups.includes(g);
-                                        return h('label', { key:g, style:{ display:'flex', alignItems:'center', gap:6, fontSize:13, cursor:'pointer' } },
-                                            h('input', { type:'checkbox', checked, onChange:function(e){
-                                                sf('usergroups', e.target.checked ? [...form.usergroups, g] : form.usergroups.filter(x=>x!==g));
-                                            }, style:{ accentColor:TC.accent } }),
-                                            labels[g]
-                                        );
-                                    })
-                                )
-                            ),
+                            // B63 (S529): the "User groups" row (All / Guest / Registered user)
+                            // is not shown until product visibility by Customer Group is built
+                            // (roadmap F27: tc_product_usergroups + every catalogue query +
+                            // the cart gate, after B33 admin membership). The save payload
+                            // never carried it and no query read it, so nothing changes live.
                             h(FR, { label:'Creation date', ctx:edCtx },
                                 h('input', { type:'date', value:form.creation_date || new Date().toISOString().substring(0,10),
                                     onChange:e=>sf('creation_date',e.target.value), style:Object.assign({},fs,{ width:'auto' }) })
@@ -6714,73 +6648,6 @@
                     )
                 ),
 
-                // ════════════ BULK BUYS TAB ════════════
-                tab==='qty' && h(Card, { cardBg, borderColor, dark },
-
-                    // Column headers
-                    h('div', { style:{ display:'grid', gridTemplateColumns:'36px 1fr 1fr 1fr auto',
-                        gap:S.md, padding:`0 0 ${S.md}px 0`, borderBottom:`1px solid ${borderColor}`,
-                        marginBottom:S.sm, alignItems:'center' } },
-                        h('span', null),
-                        h('span', { style:{ fontSize:12, fontWeight:500, color:mutedColor } }, 'Quantity'),
-                        h('div', { style:{ display:'flex', alignItems:'center', gap:4 } },
-                            h('span', { style:{ fontSize:12, fontWeight:500, color:mutedColor } }, 'Value'),
-                            // ? help icon
-                            h('span', { title:'The discount value. For Absolute — a fixed price, for Percent — % off the product price.',
-                                style:{ width:15, height:15, borderRadius:'50%', border:`1px solid ${mutedColor}`,
-                                        display:'inline-flex', alignItems:'center', justifyContent:'center',
-                                        fontSize:9, color:mutedColor, cursor:'help', flexShrink:0 } }, '?')
-                        ),
-                        h('span', { style:{ fontSize:12, fontWeight:500, color:mutedColor } }, 'Type'),
-                        h('span', { style:{ fontSize:12, fontWeight:500, color:mutedColor } }, 'User group')
-                    ),
-
-                    // Rows
-                    h('div', null,
-                        ...qtyDiscounts.map(function(row, i) {
-                            return h('div', { key:i, style:{ display:'grid', gridTemplateColumns:'36px 1fr 1fr 1fr auto',
-                                gap:S.md, alignItems:'center', marginBottom:S.sm } },
-                                // Checkbox
-                                h('input', { type:'checkbox', checked:row.checked, onChange:()=>qtyToggle(i),
-                                    style:{ accentColor:TC.accent, width:16, height:16, cursor:'pointer' } }),
-                                // Quantity
-                                h('input', { type:'number', min:'0', value:row.qty,
-                                    onChange:e=>qtySet(i,'qty',e.target.value),
-                                    style:fieldSty(dark,borderColor) }),
-                                // Value
-                                h('input', { type:'number', min:'0', step:'0.01', value:row.value,
-                                    onChange:e=>qtySet(i,'value',e.target.value),
-                                    style:fieldSty(dark,borderColor) }),
-                                // Type dropdown
-                                h('select', { value:row.type, onChange:e=>qtySet(i,'type',e.target.value),
-                                    style:fieldSty(dark,borderColor) },
-                                    QTY_TYPES.map(t => h('option',{key:t.v,value:t.v},t.l))
-                                ),
-                                // User group + actions
-                                h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm } },
-                                    h('select', { value:row.usergroup, onChange:e=>qtySet(i,'usergroup',e.target.value),
-                                        style:Object.assign({},fieldSty(dark,borderColor),{ minWidth:120, flex:1 }) },
-                                        QTY_GROUPS.map(g => h('option',{key:g,value:g},g))
-                                    ),
-                                    h('button', { onClick:qtyAdd,
-                                        style:{ padding:`6px ${S.md}px`, borderRadius:6, border:`1px solid ${borderColor}`,
-                                                background:'transparent', color:textColor, fontSize:12, fontWeight:500, cursor:'pointer',
-                                                whiteSpace:'nowrap', flexShrink:0 } }, 'Add'),
-                                    h('button', { onClick:()=>qtyClone(i),
-                                        style:{ padding:`6px ${S.md}px`, borderRadius:6, border:`1px solid ${borderColor}`,
-                                                background:'transparent', color:textColor, fontSize:12, fontWeight:500, cursor:'pointer',
-                                                whiteSpace:'nowrap', flexShrink:0 } }, 'Clone'),
-                                    h('button', { onClick:()=>qtyDelete(i),
-                                        style:{ width:30, height:30, borderRadius:6, border:`1px solid ${TC.error}30`,
-                                                background:'transparent', color:TC.error, fontSize:14, cursor:'pointer',
-                                                display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 } },
-                                        ico([h('polyline',{points:'3 6 5 6 21 6'}),h('path',{d:'M19 6l-1 14H6L5 6'}),h('path',{d:'M10 11v6'}),h('path',{d:'M14 11v6'}),h('path',{d:'M9 6V4h6v2'})], 14, '0 0 24 24')
-                                    )
-                                )
-                            );
-                        })
-                    )
-                ),
 
                 // ════════════ TAGS TAB ════════════
                 tab==='tags' && h(Card, { cardBg, borderColor, dark },

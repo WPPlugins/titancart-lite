@@ -730,6 +730,10 @@
         items.forEach( function ( item ) {
             const el = document.querySelector( `.tc-cart__line-total[data-item-id="${item.item_id}"]` );
             if ( el ) el.textContent = fmtPrice( item.line_total );
+            // B62 (S529): a quantity change can move the line onto or off a
+            // Bulk Buys tier, so the unit price cell follows the server too.
+            const unitEl = document.querySelector( `.tc-cartpage__item-unit-price[data-item-id="${item.item_id}"]` );
+            if ( unitEl && item.effective_price != null ) unitEl.textContent = fmtPrice( item.effective_price );
             // KI-120 side note (S478): when the server clamps a quantity (max per
             // product, stock, marketplace single-licence), write the accepted
             // quantity back into the spinner so the input never shows a number
