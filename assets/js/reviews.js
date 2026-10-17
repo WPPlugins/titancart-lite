@@ -11,6 +11,7 @@
  *   titancartReviews.restBase    — e.g. "https://example.com/wp-json/titancart/v1"
  *   titancartReviews.nonce       — wp_rest nonce
  *   titancartReviews.isLoggedIn  — bool
+ *   titancartReviews.allowGuest  — bool ("Allow guest reviews"; B67, 0.2.53)
  *   titancartReviews.loginUrl    — redirect target when login is required
  *   titancartReviews.i18n        — translated strings
  *
@@ -194,7 +195,10 @@
             form.addEventListener( 'submit', async function ( e ) {
                 e.preventDefault();
 
-                if ( ! cfg.isLoggedIn ) {
+                // B67: a signed-out submitter is sent to log in only when the
+                // store does not allow guest reviews (the template does not
+                // render the form then — this is the belt to its braces).
+                if ( ! cfg.isLoggedIn && ! cfg.allowGuest ) {
                     if ( cfg.loginUrl ) {
                         window.location.href = cfg.loginUrl;
                     }
@@ -205,6 +209,12 @@
                 const rating    = parseInt( form.querySelector( '.js-tc-rating-value' )?.value || '0', 10 );
                 const title     = form.querySelector( '[name="title"]' )?.value.trim() || '';
                 const body      = form.querySelector( '[name="body"]' )?.value.trim()  || '';
+
+                // Guest identity fields exist only on the guest form (B67).
+                const nameField  = form.querySelector( '[name="author_name"]' );
+                const emailField = form.querySelector( '[name="author_email"]' );
+                const authorName  = nameField  ? nameField.value.trim()  : null;
+                const authorEmail = emailField ? emailField.value.trim() : null;
 
                 // S201 B9 — optional vendor rating from second star picker
                 // (rendered by marketplace's VendorReviewFormFieldInjector
@@ -219,6 +229,11 @@
                 // Client-side validation.
                 if ( notice ) hideNotice( notice );
 
+                if ( nameField && ! authorName ) {
+                    if ( notice ) showNotice( notice, i18n.enterName || 'Please enter your name.', 'error' );
+                    nameField.focus();
+                    return;
+                }
                 if ( ! rating ) {
                     if ( notice ) showNotice( notice, i18n.selectRating || 'Please select a rating.', 'error' );
                     return;
@@ -238,6 +253,12 @@
                     const payload = { rating, title, body };
                     if ( vendorRating > 0 ) {
                         payload.vendor_rating = vendorRating;
+                    }
+                    if ( nameField ) {
+                        payload.author_name = authorName;
+                        if ( authorEmail ) {
+                            payload.author_email = authorEmail;
+                        }
                     }
 
                     // reCAPTCHA — attach a token when the review surface is protected.

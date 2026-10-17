@@ -1607,9 +1607,13 @@ class WooImportService {
             }
             if ( $exists ) { $done++; $this->update_progress( [ 'done' => $done ] ); continue; }
 
+            // B67 (0.2.53): a WooCommerce review whose author has no TitanCart
+            // customer row keeps its comment author as the guest identity.
             $wpdb->insert( "{$p}reviews", [
-                'product_id'  => $tc_product,
-                'customer_id' => $tc_customer ?: null,
+                'product_id'   => $tc_product,
+                'customer_id'  => $tc_customer ?: null,
+                'author_name'  => $tc_customer ? null : ( mb_substr( sanitize_text_field( (string) $r->comment_author ), 0, 128 ) ?: null ),
+                'author_email' => $tc_customer ? null : ( sanitize_email( (string) $r->comment_author_email ) ?: null ),
                 'rating'      => max( 1, min( 5, (int) ( $r->rating ?: 5 ) ) ),
                 'title'       => null,
                 'body'        => $r->comment_content,

@@ -1858,6 +1858,8 @@ class Schema {
             product_id    BIGINT UNSIGNED NOT NULL,
             vendor_id     BIGINT UNSIGNED NULL,
             customer_id   BIGINT UNSIGNED NULL,
+            author_name   VARCHAR(128)    NULL,
+            author_email  VARCHAR(255)    NULL,
             order_id      BIGINT UNSIGNED NULL,
             rating        TINYINT UNSIGNED NOT NULL DEFAULT 5,
             vendor_rating TINYINT UNSIGNED NULL,

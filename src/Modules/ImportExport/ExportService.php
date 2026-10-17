@@ -734,8 +734,8 @@ class ExportService {
 		$sql = "SELECT r.id, r.product_id, r.rating, r.title, r.status,
 		               r.ip_address, r.created_at,
 		               r.body AS content,
-		               TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))) AS name,
-		               COALESCE(c.email, '') AS email,
+		               COALESCE(NULLIF(TRIM(CONCAT(COALESCE(c.first_name, ''), ' ', COALESCE(c.last_name, ''))), ''), r.author_name, '') AS name,
+		               COALESCE(c.email, r.author_email, '') AS email,
 		               COALESCE(prod.sku, '') AS product_code,
 		               COALESCE(pt.name, '') AS product_name
 		        FROM {$p}reviews r

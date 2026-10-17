@@ -456,9 +456,9 @@ class ExtensionsController extends WP_REST_Controller {
                     'fields' => [
                         [ 'key' => 'reviews_enabled',          'label' => 'Enable product reviews',                   'type' => 'checkbox', 'default' => '1', 'hint' => 'Off hides the Reviews tab and the review form on the product page. Existing reviews and the moderation queue are kept.' ],
                         [ 'key' => 'reviews_per_page',         'label' => 'Reviews per page',                         'type' => 'number',   'default' => '10', 'hint' => 'How many reviews the product page shows (1–50).' ],
-                        [ 'key' => 'reviews_allow_guest',      'label' => 'Allow guest reviews',                      'type' => 'checkbox', 'default' => '1', 'hint' => 'Non-logged-in visitors can leave reviews.' ],
+                        [ 'key' => 'reviews_allow_guest',      'label' => 'Allow guest reviews',                      'type' => 'checkbox', 'default' => '1', 'hint' => 'Signed-out visitors can post a review after giving their name; e-mail is optional and shown only to you. Off: the form asks them to log in. Ignored while "Only buyers can review" is on.' ],
                         [ 'key' => 'reviews_auto_approve',     'label' => 'Auto-approve new reviews',                 'type' => 'checkbox', 'default' => '0', 'hint' => 'When off, reviews go to a moderation queue.' ],
-                        [ 'key' => 'reviews_ip_check',         'label' => 'Check for duplicate IP addresses',         'type' => 'checkbox', 'default' => '0', 'hint' => 'Prevent multiple reviews from the same IP.' ],
+                        [ 'key' => 'reviews_ip_check',         'label' => 'Check for duplicate IP addresses',         'type' => 'checkbox', 'default' => '0', 'hint' => 'Guest reviews only: one review per product per IP address. Signed-in customers are always limited to one review per product.' ],
                         [ 'key' => 'reviews_require_purchase', 'label' => 'Only buyers can review',                   'type' => 'checkbox', 'default' => '0', 'hint' => 'Customer must have purchased the product.' ],
                     ],
                 ],

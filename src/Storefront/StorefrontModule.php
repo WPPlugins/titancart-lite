@@ -1286,21 +1286,35 @@ class StorefrontModule {
                         // Page size = the "Reviews per page" setting (was a hard LIMIT 5;
                         // B66, 0.2.52). Newest-first, no paging — B68 replaces this
                         // panel with the paginated [titancart_reviews] template.
+                        // Reviewer name: customer first name + last initial (the
+                        // public rule in ReviewManager::get_reviews()), else the
+                        // guest's own name (author_name, B67 0.2.53), else
+                        // "Anonymous". Before 0.2.53 this fed tc_customers.id to
+                        // get_userdata() and printed "Anonymous" for everyone (B68).
                         $raw_reviews = $wpdb->get_results( $wpdb->prepare(
-                            "SELECT r.id, r.rating, r.title, r.body, r.customer_id, r.created_at
+                            "SELECT r.id, r.rating, r.title, r.body, r.customer_id, r.created_at,
+                                    COALESCE(c.first_name, '') AS author_first,
+                                    COALESCE(c.last_name, '')  AS author_last,
+                                    COALESCE(r.author_name, '') AS author_guest
                              FROM {$p}reviews r
+                             LEFT JOIN {$p}customers c ON c.id = r.customer_id
                              WHERE r.product_id = %d AND r.status = 'approved'
                              ORDER BY r.created_at DESC LIMIT %d",
                             $product_id,
                             \TitanCart\Modules\Reviews\ReviewsModule::per_page()
                         ), ARRAY_A ) ?: [];
-                        // Enrich with customer display name
                         $product['reviews'] = array_map( function( $r ) {
-                            $name = 'Anonymous';
-                            if ( ! empty( $r['customer_id'] ) ) {
-                                $user = get_userdata( (int) $r['customer_id'] );
-                                if ( $user ) $name = $user->display_name ?: $user->user_login;
+                            $first = trim( (string) $r['author_first'] );
+                            $last  = trim( (string) $r['author_last'] );
+                            $guest = trim( (string) $r['author_guest'] );
+                            if ( $first || $last ) {
+                                $name = $first . ( $last ? ' ' . mb_substr( $last, 0, 1 ) . '.' : '' );
+                            } elseif ( $guest !== '' ) {
+                                $name = $guest;
+                            } else {
+                                $name = __( 'Anonymous', 'titancart-lite' );
                             }
+                            unset( $r['author_first'], $r['author_last'], $r['author_guest'] );
                             $r['name']    = $name;
                             $r['content'] = $r['body'] ?? '';
                             return $r;

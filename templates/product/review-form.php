@@ -9,6 +9,8 @@
  *   $customer_id  int|null
  *   $can_review   bool    false = already reviewed or blocked
  *   $is_logged_in bool
+ *   $allow_guest  bool    "Allow guest reviews" setting (B67, 0.2.53)
+ *   $require_purchase bool "Only buyers can review" setting — guests must sign in
  *
  * Override: copy to your-theme/titancart/product/review-form.php
  *
@@ -20,10 +22,17 @@ $product_id   = (int) ( $product_id   ?? 0 );
 $customer_id  = $customer_id  ?? null;
 $can_review   = (bool) ( $can_review  ?? true );
 $is_logged_in = (bool) ( $is_logged_in ?? is_user_logged_in() );
+$allow_guest      = (bool) ( $allow_guest ?? true );
+$require_purchase = (bool) ( $require_purchase ?? false );
 
 if ( ! $product_id ) {
     return;
 }
+
+// B67 (0.2.53): a signed-out visitor gets the form when guest reviews are on
+// and the store does not restrict reviews to buyers (a purchase can only be
+// matched to an account — CS-Cart asks for sign-in in the same case).
+$is_guest_form = ! $is_logged_in && $allow_guest && ! $require_purchase;
 ?>
 
 <div class="tc-review-form-wrap" id="tc-review-form-wrap">
@@ -32,13 +41,16 @@ if ( ! $product_id ) {
         <?php esc_html_e( 'Write a Review', 'titancart-lite' ); ?>
     </h3>
 
-    <?php if ( ! $is_logged_in ) : ?>
+    <?php if ( ! $is_logged_in && ! $is_guest_form ) : ?>
         <p class="tc-notice tc-notice--info">
             <?php
             printf(
                 wp_kses(
-                    /* translators: %s: login page URL. */
-                    __( 'Please <a href="%s">log in</a> to submit a review.', 'titancart-lite' ),
+                    $require_purchase
+                        /* translators: %s: login page URL. */
+                        ? __( 'Only customers who bought this product can review it — please <a href="%s">log in</a>.', 'titancart-lite' )
+                        /* translators: %s: login page URL. */
+                        : __( 'Please <a href="%s">log in</a> to submit a review.', 'titancart-lite' ),
                     [ 'a' => [ 'href' => [] ] ]
                 ),
                 esc_url( titancart_login_url() )
@@ -59,6 +71,35 @@ if ( ! $product_id ) {
         <form class="tc-review-form js-tc-review-form"
               data-product-id="<?php echo esc_attr( $product_id ); ?>"
               novalidate>
+
+            <?php if ( $is_guest_form ) : ?>
+                <!-- Guest identity (B67): name required, e-mail optional and never shown publicly -->
+                <div class="tc-form-row">
+                    <label for="tc-review-author-name" class="tc-label tc-label--required">
+                        <?php esc_html_e( 'Your Name', 'titancart-lite' ); ?>
+                    </label>
+                    <input type="text"
+                           id="tc-review-author-name"
+                           name="author_name"
+                           class="tc-input"
+                           maxlength="128"
+                           required
+                           autocomplete="name" />
+                </div>
+
+                <div class="tc-form-row">
+                    <label for="tc-review-author-email" class="tc-label">
+                        <?php esc_html_e( 'E-mail', 'titancart-lite' ); ?>
+                        <span class="tc-muted"><?php esc_html_e( '(optional, not shown publicly)', 'titancart-lite' ); ?></span>
+                    </label>
+                    <input type="email"
+                           id="tc-review-author-email"
+                           name="author_email"
+                           class="tc-input"
+                           maxlength="255"
+                           autocomplete="email" />
+                </div>
+            <?php endif; ?>
 
             <!-- Star picker -->
             <fieldset class="tc-review-form__fieldset">

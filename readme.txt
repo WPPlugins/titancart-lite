@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.52
+Stable tag: 0.2.53
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,13 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.53 =
+* Changed: "Allow guest reviews" (Customer Product Reviews settings) now reaches the product page - with it on, a visitor who is not signed in gets the review form with a required name and an optional e-mail (shown only to the merchant); with it off, or while "Only buyers can review" is on, the form asks them to log in. Before, the page always asked for a login whatever the setting said, so "Check for duplicate IP addresses" (guest reviews only) could never apply.
+* Fixed: reviewer names on the product page's Reviews tab - every reviewer printed "Anonymous"; the tab now shows the customer's first name and last initial, or the name a guest gave.
+* Changed: the reviews CSV import keeps the Name and Email columns for a review whose e-mail matches no customer, the WooCommerce importer keeps the comment author for reviews without a matching customer, and the reviews CSV export fills Reviewer Name / Reviewer Email for guest reviews.
+* Fixed: a signed-in account that had no TitanCart customer record yet was treated as a guest when posting a review.
+* Fixed: the reviews CSV import (Tools - Import, type Reviews) looked products up by a column that does not exist, so no row ever imported; it now matches the Product Code column against the product's own code.
 
 = 0.2.52 =
 * Changed: "Enable product reviews" (Customer Product Reviews settings) off now hides the Reviews tab, the review form and the star line on the product page; existing reviews, ratings and the moderation queue are kept. Turning the Customer Product Reviews extension off hides the tab the same way (it used to leave the tab in place with the raw shortcode text where the form should be).

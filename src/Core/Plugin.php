@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 75;
+    public const MIGRATION_LATEST = 76;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3611,7 +3611,36 @@ JS;
                 delete_option( 'rewrite_rules' );
 
                 update_option( 'titancart_migration_version', 75, false );
-                // ⚠️ Adding Migration 76+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ──────────────────────────────────────────────────────────────
+            // Migration 76 (0.2.53, B67): guest reviewer identity.
+            // ──────────────────────────────────────────────────────────────
+            // tc_reviews gains author_name / author_email (nullable) so a
+            // review posted by a signed-out visitor — allowed by the
+            // "Allow guest reviews" setting, which the product page never
+            // honoured before 0.2.53 — carries a name instead of rendering
+            // as "Anonymous" everywhere. Rows from signed-in customers keep
+            // both NULL; readers fall back customer name → author_name →
+            // "Anonymous". Explicit SHOW COLUMNS-guarded ALTERs (Migration
+            // 75 precedent: file-copy upgrades never run dbDelta). No row
+            // is rewritten. Re-entry safe.
+            if ( $migration_version < 76 ) {
+                global $wpdb;
+                $reviews = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'reviews';
+                // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.SchemaChange,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $reviews = prefix . constant; column names are literals from this file; one-time migration DDL.
+                $exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $reviews ) );
+                if ( $exists ) {
+                    if ( ! $wpdb->get_row( "SHOW COLUMNS FROM {$reviews} LIKE 'author_name'" ) ) {
+                        $wpdb->query( "ALTER TABLE {$reviews} ADD COLUMN author_name VARCHAR(128) NULL AFTER customer_id" );
+                    }
+                    if ( ! $wpdb->get_row( "SHOW COLUMNS FROM {$reviews} LIKE 'author_email'" ) ) {
+                        $wpdb->query( "ALTER TABLE {$reviews} ADD COLUMN author_email VARCHAR(255) NULL AFTER author_name" );
+                    }
+                }
+                // phpcs:enable
+                update_option( 'titancart_migration_version', 76, false );
+                // ⚠️ Adding Migration 77+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

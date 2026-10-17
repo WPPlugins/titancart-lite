@@ -1956,8 +1956,12 @@ class ImportService {
 			throw new \RuntimeException( 'Product code and rating (1-5) are required for reviews.' );
 		}
 
+		// tc_products stores the product code in `sku` (Schema.php); this
+		// lookup queried a non-existent `product_code` column since the S512
+		// baseline, so every reviews CSV row failed "Product not found"
+		// (caught by the B67 proof, S531, core 0.2.53).
 		$product_id = (int) $wpdb->get_var(
-			$wpdb->prepare( "SELECT id FROM {$products_table} WHERE product_code = %s LIMIT 1", $product_code )
+			$wpdb->prepare( "SELECT id FROM {$products_table} WHERE sku = %s AND deleted_at IS NULL LIMIT 1", $product_code )
 		);
 		if ( ! $product_id ) {
 			throw new \RuntimeException( esc_html( "Product not found for code: {$product_code}" ) );
@@ -2018,9 +2022,15 @@ class ImportService {
 		// Rule 4 debt acknowledged: rest of ImportService uses raw $wpdb
 		// throughout; full ImportService → titancart_db() migration belongs to a
 		// dedicated future session, not this B10 broken-on-disk pass.
+		// B67 (0.2.53): a row that matched no customer keeps the CSV's Name /
+		// Email as the guest reviewer identity (before, "name" was discarded
+		// and every such review rendered as "Anonymous").
+		$guest_name = $customer_id ? null : ( mb_substr( sanitize_text_field( (string) ( $row['name'] ?? '' ) ), 0, 128 ) ?: null );
 		$wpdb->insert( $reviews_table, [
 			'product_id'    => $product_id,
 			'customer_id'   => $customer_id,
+			'author_name'   => $guest_name,
+			'author_email'  => ( $customer_id || $email === '' ) ? null : $email,
 			'rating'        => $rating,
 			'vendor_rating' => $vendor_rating,
 			'title'         => sanitize_text_field( $row['title'] ?? '' ),

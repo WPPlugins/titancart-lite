@@ -174,11 +174,16 @@ class ReviewsModule {
 
         $can_review = self::$manager->can_review( $product_id, $customer_id, $ip );
 
+        // B67 (0.2.53): the template decides between form / guest form /
+        // sign-in notice from these two settings — before, it gated on login
+        // alone and "Allow guest reviews" never reached the page.
         TemplateLoader::get( 'product/review-form.php', [
-            'product_id'  => $product_id,
-            'customer_id' => $customer_id,
-            'can_review'  => $can_review,
-            'is_logged_in' => is_user_logged_in(),
+            'product_id'       => $product_id,
+            'customer_id'      => $customer_id,
+            'can_review'       => $can_review,
+            'is_logged_in'     => is_user_logged_in(),
+            'allow_guest'      => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_allow_guest', true ),
+            'require_purchase' => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_require_purchase', false ),
         ] );
 
         return (string) ob_get_clean();
@@ -250,6 +255,10 @@ class ReviewsModule {
             'customerId' => $customer_id,
             'isLoggedIn' => is_user_logged_in(),
             'loginUrl'   => titancart_login_url(),
+            // B67 (0.2.53): reviews.js redirects a signed-out submitter to the
+            // login page only when guests are NOT allowed; otherwise the guest
+            // form's name / e-mail fields ride in the payload.
+            'allowGuest' => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_allow_guest', true ),
             // Mirror the server-side reviews_auto_approve setting so reviews.js
             // can pick the right success message ("Thank you" vs "Awaiting
             // moderation") after a successful submission. Default false matches
@@ -268,6 +277,7 @@ class ReviewsModule {
                 'voteRecorded'     => __( 'Thanks for your feedback!',           'titancart-lite' ),
                 'selectRating'     => __( 'Please select a star rating.',        'titancart-lite' ),
                 'writeReview'      => __( 'Please write your review.',           'titancart-lite' ),
+                'enterName'        => __( 'Please enter your name.',             'titancart-lite' ),
                 'stars'            => [
                     1 => __( 'Poor',      'titancart-lite' ),
                     2 => __( 'Fair',      'titancart-lite' ),

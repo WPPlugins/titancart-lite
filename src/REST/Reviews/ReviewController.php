@@ -81,6 +81,10 @@ class ReviewController extends WP_REST_Controller {
                     'rating' => [ 'type' => 'integer', 'required' => true, 'minimum' => 1, 'maximum' => 5 ],
                     'title'  => [ 'type' => 'string',  'default' => '' ],
                     'body'   => [ 'type' => 'string',  'required' => true ],
+                    // B67 (0.2.53): guest identity — required for a signed-out
+                    // submitter, ignored for a signed-in customer (ReviewManager).
+                    'author_name'  => [ 'type' => 'string', 'maxLength' => 128, 'default' => '' ],
+                    'author_email' => [ 'type' => 'string', 'maxLength' => 255, 'default' => '' ],
                 ],
             ],
         ] );
@@ -253,7 +257,9 @@ class ReviewController extends WP_REST_Controller {
      */
     public function create_review( WP_REST_Request $request ): WP_REST_Response {
         $product_id  = (int) $request->get_param( 'id' );
-        $customer    = $this->accounts->get_current_customer();
+        // get_or_create: a signed-in WP user with no tc_customers row yet
+        // (legacy account) must never be treated as a guest (B67 side find).
+        $customer    = $this->accounts->get_or_create_current_customer();
         $customer_id = $customer ? (int) $customer['id'] : null;
         $ip          = titancart_client_ip(); // WP.org R1 🅱2: validated capture.
 
@@ -270,6 +276,8 @@ class ReviewController extends WP_REST_Controller {
                 'vendor_rating' => $request->get_param( 'vendor_rating' ),
                 'title'         => sanitize_text_field( (string) $request->get_param( 'title' ) ),
                 'body'          => (string) $request->get_param( 'body' ),
+                'author_name'   => (string) $request->get_param( 'author_name' ),
+                'author_email'  => (string) $request->get_param( 'author_email' ),
             ],
             $customer_id,
             $ip
@@ -397,7 +405,7 @@ class ReviewController extends WP_REST_Controller {
      */
     public function create_review_flat( WP_REST_Request $request ): WP_REST_Response {
         $product_id  = (int) $request->get_param( 'product_id' );
-        $customer    = $this->accounts->get_current_customer();
+        $customer    = $this->accounts->get_or_create_current_customer();
         $customer_id = $customer ? (int) $customer['id'] : null;
         $ip          = titancart_client_ip(); // WP.org R1 🅱2: validated capture.
 
@@ -434,6 +442,8 @@ class ReviewController extends WP_REST_Controller {
                 'vendor_rating' => $request->get_param( 'vendor_rating' ),
                 'title'         => sanitize_text_field( (string) $request->get_param( 'title' ) ),
                 'body'          => $body,
+                'author_name'   => (string) $request->get_param( 'author_name' ),
+                'author_email'  => (string) $request->get_param( 'author_email' ),
             ],
             $customer_id,
             $ip
@@ -472,7 +482,9 @@ class ReviewController extends WP_REST_Controller {
             'purchase_required'  => 403,
             'already_reviewed'   => 409,
             'invalid_rating',
-            'empty_body'         => 422,
+            'empty_body',
+            'name_required',
+            'invalid_email'      => 422,
             default              => 400,
         };
     }

@@ -10,7 +10,9 @@
  *   reviews_enabled           1 = on (default)
  *   reviews_auto_approve      0 = pending queue (default)
  *   reviews_require_purchase  0 = anyone can review (default)
- *   reviews_allow_guest       1 = guests allowed (default)
+ *   reviews_allow_guest       1 = guests allowed (default) — a guest row stores
+ *                             author_name (required) / author_email (optional,
+ *                             admin-only) since 0.2.53 (B67); customer rows keep both NULL
  *
  * @package TitanCart\Modules\Reviews
  */
@@ -101,6 +103,7 @@ class ReviewManager {
                 r.created_at,
                 COALESCE(c.first_name, '') AS author_first,
                 COALESCE(c.last_name,  '') AS author_last,
+                COALESCE(r.author_name, '') AS author_guest,
                 CASE WHEN r.order_id IS NOT NULL THEN 1 ELSE 0 END AS verified_purchase
              FROM {$db->table('reviews')} r
              LEFT JOIN {$db->table('customers')} c ON c.id = r.customer_id
@@ -112,17 +115,21 @@ class ReviewManager {
             $offset
         );
 
-        // Compose a display name, never exposing emails.
+        // Compose a display name, never exposing emails. Customer name first,
+        // then the guest's own name (B67), then "Anonymous".
         foreach ( $rows as &$row ) {
             $first = trim( $row['author_first'] );
             $last  = trim( $row['author_last'] );
+            $guest = trim( $row['author_guest'] );
             if ( $first || $last ) {
                 // Show first name + last initial for privacy.
                 $row['author_name'] = $first . ( $last ? ' ' . mb_substr( $last, 0, 1 ) . '.' : '' );
+            } elseif ( $guest !== '' ) {
+                $row['author_name'] = $guest;
             } else {
                 $row['author_name'] = __( 'Anonymous', 'titancart-lite' );
             }
-            unset( $row['author_first'], $row['author_last'], $row['ip_address'] );
+            unset( $row['author_first'], $row['author_last'], $row['author_guest'], $row['ip_address'] );
         }
         unset( $row );
 
@@ -244,6 +251,27 @@ class ReviewManager {
             return new \WP_Error( 'empty_body', __( 'Please write a review before submitting.', 'titancart-lite' ) );
         }
 
+        // 5a. Guest identity (B67, 0.2.53). A signed-out reviewer must give a
+        // name — without one every reader would print "Anonymous". E-mail is
+        // optional, kept for the merchant's queue and never rendered on the
+        // storefront. A signed-in customer's row stores NULL for both: the
+        // account's name wins, so nobody can post under another name.
+        $author_name  = null;
+        $author_email = null;
+        if ( ! $customer_id ) {
+            $author_name = mb_substr( sanitize_text_field( (string) ( $data['author_name'] ?? '' ) ), 0, 128 );
+            if ( $author_name === '' ) {
+                return new \WP_Error( 'name_required', __( 'Please enter your name.', 'titancart-lite' ) );
+            }
+            $raw_email = trim( (string) ( $data['author_email'] ?? '' ) );
+            if ( $raw_email !== '' ) {
+                $author_email = sanitize_email( $raw_email );
+                if ( ! is_email( $author_email ) ) {
+                    return new \WP_Error( 'invalid_email', __( 'Please enter a valid e-mail address.', 'titancart-lite' ) );
+                }
+            }
+        }
+
         // 5b. Optional vendor rating (S201 Track B Module B9 composite reviews).
         // vendor_rating is independent of `rating`: customers reviewing a
         // vendor-sold product may optionally rate the seller (1-5 stars).
@@ -289,6 +317,8 @@ class ReviewManager {
             'product_id'    => $product_id,
             'vendor_id'     => null,
             'customer_id'   => $customer_id,
+            'author_name'   => $author_name,
+            'author_email'  => $author_email,
             'order_id'      => $order_id,
             'rating'        => $rating,
             'vendor_rating' => $vendor_rating,
@@ -666,7 +696,8 @@ class ReviewManager {
                 CASE WHEN r.order_id IS NOT NULL THEN 1 ELSE 0 END AS verified_purchase,
                 COALESCE(c.first_name, '') AS author_first,
                 COALESCE(c.last_name,  '') AS author_last,
-                COALESCE(c.email, '')       AS author_email,
+                COALESCE(r.author_name, '') AS author_guest,
+                COALESCE(c.email, r.author_email, '') AS author_email,
                 COALESCE(pt.name, '')       AS product_name
              FROM {$db->table('reviews')} r
              LEFT JOIN {$db->table('customers')} c ON c.id = r.customer_id
@@ -679,8 +710,10 @@ class ReviewManager {
         );
 
         foreach ( $rows as &$row ) {
-            $row['author_name'] = trim( $row['author_first'] . ' ' . $row['author_last'] ) ?: __( 'Anonymous', 'titancart-lite' );
-            unset( $row['author_first'], $row['author_last'] );
+            // Customer name, else the guest's own name (B67), else "Anonymous".
+            $row['author_name'] = trim( $row['author_first'] . ' ' . $row['author_last'] )
+                ?: ( trim( $row['author_guest'] ) ?: __( 'Anonymous', 'titancart-lite' ) );
+            unset( $row['author_first'], $row['author_last'], $row['author_guest'] );
         }
         unset( $row );
 
