@@ -370,16 +370,44 @@ class OrdersModule {
 
         $should_notify = $notify || ( isset( $status_row['notify_customer'] ) && (bool) $status_row['notify_customer'] );
 
-        if ( ! $should_notify ) {
-            return;
-        }
+        // B77 slice 1 (S539, second build): no early return here any more — the
+        // customer's "Notify customer" flag gates ONLY the customer mail below; the
+        // admin copy further down has its own toggle (first build sat behind this
+        // return and never fired for a status whose flag was off — §S539 item 5).
 
         $order = $this->order_manager->get_order( $order_id );
         if ( ! $order ) {
             return;
         }
 
-        $this->mailer->send_status_update( $order, $old_handle );
+        if ( $should_notify ) {
+            $this->mailer->send_status_update( $order, $old_handle );
+        }
+
+        // B77 slice 1 (S539): the ADMIN receiver of "Order status changed to X" —
+        // new in 0.2.60, rendered from the seeded admin template through
+        // TemplateMailer, and OFF until the merchant switches it on (schema default
+        // 0, so no upgrade starts mailing it). Only statuses with a seeded admin
+        // template can send (Mailer::status_template_slug); the rest wait for
+        // slice 2's per-status reseed.
+        $tc_slug = \TitanCart\Modules\Orders\Mailer::status_template_slug( $new_handle );
+        if ( $tc_slug !== null ) {
+            \TitanCart\Services\TemplateMailer::send(
+                'order.status_' . $new_handle,
+                $tc_slug,
+                'admin',
+                \TitanCart\Modules\Orders\Mailer::get_admin_email(),
+                [
+                    'order_id'        => (string) ( $order['order_number'] ?? $order_id ),
+                    'order_status'    => (string) ( $order['status_label'] ?? $new_handle ),
+                    'order_total'     => $this->mailer->format_money( (float) ( $order['total'] ?? 0 ), (string) ( $order['currency'] ?? 'USD' ) ),
+                    'customer_name'   => trim( (string) ( $order['billing_first_name'] ?? '' ) . ' ' . (string) ( $order['billing_last_name'] ?? '' ) ),
+                    'customer_email'  => (string) ( $order['billing_email'] ?? '' ),
+                    'order_url'       => home_url( '/my-account/orders/' . (int) $order_id . '/' ),
+                    'order_admin_url' => admin_url( 'admin.php?page=titancart#/orders/' . (int) $order_id ),
+                ]
+            );
+        }
     }
 
     /**

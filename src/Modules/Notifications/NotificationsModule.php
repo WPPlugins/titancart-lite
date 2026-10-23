@@ -36,6 +36,13 @@ class NotificationsModule {
 		// honouring the Settings → Notifications toggle and the template status.
 		add_action( 'titancart_product_low_stock', [ NotificationManager::class, 'on_product_low_stock' ], 10, 2 );
 
+		// B77 slice 1 (S539): the events that had a hook but no sender — now mailed
+		// through TemplateMailer (toggle + template honoured; the admin receivers
+		// default OFF via the event schema).
+		add_action( 'titancart_customer_registered',     [ NotificationManager::class, 'on_customer_registered' ], 10, 4 );
+		add_action( 'titancart_customer_status_changed', [ NotificationManager::class, 'on_customer_status_changed' ], 10, 3 );
+		add_action( 'titancart_review_created',          [ NotificationManager::class, 'on_review_created' ], 10, 4 );
+
 		// REST surface for the SPA bell.
 		add_action( 'rest_api_init', [ self::class, 'register_routes' ] );
 	}

@@ -29287,6 +29287,10 @@
         var _testTo   = useState(''); var testTo = _testTo[0]; var setTestTo = _testTo[1];
         var _testType = useState('order_confirmation'); var testType = _testType[0]; var setTestType = _testType[1];
         var _testSending = useState(false); var testSending = _testSending[0]; var setTestSending = _testSending[1];
+        /* B77 (S539): "Send test" inside the template editor — sends the edited template with sample values */
+        var _tplTestTo      = useState(''); var tplTestTo = _tplTestTo[0]; var setTplTestTo = _tplTestTo[1];
+        var _tplTestSending = useState(false); var tplTestSending = _tplTestSending[0]; var setTplTestSending = _tplTestSending[1];
+        var _tplTestResult  = useState(null); var tplTestResult = _tplTestResult[0]; var setTplTestResult = _tplTestResult[1];
         var _testResult  = useState(null);  var testResult  = _testResult[0];  var setTestResult  = _testResult[1];
 
         var fs = fieldSty(dark, borderColor);
@@ -29369,10 +29373,26 @@
             setSaved(false);
         }
 
+        /* B77 (S539): the schema's 'default' decides when no row is saved — 0 marks the
+           admin receivers that are new in 0.2.60 (opt-in), mirroring TemplateMailer::event_enabled(). */
+        function eventDefault(eventId, receiver) {
+            for (var g = 0; g < events.length; g++) {
+                var evs = events[g].events || [];
+                for (var i = 0; i < evs.length; i++) {
+                    if (evs[i].id !== eventId) continue;
+                    var d = evs[i]['default'];
+                    if (d === undefined || d === null) return 1;
+                    if (typeof d === 'object') return (d[receiver] === undefined || d[receiver] === null) ? 1 : Number(d[receiver]);
+                    return Number(d);
+                }
+            }
+            return 1;
+        }
         function isEnabled(eventId, receiver) {
             var key = eventId + '|' + receiver + '|email';
             var v = settings[key];
-            return v === undefined || v === null || v === 1 || v === '1' || v === true;
+            if (v === undefined || v === null) return eventDefault(eventId, receiver) === 1;
+            return v === 1 || v === '1' || v === true;
         }
 
         /* ── Save notification settings ── */
@@ -29395,7 +29415,9 @@
         /* ── Open template editor ── */
         function openTplEdit(tpl) {
             apiFetch('/email/templates/' + tpl.id).then(function(full) {
-                setEditing(full);
+                /* B77 (S539): the single-template route has no event/layout — carry them from the list row */
+                setEditing(Object.assign({}, full, { layout: tpl.layout, event_name: tpl.event_name, event_id: tpl.event_id }));
+                setTplTestResult(null);
                 setTplForm({ subject: full.subject||'', body_html: full.body_html||'' });
                 setTplSaved(false);
                 setEditorTab('code');
@@ -29457,11 +29479,25 @@
                         h('h2', { style:{ fontSize:18, fontWeight:700 } }, editing.name || editing.slug)
                     ),
                     h('div', { style:{ display:'flex', gap:S.sm, alignItems:'center' } },
+                        /* B77 (S539): test the EDITED template (saved state) with sample values */
+                        h('input', { type:'email', placeholder:'Send test to\u2026', value:tplTestTo, onChange:function(e){ setTplTestTo(e.target.value); },
+                            style:{ fontSize:12, padding:'6px 10px', border:'1px solid '+borderColor, borderRadius:7, width:200, background:'transparent', color:'inherit' } }),
+                        h(Btn, { onClick:function(){
+                                if (!tplTestTo || tplTestSending) return;
+                                setTplTestSending(true); setTplTestResult(null);
+                                apiFetch('/email/test', { method:'POST', body:{ template_id: editing.id, to: tplTestTo } })
+                                    .then(function(r){ setTplTestSending(false); setTplTestResult(r); })
+                                    .catch(function(e){ setTplTestSending(false); setTplTestResult({ success:false, message:e.message||'Request failed.' }); });
+                            }, disabled:tplTestSending || !tplTestTo, mutedColor:mutedColor, borderColor:borderColor }, tplTestSending ? 'Sending\u2026' : 'Send test'),
+                        tplTestResult && h('span', { style:{ fontSize:12, color: tplTestResult.success ? TC.success : '#DC2626' } }, tplTestResult.success ? '\u2713 Sent' : (tplTestResult.message || 'Failed')),
                         tplSaved && h('span', { style:{ fontSize:12, color:TC.success } }, '\u2713 Saved'),
                         h(Btn, { onClick:function(){ setEditing(null); setTplSaved(false); setEditorTab('code'); }, mutedColor:mutedColor, borderColor:borderColor }, 'Cancel'),
                         h(Btn, { variant:'primary', onClick:saveTpl, disabled:tplSaving, mutedColor:mutedColor, borderColor:borderColor }, tplSaving?'Saving\u2026':'Save Template')
                     )
                 ),
+                /* B77 (S539): built-in layout notice \u2014 the toggle and Disabled work, the body editor does not yet */
+                editing.layout === 'builtin' && h('div', { style:{ fontSize:12, padding:'10px 14px', borderRadius:8, marginBottom:S.lg, background: dark?'rgba(245,158,11,.10)':'#FFFBEB', color: dark?'#FBBF24':'#92400E', border:'1px solid '+(dark?'rgba(245,158,11,.25)':'#FDE68A') } },
+                    'This e-mail is still rendered from TitanCart\u2019s built-in layout in this release. Its Settings \u2192 Notifications toggle and the Disabled status above do apply; changes to the subject and body here are saved but not used yet. "Send test" shows the saved body.'),
 
                 /* ── Subject line (always visible) ── */
                 h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, style:{ marginBottom:S.lg } },
@@ -29646,7 +29682,11 @@
                             filtered.map(function(ev) {
                                 var enabled = isEnabled(ev.id, receiver);
                                 return [
-                                    h('span', { key:ev.id+'_name', style:{ fontSize:13, padding:'10px 0', borderTop:'1px solid '+(dark?'#262626':'#F5F5F5') } }, ev.name),
+                                    h('span', { key:ev.id+'_name', style:{ fontSize:13, padding:'10px 0', borderTop:'1px solid '+(dark?'#262626':'#F5F5F5') } },
+                                        ev.name,
+                                        /* B77 (S539): per-event hint from the schema (e.g. the status flag that also gates customer mail) */
+                                        ev.hint && h('div', { style:{ fontSize:11, color:mutedColor, marginTop:2 } }, ev.hint)
+                                    ),
                                     h('div', { key:ev.id+'_chk', style:{ display:'flex', alignItems:'center', justifyContent:'center', borderTop:'1px solid '+(dark?'#262626':'#F5F5F5'), padding:'10px 0' } },
                                         h(Chk, { checked:enabled, onChange:function(){ toggleEvent(ev.id, receiver); } })
                                     ),
@@ -29707,8 +29747,15 @@
                                 onMouseLeave:function(e){ e.currentTarget.style.background = 'transparent'; },
                                 onClick:function(){ if(tpl.id) openTplEdit(tpl); },
                             },
-                                h('span', { style:{ fontSize:13, fontWeight:400 } }, tpl.name),
+                                h('div', { style:{ display:'flex', flexDirection:'column', gap:2 } },
+                                    h('span', { style:{ fontSize:13, fontWeight:400 } }, tpl.name),
+                                    /* B77 (S539): which Settings → Notifications event sends this template */
+                                    tpl.event_name && h('span', { style:{ fontSize:11, color:mutedColor } }, 'Event: ' + tpl.event_name)
+                                ),
                                 h('div', { style:{ display:'flex', alignItems:'center', gap:S.md } },
+                                    /* B77 (S539): 'builtin' = still rendered from TitanCart's PHP layout — Disabled suppresses it, the body editor does not change it yet */
+                                    tpl.layout === 'builtin' && h('span', { title:'This e-mail is still rendered from the built-in layout. Disabled stops it; edits to the body take effect in a later release.',
+                                        style:{ fontSize:11, fontWeight:600, padding:'2px 8px', borderRadius:5, background: dark?'rgba(245,158,11,.12)':'#FFFBEB', color: dark?'#FBBF24':'#B45309' } }, 'Built-in layout'),
                                     h(StatusDot, { status:tpl.status, onClick:function(e){ e.stopPropagation(); toggleTplStatus(tpl); } })
                                 )
                             );

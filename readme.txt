@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.59
+Stable tag: 0.2.60
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.60 =
+* Changed: Settings - Notifications now does what it shows. Every e-mail TitanCart sends - order placed, order status changes, download links, back in stock, low stock, new account, account activated or deactivated, new review, and (Pro) gift card delivery and returns - is switched on or off by its toggle, and setting a template to Disabled stops that mail. Events that nothing could ever send (group membership, review replies, gift card status changes, shipping errors, password recovery - which WordPress sends itself) have left the page.
+* New: an administrator copy of the order status change e-mails, a new-account notice, account activated and deactivated notices, and a new-review notice, all rendered from the editable admin templates. The administrator copies are off until you switch them on, so an upgrade sends nothing new.
+* Fixed: saving an e-mail template no longer strips its HTML wrapper, and "Send test" on a template now sends that template's edited subject and body with sample values instead of the built-in layout.
+* Changed: the "Site administrator e-mail address" under General Settings - Company is now where admin notifications go (blank = the WordPress admin e-mail); the "(coming soon)" label is gone.
 
 = 0.2.59 =
 * Fixed (Pro): the return deadline shown on the My Account returns page was a day early in stores west of UTC. It now shows the right day, and the return window runs through the end of that day in the store's timezone instead of ending at the hour the order was placed, so a customer who reads the date can rely on it.

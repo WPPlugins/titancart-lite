@@ -113,9 +113,26 @@ class NotificationsController {
             ];
         }
 
-        // Build order status events dynamically
+        // Build order status events dynamically.
+        //
+        // B77 slice 1 (S539): this list is now TRUTHFUL — every event here has a
+        // sender that consults its toggle (TemplateMailer::should_send), and the
+        // events that had no sender anywhere (order.updated, order.shipped,
+        // account.group_*, account.password_recovery — WordPress core's own
+        // mail —, customer.group_requested, giftcard.status_pending/disabled/
+        // used, giftcard.updated, review.reply_added, system.shipping_error)
+        // are gone from the page until a feature exists to send them. Their
+        // template rows stay in the table, hidden by get_templates().
+        //
+        // 'default' => 0 marks an OPT-IN event: with no row saved it is OFF
+        // (TemplateMailer::event_enabled reads this; the SPA's isEnabled() does
+        // too). Used for every ADMIN receiver that is NEW in this release, so an
+        // upgrade never starts mailing an inbox that did not get that mail before.
+        // 'layout' => 'builtin' marks mails still rendered from the PHP layout
+        // (templates/emails/*.php): the toggle and the template's Disabled status
+        // suppress them, the body editor does not change them yet (slice 2).
         $order_events = [
-            [ 'id' => 'order.shipped', 'name' => 'Products were shipped', 'receivers' => ['customer','admin'] ],
+            [ 'id' => 'order.placed', 'name' => 'Order was placed', 'receivers' => ['customer','admin'], 'layout' => 'builtin' ],
         ];
         foreach ( $statuses as $s ) {
             $handle = is_array($s) ? $s['handle'] : $s->handle;
@@ -124,11 +141,14 @@ class NotificationsController {
                 'id'        => 'order.status_' . $handle,
                 'name'      => 'Order status changed to ' . $name,
                 'receivers' => ['customer','admin'],
+                'default'   => [ 'customer' => 1, 'admin' => 0 ],
+                'layout'    => [ 'customer' => 'builtin', 'admin' => 'template' ],
+                'hint'      => 'Customer: sent when the status also has "Notify customer" ticked under Settings → Order Statuses. Admin: new in 0.2.60, off until you switch it on.',
             ];
         }
-        $order_events[] = [ 'id' => 'order.updated', 'name' => 'Order was updated', 'receivers' => ['customer','admin'] ];
+        $order_events[] = [ 'id' => 'order.downloads_ready', 'name' => 'Download links are ready', 'receivers' => ['customer'], 'layout' => 'builtin' ];
 
-        return [
+        $groups = [
             [
                 'group' => 'Orders',
                 'events' => $order_events,
@@ -143,46 +163,45 @@ class NotificationsController {
             [
                 'group' => 'Account',
                 'events' => [
-                    [ 'id' => 'account.activated',         'name' => 'Account was activated',         'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.deactivated',       'name' => 'Account was deactivated',       'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.updated',           'name' => 'Account was updated',           'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.created',           'name' => 'Account was created',           'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.group_activated',   'name' => 'Customer group activation',     'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.group_deactivated', 'name' => 'Customer group deactivation',   'receivers' => ['customer','admin'] ],
-                    [ 'id' => 'account.password_recovery', 'name' => 'Password recovery',             'receivers' => ['customer','admin'] ],
+                    [ 'id' => 'account.created',     'name' => 'Account was created',     'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ] ],
+                    [ 'id' => 'account.activated',   'name' => 'Account was activated',   'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'hint' => 'Sent when an administrator sets a customer\'s status to Active.' ],
+                    [ 'id' => 'account.deactivated', 'name' => 'Account was deactivated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'hint' => 'Sent when an administrator sets a customer\'s status to Disabled or Banned.' ],
                 ],
             ],
             [
                 'group' => 'Customers',
                 'events' => [
-                    [ 'id' => 'customer.group_requested',      'name' => 'Customer group membership requested', 'receivers' => ['admin'] ],
-                    [ 'id' => 'customer.requires_activation',  'name' => 'Account requires activation',         'receivers' => ['admin'] ],
-                ],
-            ],
-            [
-                'group' => 'Gift Cards',
-                'events' => [
-                    [ 'id' => 'giftcard.status_pending',  'name' => 'Gift card status changed to Pending',  'receivers' => ['customer'] ],
-                    [ 'id' => 'giftcard.status_active',   'name' => 'Gift card status changed to Active',   'receivers' => ['customer'] ],
-                    [ 'id' => 'giftcard.status_disabled',  'name' => 'Gift card status changed to Disabled', 'receivers' => ['customer'] ],
-                    [ 'id' => 'giftcard.status_used',     'name' => 'Gift card status changed to Used',     'receivers' => ['customer'] ],
-                    [ 'id' => 'giftcard.updated',         'name' => 'Gift card updated',                    'receivers' => ['customer'] ],
-                ],
-            ],
-            [
-                'group' => 'Reviews',
-                'events' => [
-                    [ 'id' => 'review.reply_added',  'name' => 'New reply was added to review',  'receivers' => ['customer'] ],
-                    [ 'id' => 'review.new_posted',   'name' => 'New review posted',               'receivers' => ['admin'] ],
-                ],
-            ],
-            [
-                'group' => 'System',
-                'events' => [
-                    [ 'id' => 'system.shipping_error', 'name' => 'Realtime shipping errors', 'receivers' => ['admin'] ],
+                    [ 'id' => 'customer.requires_activation', 'name' => 'Account requires activation', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ] ],
                 ],
             ],
         ];
+        if ( class_exists( \TitanCart\Modules\GiftCards\GiftCardsModule::class ) ) {
+            $groups[] = [
+                'group' => 'Gift Cards',
+                'events' => [
+                    [ 'id' => 'giftcard.status_active', 'name' => 'Gift card delivered (card active)', 'receivers' => ['customer'], 'layout' => 'builtin' ],
+                ],
+            ];
+        }
+        if ( class_exists( \TitanCart\Modules\Rma\RmaModule::class ) ) {
+            $groups[] = [
+                'group' => 'Returns',
+                'events' => [
+                    [ 'id' => 'return.requested',        'name' => 'Return was requested',              'receivers' => ['customer','admin'], 'layout' => 'builtin', 'hint' => 'Admin: also needs "Notify admin" under Extensions → RMA.' ],
+                    [ 'id' => 'return.status_approved',  'name' => 'Return status changed to Approved',  'receivers' => ['customer'], 'layout' => 'builtin' ],
+                    [ 'id' => 'return.status_declined',  'name' => 'Return status changed to Declined',  'receivers' => ['customer'], 'layout' => 'builtin' ],
+                    [ 'id' => 'return.status_completed', 'name' => 'Return status changed to Completed', 'receivers' => ['customer'], 'layout' => 'builtin' ],
+                ],
+            ];
+        }
+        $groups[] = [
+            'group' => 'Reviews',
+            'events' => [
+                [ 'id' => 'review.new_posted', 'name' => 'New review posted', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ] ],
+            ],
+        ];
+
+        return $groups;
     }
 
     /* ────────────────────────────────────────────────────────────────────
@@ -271,7 +290,18 @@ class NotificationsController {
             );
         }
 
-        return new \WP_REST_Response( $rows, 200 );
+        // B77 slice 1 (S539): every row carries its event (event_id / event_name) and
+        // layout ('template' = the body is what gets sent; 'builtin' = still the PHP
+        // layout — Disabled suppresses it, the body editor does not change it yet).
+        // Rows whose slug has no sender anywhere are hidden (the DB row stays).
+        $out = [];
+        foreach ( $rows as $row ) {
+            $dec = $this->decorate_template_row( (array) $row );
+            if ( $dec !== null ) {
+                $out[] = $dec;
+            }
+        }
+        return new \WP_REST_Response( $out, 200 );
     }
 
     /* ────────────────────────────────────────────────────────────────────
@@ -296,7 +326,7 @@ class NotificationsController {
 
         $update = [];
         if ( isset( $body['subject'] ) )   $update['subject']   = sanitize_text_field( $body['subject'] );
-        if ( isset( $body['body_html'] ) ) $update['body_html'] = wp_kses_post( $body['body_html'] );
+        if ( isset( $body['body_html'] ) ) $update['body_html'] = wp_kses( (string) $body['body_html'], self::email_allowed_html() ); // B77 (S539): keeps the <html>/<head>/<body> wrapper
         if ( isset( $body['name'] ) )      $update['name']      = sanitize_text_field( $body['name'] );
         if ( isset( $body['status'] ) )    $update['status']    = in_array( $body['status'], ['active','disabled'], true ) ? $body['status'] : 'active';
 
@@ -349,8 +379,9 @@ class NotificationsController {
         $body = $request->get_json_params();
         $type = sanitize_key( $body['type'] ?? '' );
         $to   = sanitize_email( $body['to'] ?? '' );
+        $template_id = (int) ( $body['template_id'] ?? 0 ); // B77 (S539): test of an edited template
 
-        if ( ! $type ) {
+        if ( ! $type && ! $template_id ) {
             return new \WP_REST_Response( [ 'success' => false, 'message' => 'Missing "type" parameter.' ], 400 );
         }
         if ( ! is_email( $to ) ) {
@@ -358,6 +389,21 @@ class NotificationsController {
         }
 
         $mailer = new \TitanCart\Modules\Orders\Mailer();
+        if ( $template_id > 0 ) {
+            // B77 slice 1 (S539): a test of a TEMPLATE sends that template's current
+            // subject + body with sample tokens — before, every test sent one of the
+            // three PHP layouts whatever the merchant had edited.
+            $row = $this->db->getRow( "SELECT slug, receiver FROM {$this->t('email_templates')} WHERE id = ?i", $template_id );
+            if ( ! $row ) {
+                return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template not found.' ], 404 );
+            }
+            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens() );
+            if ( ! $rendered ) {
+                return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template could not be rendered.' ], 500 );
+            }
+            $sent = wp_mail( $to, '[Test] ' . $rendered['subject'], $rendered['html'], $mailer->header_lines() );
+            return new \WP_REST_Response( [ 'success' => (bool) $sent, 'message' => $sent ? 'Test e-mail sent to ' . $to . '.' : 'wp_mail() returned false. Check the server mail log.' ], $sent ? 200 : 500 );
+        }
         $result = $mailer->send_test( $type, $to );
 
         return new \WP_REST_Response( $result, $result['success'] ? 200 : 500 );
@@ -811,5 +857,147 @@ class NotificationsController {
                 'status'    => 'active',
             ]);
         }
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * B77 slice 1 (S539) — the event schema as the single source of truth for
+     * defaults and layouts, and the slug → event map that makes the Templates
+     * tab truthful.
+     * ────────────────────────────────────────────────────────────────────── */
+
+    /** Flattened schema: event_id => [ receivers, default per receiver, layout per receiver ]. Cached per request. */
+    private static ?array $event_index = null;
+
+    private static function event_index(): array {
+        if ( self::$event_index === null ) {
+            $index = [];
+            foreach ( ( new self() )->event_schema() as $group ) {
+                foreach ( $group['events'] ?? [] as $ev ) {
+                    $receivers = (array) ( $ev['receivers'] ?? [] );
+                    $defaults  = [];
+                    $layouts   = [];
+                    foreach ( $receivers as $r ) {
+                        $d = $ev['default'] ?? 1;
+                        $defaults[ $r ] = is_array( $d ) ? (int) ( $d[ $r ] ?? 1 ) : (int) $d;
+                        $l = $ev['layout'] ?? 'template';
+                        $layouts[ $r ]  = is_array( $l ) ? (string) ( $l[ $r ] ?? 'template' ) : (string) $l;
+                    }
+                    $index[ (string) $ev['id'] ] = [ 'receivers' => $receivers, 'default' => $defaults, 'layout' => $layouts, 'name' => (string) ( $ev['name'] ?? $ev['id'] ) ];
+                }
+            }
+            self::$event_index = $index;
+        }
+        return self::$event_index;
+    }
+
+    /**
+     * Default toggle value when no row is saved: 1 unless the schema marks the
+     * event/receiver opt-in (0). Unknown events default to 1 (the pre-S539 rule).
+     */
+    public static function event_default( string $event_id, string $receiver ): int {
+        $ev = self::event_index()[ $event_id ] ?? null;
+        if ( ! $ev ) {
+            return 1;
+        }
+        return (int) ( $ev['default'][ $receiver ] ?? 1 );
+    }
+
+    /**
+     * Template slug + receiver → the event it belongs to. A slug missing here is an
+     * ORPHAN (no sender anywhere) and is hidden from the Templates tab; the row stays.
+     * `null` entries are explicit orphans kept for documentation.
+     */
+    public static function template_event( string $slug, string $receiver ): ?string {
+        $map = [
+            'order_placed'             => 'order.placed',
+            'order_status_paid'        => 'order.status_processing',
+            'order_status_complete'    => 'order.status_completed',
+            'order_status_open'        => 'order.status_pending',
+            'order_status_failed'      => 'order.status_failed',
+            'order_status_cancelled'   => 'order.status_cancelled',
+            'order_status_declined'    => null, // no TitanCart status 'declined'
+            'order_status_backordered' => null, // no TitanCart status 'backordered'
+            'order_shipped'            => null, // no shipment mail yet (slice 3)
+            'order_tracking'           => null, // no shipment mail yet (slice 3)
+            'back_in_stock'            => 'product.back_in_stock',
+            'low_stock'                => 'product.low_stock',
+            'gift_card'                => 'giftcard.status_active',
+            'account_welcome'          => 'account.created',
+            'account_created'          => 'account.created',
+            'account_activation'       => 'account.activated',
+            'account_deactivation'     => 'account.deactivated',
+            'requires_activation'      => 'customer.requires_activation',
+            'new_review'               => 'review.new_posted',
+            'password_recovery'        => null, // WordPress core sends its own
+            'group_activation'         => null,
+            'group_deactivation'       => null,
+            'group_request'            => null,
+            'review_reply'             => null,
+            'promo_coupon'             => null,
+            'loyalty_points'           => null,
+            'shipping_error'           => null,
+        ];
+        $event = $map[ $slug ] ?? null;
+        if ( $event === null ) {
+            return null;
+        }
+        $ev = self::event_index()[ $event ] ?? null;
+        if ( ! $ev || ! in_array( $receiver, $ev['receivers'], true ) ) {
+            return null; // event not offered to this receiver (or module absent on this edition)
+        }
+        return $event;
+    }
+
+    /** Decorate a template row with event_id / event_name / layout; null when orphan. */
+    private function decorate_template_row( array $row ): ?array {
+        $event = self::template_event( (string) $row['slug'], (string) $row['receiver'] );
+        if ( $event === null ) {
+            return null;
+        }
+        $ev = self::event_index()[ $event ];
+        $row['event_id']   = $event;
+        $row['event_name'] = $ev['name'];
+        $row['layout']     = $ev['layout'][ (string) $row['receiver'] ] ?? 'template';
+        return $row;
+    }
+
+    /**
+     * HTML allowed in a saved template body: everything a post may carry PLUS the
+     * document wrapper the seeds use (<!DOCTYPE> survives as text; html / head /
+     * meta / title / style / body). Before S539 wp_kses_post() stripped the wrapper
+     * the first time a template was saved from the SPA (B77 find b).
+     */
+    private static function email_allowed_html(): array {
+        $allowed = wp_kses_allowed_html( 'post' );
+        $allowed['html']   = [ 'lang' => true, 'xmlns' => true ];
+        $allowed['head']   = [];
+        $allowed['meta']   = [ 'charset' => true, 'name' => true, 'content' => true, 'http-equiv' => true ];
+        $allowed['title']  = [];
+        $allowed['style']  = [ 'type' => true ];
+        $allowed['body']   = [ 'style' => true, 'class' => true, 'bgcolor' => true ];
+        $allowed['center'] = [];
+        foreach ( [ 'table', 'tr', 'td', 'th', 'tbody', 'thead' ] as $t ) {
+            $allowed[ $t ] = ( $allowed[ $t ] ?? [] ) + [ 'role' => true, 'cellpadding' => true, 'cellspacing' => true, 'border' => true, 'bgcolor' => true, 'valign' => true, 'align' => true, 'width' => true, 'style' => true ];
+        }
+        return $allowed;
+    }
+
+    /** Sample token values for "Send test" (mirrors the SPA's placeholder preview). */
+    private static function sample_tokens(): array {
+        return [
+            'order_id' => '4821', 'order_status' => 'Processing', 'order_total' => '$149.00',
+            'customer_name' => 'Sarah Mitchell', 'customer_email' => 'sarah@example.com',
+            'billing_address' => '123 Main St, Springfield, IL 62701, US', 'shipping_address' => '123 Main St, Springfield, IL 62701, US',
+            'order_items' => '2 × Wireless Headphones Pro — $149.00',
+            'order_url' => home_url( '/my-account/orders/' ), 'order_admin_url' => admin_url( 'admin.php?page=titancart#/orders' ),
+            'reset_url' => home_url( '/' ), 'product_name' => 'Wireless Headphones Pro', 'product_url' => home_url( '/shop/' ),
+            'product_code' => 'WHP-001', 'stock_amount' => '3', 'tracking_number' => '1Z999AA10123456784',
+            'tracking_url' => 'https://www.ups.com/track?tracknum=1Z999AA10123456784', 'shipping_method' => 'UPS Ground',
+            'gift_card_amount' => '$50.00', 'gift_card_code' => 'GIFT-X7K9-M2PQ', 'group_name' => 'Wholesale',
+            'review_rating' => '5', 'reviewer_name' => 'James Cooper', 'review_text' => 'Absolutely love these headphones!',
+            'reply_text' => 'Thank you for your kind review!', 'discount_amount' => '15%', 'coupon_code' => 'SAVE15NOW',
+            'points_earned' => '142', 'points_balance' => '1,350', 'error_message' => 'USPS API: Rate request timeout.',
+            'customer_admin_url' => admin_url( 'admin.php?page=titancart#/customers' ), 'account_url' => home_url( '/my-account/' ),
+        ];
     }
 }

@@ -118,6 +118,12 @@ class Mailer {
         if ( ! apply_filters( 'titancart_send_new_order_admin_email', true, $order ) ) {
             return;
         }
+        // B77 slice 1 (S539): Settings → Notifications "Order was placed" (admin)
+        // toggle + the "Order Confirmation" admin template's Disabled status are
+        // kill switches for this PHP-layout mail.
+        if ( ! \TitanCart\Services\TemplateMailer::should_send( 'order.placed', 'admin', 'order_placed' ) ) {
+            return;
+        }
 
         // One admin notice per order. An authorised-but-uncaptured order sends
         // it at placement (OrdersModule::on_order_authorized — there is a
@@ -170,6 +176,10 @@ class Mailer {
          * @param string $mode
          */
         if ( ! apply_filters( 'titancart_send_order_authorized_email', true, $order, $mode ) ) {
+            return;
+        }
+        // B77 slice 1 (S539): the authorised variant of the confirmation — same switch.
+        if ( ! \TitanCart\Services\TemplateMailer::should_send( 'order.placed', 'customer', 'order_placed' ) ) {
             return;
         }
 
@@ -244,6 +254,10 @@ class Mailer {
          * @param array $order
          */
         if ( ! apply_filters( 'titancart_send_order_confirmation_email', true, $order ) ) {
+            return;
+        }
+        // B77 slice 1 (S539): "Order was placed" (customer) toggle + template status.
+        if ( ! \TitanCart\Services\TemplateMailer::should_send( 'order.placed', 'customer', 'order_placed' ) ) {
             return;
         }
 
@@ -325,6 +339,13 @@ class Mailer {
          * @param string $old_handle
          */
         if ( ! apply_filters( 'titancart_send_status_update_email', true, $order, $old_handle ) ) {
+            return;
+        }
+        // B77 slice 1 (S539): "Order status changed to X" (customer) toggle — on top
+        // of the status's own "Notify customer" flag, which OrdersModule checks
+        // first — plus the matching template's Disabled status where one exists.
+        $tc_handle = (string) ( $order['status_handle'] ?? '' );
+        if ( $tc_handle !== '' && ! \TitanCart\Services\TemplateMailer::should_send( 'order.status_' . $tc_handle, 'customer', self::status_template_slug( $tc_handle ) ) ) {
             return;
         }
 
@@ -450,6 +471,11 @@ class Mailer {
          * @param bool  $is_resend
          */
         if ( ! apply_filters( 'titancart_send_downloads_ready_email', true, $order, $is_resend ) ) {
+            return false;
+        }
+        // B77 slice 1 (S539): "Download links are ready" (customer) toggle. A manual
+        // resend from the admin order page bypasses the toggle on purpose.
+        if ( ! $is_resend && ! \TitanCart\Services\TemplateMailer::should_send( 'order.downloads_ready', 'customer' ) ) {
             return false;
         }
 
@@ -886,9 +912,32 @@ class Mailer {
      * @return string
      */
     public static function get_admin_email(): string {
+        // B77 slice 1 (S539): Settings → General Settings → Company → "Site
+        // administrator e-mail address" (email_site_admin) is the admin inbox when
+        // set; the WordPress admin e-mail stays the fallback. The field was labelled
+        // "(coming soon)" since S105 — it is wired now.
+        $site_admin = (string) \TitanCart\Services\SettingsService::get( 'company', 'email_site_admin', '' );
+        $default    = ( $site_admin !== '' && is_email( $site_admin ) ) ? $site_admin : (string) get_option( 'admin_email' );
         return (string) apply_filters(
             'titancart_admin_order_notification_email',
-            get_option( 'admin_email' )
+            $default
         );
+    }
+
+    /**
+     * Map an order status handle to the slug of its seeded "Order notification"
+     * template, or null when the seed has none for it. The seeds were named after
+     * CS-Cart's statuses (paid / complete / open …), not TitanCart's handles —
+     * slice 2 of B77 reseeds one per real status. [S539]
+     */
+    public static function status_template_slug( string $handle ): ?string {
+        $map = [
+            'processing' => 'order_status_paid',
+            'completed'  => 'order_status_complete',
+            'pending'    => 'order_status_open',
+            'failed'     => 'order_status_failed',
+            'cancelled'  => 'order_status_cancelled',
+        ];
+        return $map[ $handle ] ?? null;
     }
 }

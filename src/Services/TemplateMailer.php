@@ -115,7 +115,63 @@ class TemplateMailer {
             'email'
         );
 
-        return $val === null || $val === false || (int) $val === 1;
+        if ( $val === null || $val === false ) {
+            // No row saved: the event schema's default decides. 1 for every event
+            // that was mailing before S539; 0 for the admin receivers that are
+            // NEW in 0.2.60 (opt-in, so an upgrade starts no new mail). [B77]
+            return NotificationsController::event_default( $event_id, $receiver ) === 1;
+        }
+        return (int) $val === 1;
+    }
+
+    /**
+     * The template's own Active / Disabled switch, as a kill switch for mails
+     * that are still rendered from the PHP layout (layout 'builtin'). A missing
+     * row means "not disabled" — the built-in mail keeps sending. [B77, S539]
+     */
+    public static function template_enabled( string $slug, string $receiver ): bool {
+        $db     = titancart_db();
+        $status = $db->getField(
+            'SELECT status FROM ' . $db->table( 'email_templates' ) . ' WHERE slug = ?s AND receiver = ?s LIMIT 1',
+            $slug,
+            $receiver === 'admin' ? 'admin' : 'customer'
+        );
+        return ! ( is_string( $status ) && $status === 'disabled' );
+    }
+
+    /**
+     * Gate for a mail the caller renders itself (the PHP-layout senders —
+     * Orders Mailer, RmaMailer, GiftCardManager): the Settings → Notifications
+     * toggle AND, when a template row exists for it, that row's status.
+     *
+     * @param  string      $event_id  e.g. 'order.placed'
+     * @param  string      $receiver  'customer' | 'admin'
+     * @param  string|null $slug      Template slug whose Disabled status also suppresses; null = toggle only.
+     */
+    public static function should_send( string $event_id, string $receiver, ?string $slug = null ): bool {
+        if ( ! self::event_enabled( $event_id, $receiver ) ) {
+            return false;
+        }
+        return $slug === null || self::template_enabled( $slug, $receiver );
+    }
+
+    /**
+     * Render a template row with tokens — subject + body — without sending.
+     * Used by the Templates tab's "Send test" so a test shows the EDITED body
+     * (before S539 every test sent one of the three PHP layouts). [B77]
+     *
+     * @return array{subject:string,html:string}|null  null when no such row.
+     */
+    public static function render( string $slug, string $receiver, array $tokens = [] ): ?array {
+        $tpl = self::load_template( $slug, $receiver === 'admin' ? 'admin' : 'customer' );
+        if ( ! $tpl ) {
+            return null;
+        }
+        $tokens = self::common_tokens() + $tokens;
+        return [
+            'subject' => self::substitute( (string) $tpl['subject'], $tokens, false ),
+            'html'    => self::substitute( (string) $tpl['body_html'], $tokens, true ),
+        ];
     }
 
     /**

@@ -347,6 +347,15 @@ class CustomersController {
         if ( ! empty( $data ) ) {
             $repo->update( $id, $data );
             $mutated = true;
+
+            // B77 slice 1 (S539): an administrator changing the account status is
+            // the "Account was activated / deactivated" event (Settings →
+            // Notifications). Fired only on a real change.
+            $tc_old_status = (string) ( $customer['status'] ?? '' );
+            $tc_new_status = (string) ( $data['status'] ?? $tc_old_status );
+            if ( isset( $data['status'] ) && $tc_new_status !== $tc_old_status ) {
+                do_action( 'titancart_customer_status_changed', $id, $tc_old_status, $tc_new_status );
+            }
         }
 
         // Persist custom field values (contact section only — matches storefront-side surfacing).

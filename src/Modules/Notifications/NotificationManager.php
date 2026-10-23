@@ -318,4 +318,136 @@ class NotificationManager {
 		);
 		return (int) $affected;
 	}
+
+	/* ══════════════════════════════════════════════════════════════════════
+	 * B77 slice 1 (S539) — events that had a hook but no sender. Each one goes
+	 * through Services\TemplateMailer, so the Settings → Notifications toggle
+	 * and the template's status are honoured; the ADMIN receivers default OFF
+	 * (event schema 'default' => 0) so an upgrade starts no new mail.
+	 * ══════════════════════════════════════════════════════════════════════ */
+
+	/** Name + e-mail of a customer row, for tokens. */
+	private static function customer_tokens( int $customer_id ): array {
+		$db  = titancart_db();
+		$row = $db->getRow(
+			'SELECT first_name, last_name, email, status FROM ' . $db->table( 'customers' ) . ' WHERE id = ?i',
+			$customer_id
+		);
+		if ( ! $row ) {
+			return [];
+		}
+		$name = trim( (string) ( $row['first_name'] ?? '' ) . ' ' . (string) ( $row['last_name'] ?? '' ) );
+		return [
+			'customer_name'      => $name !== '' ? $name : (string) ( $row['email'] ?? '' ),
+			'customer_email'     => (string) ( $row['email'] ?? '' ),
+			'customer_status'    => (string) ( $row['status'] ?? '' ),
+			'customer_admin_url' => admin_url( 'admin.php?page=titancart#/customers/' . $customer_id ),
+			'account_url'        => home_url( '/my-account/' ),
+		];
+	}
+
+	/**
+	 * titancart_customer_registered → account.created (customer welcome + admin
+	 * notice) and, when the account still needs activation, customer.requires_activation (admin).
+	 */
+	public static function on_customer_registered( int $customer_id, int $wp_user_id = 0, array $data = [], bool $needs_activation = false ): void {
+		try {
+			$tokens = self::customer_tokens( $customer_id );
+			if ( empty( $tokens['customer_email'] ) ) {
+				return;
+			}
+			$admin = \TitanCart\Modules\Orders\Mailer::get_admin_email();
+			\TitanCart\Services\TemplateMailer::send( 'account.created', 'account_welcome', 'customer', $tokens['customer_email'], $tokens );
+			\TitanCart\Services\TemplateMailer::send( 'account.created', 'account_created', 'admin', $admin, $tokens );
+			if ( $needs_activation ) {
+				\TitanCart\Services\TemplateMailer::send( 'customer.requires_activation', 'requires_activation', 'admin', $admin, $tokens );
+			}
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_customer_registered failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * titancart_customer_status_changed (admin edit) → account.activated when the
+	 * status becomes 'active', account.deactivated when it becomes 'disabled' or 'banned'.
+	 */
+	public static function on_customer_status_changed( int $customer_id, string $old_status, string $new_status ): void {
+		try {
+			if ( $new_status === 'active' ) {
+				$event = 'account.activated';
+				$slug  = 'account_activation';
+			} elseif ( in_array( $new_status, [ 'disabled', 'banned' ], true ) ) {
+				$event = 'account.deactivated';
+				$slug  = 'account_deactivation';
+			} else {
+				return;
+			}
+			$tokens = self::customer_tokens( $customer_id );
+			if ( empty( $tokens['customer_email'] ) ) {
+				return;
+			}
+			\TitanCart\Services\TemplateMailer::send( $event, $slug, 'customer', $tokens['customer_email'], $tokens );
+			\TitanCart\Services\TemplateMailer::send( $event, $slug, 'admin', \TitanCart\Modules\Orders\Mailer::get_admin_email(), $tokens );
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_customer_status_changed failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * titancart_review_created → review.new_posted (admin). Reviewer name falls
+	 * back customer → guest author_name → "Anonymous", like every review reader (S531).
+	 */
+	public static function on_review_created( int $review_id, int $product_id = 0, int $customer_id = 0, string $status = '' ): void {
+		try {
+			$db     = titancart_db();
+			$review = $db->getRow(
+				'SELECT r.rating, r.title, r.body, r.author_name, r.status, c.first_name, c.last_name
+				 FROM ' . $db->table( 'reviews' ) . ' r
+				 LEFT JOIN ' . $db->table( 'customers' ) . ' c ON c.id = r.customer_id
+				 WHERE r.id = ?i',
+				$review_id
+			);
+			if ( ! $review ) {
+				return;
+			}
+			$lang = class_exists( '\TitanCart\Core\I18n' ) ? \TitanCart\Core\I18n::get_default_language() : 'en';
+			$name = (string) $db->getField(
+				'SELECT name FROM ' . $db->table( 'product_translations' ) . ' WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+				$product_id,
+				$lang
+			);
+			if ( $name === '' ) {
+				$name = (string) $db->getField(
+					'SELECT name FROM ' . $db->table( 'product_translations' ) . ' WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+					$product_id,
+					'en'
+				);
+			}
+			$reviewer = trim( (string) ( $review['first_name'] ?? '' ) . ' ' . (string) ( $review['last_name'] ?? '' ) );
+			if ( $reviewer === '' ) {
+				$reviewer = (string) ( $review['author_name'] ?? '' );
+			}
+			if ( $reviewer === '' ) {
+				$reviewer = 'Anonymous';
+			}
+			\TitanCart\Services\TemplateMailer::send(
+				'review.new_posted',
+				'new_review',
+				'admin',
+				\TitanCart\Modules\Orders\Mailer::get_admin_email(),
+				[
+					'product_name'     => $name !== '' ? $name : 'Product #' . $product_id,
+					'product_url'      => home_url( '/product/' . (string) $db->getField( 'SELECT slug FROM ' . $db->table( 'products' ) . ' WHERE id = ?i', $product_id ) . '/' ),
+					'reviewer_name'    => $reviewer,
+					'review_rating'    => (string) (int) ( $review['rating'] ?? 0 ),
+					'review_title'     => (string) ( $review['title'] ?? '' ),
+					'review_text'      => (string) ( $review['body'] ?? '' ),
+					'review_status'    => (string) ( $review['status'] ?? $status ),
+					'review_admin_url' => admin_url( 'admin.php?page=titancart#/reviews' ),
+				]
+			);
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_review_created failed: ' . $e->getMessage() );
+		}
+	}
 }
