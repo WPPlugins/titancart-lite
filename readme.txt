@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.55
+Stable tag: 0.2.56
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.56 =
+* Fixed: the product editor's two Shipping-tab controls now change what is charged. "Free shipping" leaves the product out of the shipping calculation (its price, weight and count no longer feed the rate tables or the carrier quote), and when every item in the cart that requires shipping ships free, every shipping method is offered at $0. "Per-item surcharge" is added per unit to every shipping method the shopper can pick. Before, both were saved and ignored.
+* Fixed: a product with "Requires shipping" unticked (a service, a virtual good) no longer counts towards the price, weight and item-count bands of a rate table when it shares the cart with a physical product.
+* Changed: the installation steps in this readme now point at the store setup checklist on help.titancart.io instead of a first-run step that did not exist.
 
 = 0.2.55 =
 * Changed: TitanCart Lite no longer shows controls for coupon codes it cannot create - the promo-code box on the cart page, the Promotions tile under the dashboard's Quick Actions, the Promotions card in General Settings and the Coupons step of the WooCommerce migration are gone from Lite. Coupon codes are part of Promotions, a Pro feature. Pro stores are unchanged.

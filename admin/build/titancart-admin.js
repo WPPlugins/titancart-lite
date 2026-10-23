@@ -6779,7 +6779,7 @@
                         h(FR, { label:'Free shipping', ctx:edCtx },
                             h('label', { style:{ display:'flex', alignItems:'center', gap:S.sm, fontSize:13, cursor:'pointer', paddingTop:6 } },
                                 h('input', { type:'checkbox', checked:form.free_shipping, onChange:e=>sf('free_shipping',e.target.checked), style:{ accentColor:TC.accent } }),
-                                'This product ships free (overrides all shipping rates)'
+                                'This product ships free — it is left out of the shipping calculation, and when every item in the cart ships free, shipping is $0. Also lists it under the storefront "Free shipping" filter.'
                             )
                         ),
                         h(FR, { label:'Requires shipping', note:'When unchecked, the cart skips the shipping section, picker, and cost for this product. Auto-unchecks when "Digital product" is enabled — re-check this box for vinyl + digital download bundles or any product that is BOTH downloadable AND physically shipped.', ctx:edCtx },

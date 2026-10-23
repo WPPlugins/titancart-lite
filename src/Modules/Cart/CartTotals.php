@@ -208,6 +208,15 @@ class CartTotals {
             // off exactly this array, so the weight windows and by_weight bands
             // depend on this line existing.
             'weight'          => (float) ( $item['weight'] ?? 0 ),
+            // B73 (S535): the three Shipping-tab flags ride the same whitelist for
+            // the same reason — ShippingManager::build_cart_totals() reads them off
+            // this array. The first 0.2.56 build attached them in hydrate_items()
+            // only and they were dropped right here (#947). Defaults = shippable,
+            // not free, no surcharge, so a line that never passed hydration keeps
+            // the pre-S535 figures.
+            'requires_shipping' => (int) ( $item['requires_shipping'] ?? 1 ),
+            'free_shipping'     => (int) ( $item['free_shipping'] ?? 0 ),
+            'shipping_freight'  => (float) ( $item['shipping_freight'] ?? 0 ),
         ];
     }
 

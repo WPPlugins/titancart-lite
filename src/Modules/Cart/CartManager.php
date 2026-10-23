@@ -1434,6 +1434,19 @@ class CartManager {
                 $product['weight']      ?? 0,
                 (string) ( $product['weight_unit'] ?? '' )
             );
+            // ── Shipping flags (B73, S535) ───────────────────────────────────
+            // The product editor's Shipping tab stores these three on tc_products
+            // and ShippingManager::build_cart_totals() reads them off the LINE:
+            //   requires_shipping — 0 = digital / virtual, left out of the shipping
+            //                       calculation entirely (price, weight, count);
+            //   free_shipping     — 1 = left out of the calculation too; when every
+            //                       shippable line is free, every rate is $0;
+            //   shipping_freight  — per-unit surcharge added to every rate.
+            // Before S535 none of the three reached the line, so the two editor
+            // controls were stored and never read (audit B73).
+            $item['requires_shipping'] = (int) ( $product['requires_shipping'] ?? 1 );
+            $item['free_shipping']     = (int) ( $product['free_shipping'] ?? 0 );
+            $item['shipping_freight']  = (float) ( $product['shipping_freight'] ?? 0 );
             // Pick cart thumbnail based on image shape setting (tall → medium/proportional, square → thumbnail/crop).
             $thumb_key = \TitanCart\Modules\Products\ImageService::cart_thumb_size() === 'medium' ? 'thumb' : 'thumbnail';
             $item['image']        = $main_image ? [

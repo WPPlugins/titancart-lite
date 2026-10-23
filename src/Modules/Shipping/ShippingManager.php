@@ -245,15 +245,36 @@ class ShippingManager {
      * Core, realtime and free rows are sorted as a single list, and the public
      * filter is applied last so extensions see all three.
      *
+     * B73 (S535): this is also where the product Shipping-tab flags land, AFTER
+     * core + realtime + free rows are merged and BEFORE the sort and the public
+     * filter — so every row the shopper can pick (and get_cost_for_method(),
+     * which delegates here) carries the same figure:
+     *   - `all_free` (every shippable line ticked Free shipping) → every row $0;
+     *   - otherwise `freight` (Σ per-item surcharge × qty) is added to every row,
+     *     a Free Shipping method included ("regardless of shipping method").
+     * Rows an extension appends through the filter (Gift Cards' mailed-card
+     * charge, Printful) are NOT touched: a free sofa plus a mailed gift card
+     * charges the card fee only, which is right. The realtime carriers quote the
+     * trimmed cart (cart_for_rates) so a free line is left out of the parcel.
+     *
      * @param  array[] $output       Core (zone-based) rate rows, possibly empty.
      * @param  array   $cart
      * @param  array   $address
-     * @param  array   $cart_totals  {subtotal, item_count, total_weight}
+     * @param  array   $cart_totals  {subtotal, item_count, total_weight, freight, all_free}
      * @return array[]
      */
     private function finalize_rates( array $output, array $cart, array $address, array $cart_totals ): array {
-        $output = $this->merge_realtime_rates( $output, $cart, $address, $cart_totals );
+        $output = $this->merge_realtime_rates( $output, $this->cart_for_rates( $cart ), $address, $cart_totals );
         $output = $this->merge_free_rates( $output, $cart_totals );
+
+        $all_free = ! empty( $cart_totals['all_free'] );
+        $freight  = round( (float) ( $cart_totals['freight'] ?? 0 ), 2 );
+        if ( $all_free || $freight > 0 ) {
+            foreach ( $output as &$row ) {
+                $row['cost'] = $all_free ? 0.0 : round( (float) ( $row['cost'] ?? 0 ) + $freight, 2 );
+            }
+            unset( $row );
+        }
 
         usort( $output, static fn( $a, $b ) => ( $a['cost'] ?? 0 ) <=> ( $b['cost'] ?? 0 ) );
 
@@ -792,20 +813,93 @@ class ShippingManager {
      * @return array {subtotal, item_count, total_weight}  total_weight in lb
      */
     private function build_cart_totals( array $cart ): array {
+        // B73 (S535): the three product Shipping-tab flags finally reach the
+        // calculation. Each line is hydrated with requires_shipping /
+        // free_shipping / shipping_freight by CartManager::hydrate_items(); a
+        // line without them (the admin test-rate tool's synthetic lines, a
+        // gift-card line) defaults to shippable, not free, no surcharge — the
+        // pre-S535 figures exactly.
+        //
+        //   requires_shipping = 0 → digital / virtual: left out of price, weight
+        //                           and count (CS-Cart leaves EDPs out the same
+        //                           way; before S535 a $500 download pushed a
+        //                           $10 mug into the $500 by_price band).
+        //   free_shipping     = 1 → left out of price, weight and count too. When
+        //                           EVERY shippable product line is free, the
+        //                           cart is `all_free` and finalize_rates() zeroes
+        //                           every rate — the editor's "ships free" promise.
+        //   shipping_freight      → per-unit surcharge, summed over the counted
+        //                           lines into `freight`; finalize_rates() adds it
+        //                           to every rate ("regardless of shipping method").
+        //
+        // `subtotal` is summed per line (unit_price × quantity) instead of read
+        // from $cart['subtotal'] so an excluded line really leaves the by_price
+        // base; with nothing excluded the two are the same figure (CartManager's
+        // quick_subtotal is that very sum).
         $item_count   = 0;
         $total_weight = 0.0;
+        $subtotal     = 0.0;
+        $freight      = 0.0;
+        $shippable    = 0;
+        $free_lines   = 0;
+        $has_subtotal = false;
 
         foreach ( $cart['items'] ?? [] as $item ) {
-            $qty           = (int) ( $item['quantity'] ?? 1 );
+            $qty = (int) ( $item['quantity'] ?? 1 );
+
+            if ( isset( $item['requires_shipping'] ) && ! (int) $item['requires_shipping'] ) {
+                continue;
+            }
+            $shippable++;
+
+            if ( ! empty( $item['free_shipping'] ) ) {
+                $free_lines++;
+                continue;
+            }
+
             $item_count   += $qty;
             $total_weight += (float) ( $item['weight'] ?? 0 ) * $qty;
+            $freight      += (float) ( $item['shipping_freight'] ?? 0 ) * $qty;
+
+            if ( isset( $item['unit_price'] ) || isset( $item['price'] ) ) {
+                $has_subtotal = true;
+                $subtotal    += (float) ( $item['unit_price'] ?? $item['price'] ?? 0 ) * $qty;
+            }
         }
 
         return [
-            'subtotal'     => (float) ( $cart['subtotal'] ?? 0 ),
+            // A cart whose lines carry no price key (older callers) keeps the
+            // cart-level subtotal; nothing is excluded there anyway.
+            'subtotal'     => $has_subtotal ? $subtotal : (float) ( $cart['subtotal'] ?? 0 ),
             'item_count'   => $item_count,
             'total_weight' => $total_weight,
+            'freight'      => $freight,
+            'all_free'     => $shippable > 0 && $free_lines === $shippable,
         ];
+    }
+
+    /**
+     * The cart with only the lines that take part in the shipping calculation
+     * (shippable, not free) — what the realtime carriers should quote a parcel
+     * for. Same exclusions as build_cart_totals(); kept in one place so the two
+     * cannot drift. [B73, S535]
+     *
+     * @param  array $cart
+     * @return array
+     */
+    private function cart_for_rates( array $cart ): array {
+        $kept = [];
+        foreach ( $cart['items'] ?? [] as $item ) {
+            if ( isset( $item['requires_shipping'] ) && ! (int) $item['requires_shipping'] ) {
+                continue;
+            }
+            if ( ! empty( $item['free_shipping'] ) ) {
+                continue;
+            }
+            $kept[] = $item;
+        }
+        $cart['items'] = $kept;
+        return $cart;
     }
 
     /**
