@@ -1082,26 +1082,36 @@ class StorefrontApiController {
                 // Counts use the shared $scope_join so they reflect the active
                 // category subtree (or all products when on the shop index).
                 // parent_id = 0 excludes variation children (S90 bug class).
-                // ...$scope_args expands to 0 args when no category is active,
+                // ...$av_args expands to 0 args when no category is active,
                 // which matches the variadic getField signature for global counts.
                 $base_select = "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}";
                 $base_where  = " WHERE p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0";
+                // B74 (S536): under Age Verification's "Hide product entirely" the
+                // facet counts leave out what the listing leaves out, so a count
+                // never promises products the visitor cannot see. $av_args =
+                // $scope_args plus the condition's own args, in that order.
+                $av_args = $scope_args;
+                $av_hide = \TitanCart\Extensions\AgeVerificationExtension::hidden_products_condition( 'p' );
+                if ( $av_hide !== null ) {
+                    $base_where .= ' AND ' . $av_hide['sql'];
+                    $av_args     = array_merge( $av_args, $av_hide['args'] );
+                }
 
                 $in_stock = (int) $db->getField(
                     $base_select . $base_where . " AND p.stock_status = 'in_stock'",
-                    ...$scope_args
+                    ...$av_args
                 );
                 $out_stock = (int) $db->getField(
                     $base_select . $base_where . " AND p.stock_status = 'out_of_stock'",
-                    ...$scope_args
+                    ...$av_args
                 );
                 $on_sale = (int) $db->getField(
                     $base_select . $base_where . " AND p.list_price > 0 AND p.list_price > p.price",
-                    ...$scope_args
+                    ...$av_args
                 );
                 $free_ship = (int) $db->getField(
                     $base_select . $base_where . " AND p.free_shipping = 1",
-                    ...$scope_args
+                    ...$av_args
                 );
                 $filters[] = [
                     'key'            => 'availability',
@@ -1120,10 +1130,16 @@ class StorefrontApiController {
 
             // ── Built-in: Free Shipping ──
             if ( $filter_by === 'free_shipping' ) {
+                $fs_args = $scope_args;
+                $fs_where = " WHERE p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0 AND p.free_shipping = 1";
+                $fs_hide  = \TitanCart\Extensions\AgeVerificationExtension::hidden_products_condition( 'p' ); // B74 (S536)
+                if ( $fs_hide !== null ) {
+                    $fs_where .= ' AND ' . $fs_hide['sql'];
+                    $fs_args   = array_merge( $fs_args, $fs_hide['args'] );
+                }
                 $free_count = (int) $db->getField(
-                    "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}
-                     WHERE p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0 AND p.free_shipping = 1",
-                    ...$scope_args
+                    "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}" . $fs_where,
+                    ...$fs_args
                 );
                 $filters[] = [
                     'key'            => 'free_shipping',

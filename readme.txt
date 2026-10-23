@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.56
+Stable tag: 0.2.57
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,10 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.57 =
+* Fixed: Age Verification's "Hide product entirely" now hides. For a visitor who has not verified an age that meets a product's requirement, restricted products are left out of the shop, category, brand and search listings and the filter counts; a direct link still shows the age gate. Before, this option behaved exactly like "Redirect to homepage".
+* Fixed: a product that is age-restricted only through its category now shows the age gate on its product page. Before, the page showed no gate while adding the product to the cart was refused, so a visitor without the site-wide gate had no way to verify.
 
 = 0.2.56 =
 * Fixed: the product editor's two Shipping-tab controls now change what is charged. "Free shipping" leaves the product out of the shipping calculation (its price, weight and count no longer feed the rate tables or the carrier quote), and when every item in the cart that requires shipping ships free, every shipping method is offered at $0. "Per-item surcharge" is added per unit to every shipping method the shopper can pick. Before, both were saved and ignored.

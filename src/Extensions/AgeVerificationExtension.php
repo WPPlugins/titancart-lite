@@ -62,6 +62,91 @@ class AgeVerificationExtension {
 		if ( self::site_wide_enabled() ) {
 			add_action( 'wp_footer', [ self::class, 'render_site_wide_gate' ], 1 );
 		}
+		// B74 (S536): "Hide product entirely" — restricted products a visitor has
+		// not verified for leave every storefront list that runs the store-wide
+		// list seam (shop / category / brand / search pages, /store/products,
+		// search-suggest, related products, vendor storefronts, shared wishlists).
+		// The product page keeps its gate so a direct link can still verify
+		// (CS-Cart redirects to a verify page, never 404s). Redirect / message
+		// leave listings alone, as before.
+		if ( self::deny_action() === 'hide' ) {
+			add_filter( 'titancart_products_list_query', [ self::class, 'hide_restricted_from_lists' ], 20 );
+		}
+	}
+
+	/** The "Action if age not met" setting: redirect (default) · message · hide. */
+	public static function deny_action(): string {
+		$action = (string) SettingsService::get( 'age_verification', 'deny_action', 'redirect' );
+		return in_array( $action, [ 'redirect', 'message', 'hide' ], true ) ? $action : 'redirect';
+	}
+
+	/**
+	 * Is this request a STOREFRONT catalogue read? The hide filter must never
+	 * touch the admin catalogue (wp-admin, the admin REST routes, vendor
+	 * dashboards), WP-CLI or cron. Front-end page loads and the public
+	 * /titancart/v1/store/* routes are the only readers that hide.
+	 */
+	private static function is_storefront_read(): bool {
+		if ( is_admin() || ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
+			return false;
+		}
+		if ( defined( 'REST_REQUEST' ) && REST_REQUEST ) {
+			$route = isset( $GLOBALS['wp']->query_vars['rest_route'] ) ? (string) $GLOBALS['wp']->query_vars['rest_route'] : '';
+			return str_starts_with( $route, '/titancart/v1/store' );
+		}
+		return true;
+	}
+
+	/**
+	 * SQL that excludes products the current visitor is not verified for.
+	 * Mirrors product_age_requirement() exactly: the product's own flag with
+	 * the default-age fallback, OR any restricted (non-deleted) category the
+	 * product is linked to with its own fallback — compared to the cookie's
+	 * verified age (0 when absent). Returns null when nothing should hide.
+	 *
+	 * @param  string $alias  Alias of the products table in the caller's query.
+	 * @return array{sql:string,args:array}|null
+	 */
+	public static function hidden_products_condition( string $alias = 'p' ): ?array {
+		if ( ! self::is_active() || self::deny_action() !== 'hide' || ! self::is_storefront_read() ) {
+			return null;
+		}
+		$db       = titancart_db();
+		$default  = self::default_age_limit();
+		$verified = self::verified_age();
+		$pc       = $db->table( 'product_categories' );
+		$c        = $db->table( 'categories' );
+		$a        = preg_replace( '/[^A-Za-z0-9_]/', '', $alias ) ?: 'p';
+
+		$sql = "NOT ( ( {$a}.age_restricted = 1 AND IF( {$a}.age_limit > 0, {$a}.age_limit, ?i ) > ?i )"
+			. " OR EXISTS ( SELECT 1 FROM {$pc} avpc INNER JOIN {$c} avc ON avc.id = avpc.category_id"
+			. " WHERE avpc.product_id = {$a}.id AND avc.age_restricted = 1 AND avc.deleted_at IS NULL"
+			. " AND IF( avc.age_limit > 0, avc.age_limit, ?i ) > ?i ) )";
+
+		return [ 'sql' => $sql, 'args' => [ $default, $verified, $default, $verified ] ];
+	}
+
+	/**
+	 * Filter: titancart_products_list_query — append the hide condition.
+	 * Follows the seam's lockstep contract (append-only; conditions and args
+	 * in the same order). Hooked only when the action is "hide".
+	 *
+	 * @param  mixed $state
+	 * @return mixed
+	 */
+	public static function hide_restricted_from_lists( $state ) {
+		if ( ! is_array( $state ) ) {
+			return $state;
+		}
+		$cond = self::hidden_products_condition( 'p' );
+		if ( $cond === null ) {
+			return $state;
+		}
+		$state['conditions'][] = $cond['sql'];
+		foreach ( $cond['args'] as $arg ) {
+			$state['args'][] = $arg;
+		}
+		return $state;
 	}
 
 	/** Enabled when the registry toggle is on. No external keys required. */

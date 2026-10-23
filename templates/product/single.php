@@ -282,12 +282,14 @@ if ( $social_buttons_on ) {
 $age_gate_active = false;
 $age_verification_on = \TitanCart\REST\Extensions\ExtensionsController::is_active( 'age-verification' );
 if ( $age_verification_on ) {
-    $is_age_restricted = (int) ( $product['age_restricted'] ?? 0 );
-    if ( $is_age_restricted ) {
-        $age_limit       = (int) ( $product['age_limit'] ?? 0 );
-        if ( $age_limit <= 0 ) {
-            $age_limit   = \TitanCart\Services\SettingsService::int( 'age_verification', 'default_age_limit', 18 );
-        }
+    // B74 fold-in (S536): the EFFECTIVE requirement — the product's own flag OR
+    // any restricted category it sits in, highest limit wins, default-age
+    // fallback on each side. Before this the page read only the product flag,
+    // so a product restricted through its category showed no gate while the
+    // add-to-cart guard (which uses this same resolver) refused it with the
+    // warning — a visitor with no site-wide gate had no way to verify.
+    $age_limit = \TitanCart\Extensions\AgeVerificationExtension::product_age_requirement( (int) ( $product['id'] ?? 0 ) );
+    if ( $age_limit > 0 ) {
         $age_verify_type = \TitanCart\Services\SettingsService::get( 'age_verification', 'verification_type', 'confirm' );
         $age_message     = \TitanCart\Services\SettingsService::get( 'age_verification', 'warning_message', 'This product is age-restricted. You must be at least {age} years old to view or purchase this item.' );
         $age_message     = str_replace( '{age}', $age_limit, $age_message );
