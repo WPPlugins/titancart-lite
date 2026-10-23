@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.60
+Stable tag: 0.2.61
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,10 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.61 =
+* Fixed: the four cards above the admin Products list now count the whole store (or the whole filtered set when a search, status or category filter is on) - before, "In Stock", "Low Stock" and "Inactive" counted only the page on screen beside a store-wide total, and the percentage chips on three of them were fixed text, not measurements. Each card now says what its number is made of instead.
+* Fixed: the Dashboard's Low Stock Alerts list and the low-stock report no longer list products whose inventory is not tracked - those show as Unlimited everywhere else.
 
 = 0.2.60 =
 * Changed: Settings - Notifications now does what it shows. Every e-mail TitanCart sends - order placed, order status changes, download links, back in stock, low stock, new account, account activated or deactivated, new review, and (Pro) gift card delivery and returns - is switched on or off by its toggle, and setting a template to Disabled stops that mail. Events that nothing could ever send (group membership, review replies, gift card status changes, shipping errors, password recovery - which WordPress sends itself) have left the page.

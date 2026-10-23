@@ -280,7 +280,7 @@ class ReportService {
 			        COALESCE(pt.name, '') AS name
 			 FROM {$pfx}products p
 			 LEFT JOIN {$pfx}product_translations pt ON pt.product_id = p.id AND pt.language_code = %s
-			 WHERE p.stock_quantity <= %d AND p.status = 'active' AND p.deleted_at IS NULL
+			 WHERE p.track_inventory = 1 AND p.stock_quantity <= %d AND p.status = 'active' AND p.deleted_at IS NULL /* B78 fold-in (S540): untracked = unlimited, never low (B60 rule) */
 			 ORDER BY p.stock_quantity ASC LIMIT 50",
 			$lang, $threshold
 		), ARRAY_A ) ?? [];

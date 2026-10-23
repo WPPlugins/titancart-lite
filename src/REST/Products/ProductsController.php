@@ -92,6 +92,15 @@ class ProductsController {
         ] );
 
         // Slug availability check — powers the SEO tab's live "already taken" warning.
+        // B78 (S540): store-wide (filtered) counts for the Products-page stat cards.
+        register_rest_route( self::NS, '/' . self::BASE . '/stats', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'get_stats' ],
+                'permission_callback' => [ $this, 'admin_permission' ],
+            ],
+        ] );
+
         register_rest_route( self::NS, '/' . self::BASE . '/check-slug', [
             [
                 'methods'             => WP_REST_Server::READABLE,
@@ -276,6 +285,23 @@ class ProductsController {
             ],
         ] );
     }
+    /**
+     * GET /products/stats — the same filters as get_items() (status, search, ids,
+     * category_id), counted store-wide: total / active / inactive / hidden and the
+     * B60 stock rule (in_stock / low_stock / out_of_stock) + the threshold used.
+     * Before S540 the SPA computed these from the fetched page only (B78).
+     */
+    public function get_stats( WP_REST_Request $request ): WP_REST_Response {
+        $params = [
+            'status'      => sanitize_text_field( $request->get_param( 'status' ) ?? '' ),
+            'search'      => sanitize_text_field( $request->get_param( 'search' ) ?? '' ),
+            'ids'         => array_values( array_filter( array_map( 'intval', explode( ',', (string) ( $request->get_param( 'ids' ) ?? '' ) ) ) ) ),
+            'category_id' => (int) $request->get_param( 'category_id' ),
+        ];
+        $lang = sanitize_text_field( $request->get_param( 'lang' ) ?? 'en' );
+        return new WP_REST_Response( $this->repo->get_stats( $params, $lang ) );
+    }
+
     public function get_items( WP_REST_Request $request ): WP_REST_Response {
         $params = [
             'status'         => sanitize_text_field( $request->get_param( 'status' ) ?? '' ),

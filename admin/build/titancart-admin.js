@@ -2037,8 +2037,11 @@
     }
 
     /* ── PRODUCT LIST — KPI Stat Card (Pulse UI) ──────────────────── */
-    function StatCard({ title, value, trend, icon, positive, dark, cardBg, borderColor, mutedColor }) {
-        var trendColor = positive ? TC.success : TC.error;
+    function StatCard({ title, value, trend, icon, positive, neutral, dark, cardBg, borderColor, mutedColor }) {
+        /* B78 (S540): `neutral` (or positive == null) = a plain sub-label, no arrow — for
+           counts that have no direction, e.g. "85% of 93". An empty trend draws nothing. */
+        var isNeutral  = !!neutral || positive === null || positive === undefined;
+        var trendColor = isNeutral ? mutedColor : (positive ? TC.success : TC.error);
         var trendBg    = positive
             ? (dark ? 'rgba(22,163,74,.08)' : TC.successBg)
             : (dark ? 'rgba(220,38,38,.08)' : TC.errorBg);
@@ -2046,10 +2049,10 @@
             h('div', null,
                 h('div', { style:{ fontSize:13, color:mutedColor, marginBottom:S.sm } }, title),
                 h('div', { style:{ fontSize:22, fontWeight:600, letterSpacing:'-.3px', marginBottom:S.sm } }, value),
-                h('div', { style:{ display:'flex', alignItems:'center', gap:4, fontSize:12, fontWeight:500, color:trendColor } },
-                    positive ? icons.arrowUpRight : icons.arrowDownRight,
+                trend ? h('div', { style:{ display:'flex', alignItems:'center', gap:4, fontSize:12, fontWeight:500, color:trendColor } },
+                    isNeutral ? null : (positive ? icons.arrowUpRight : icons.arrowDownRight),
                     h('span', null, trend)
-                )
+                ) : null
             ),
             h('div', { style:{ width:42, height:42, borderRadius:12, background:dark?'rgba(255,255,255,.05)':'#F5F5F5', display:'flex', alignItems:'center', justifyContent:'center', color:mutedColor } }, icon)
         );
@@ -2568,7 +2571,9 @@
         }, []);
 
         // KPI stats
-        var _stats = useState({ total:0, inStock:0, lowStock:0, inactive:0 }), stats = _stats[0], setStats = _stats[1];
+        // B78 (S540): store-wide (filtered) counts from GET /products/stats — before, the
+        // three derived cards counted the fetched PAGE beside a global total.
+        var _stats = useState({ total:0, active:0, inactive:0, hidden:0, inStock:0, lowStock:0, outOfStock:0, loaded:false }), stats = _stats[0], setStats = _stats[1];
         // B60 (S528): the "Low Stock" colour line — the Catalog "Low stock
         // notification threshold", else 5. Seeded from Config (page load) and
         // replaced by the live value every list response carries, so a threshold
@@ -2600,19 +2605,30 @@
                     setTotal(tot);
                     setTotalPages(pgs);
                     setLoading(false);
-                    // Compute quick stats from the total + current page data
-                    // (B60: same threshold + untracked rule as stockLabel; list
-                    // rows arrive as strings, so compare numbers, never ===0)
+                    // B60: the Low Stock badge threshold travels with every list response.
                     var lowThr = Number(d && d.low_stock_threshold) > 0 ? Number(d.low_stock_threshold) : thr;
                     setThr(lowThr);
-                    var inSt = rows.filter(function(p){ return isUntracked(p) || (Number(p.stock_quantity)||0) > lowThr; }).length;
-                    var lowSt = rows.filter(function(p){ var q = Number(p.stock_quantity)||0; return !isUntracked(p) && q > 0 && q <= lowThr; }).length;
-                    var inact = rows.filter(function(p){ return p.status==='disabled' || p.status==='D'; }).length;
-                    setStats({ total:tot, inStock:inSt, lowStock:lowSt, inactive:inact });
                 });
             }).catch(function(err){
                 console.error('[TitanCart] ProductListPage fetch error:', err);
                 setLoading(false);
+            });
+            // B78 (S540): the stat cards count the WHOLE filtered set, not the page —
+            // same filters as the list (status / search / category), no paging or sort.
+            var sq = new URLSearchParams({ search: search, status: fStatus, category_id: fCat });
+            fetch(baseUrl + '/products/stats' + (baseUrl.indexOf('?') !== -1 ? '&' : '?') + sq, { headers:{ 'X-WP-Nonce': Config.nonce || '' } })
+            .then(function(r){ return r.json(); })
+            .then(function(s){
+                if (!s || typeof s !== 'object') return;
+                setStats({
+                    total:      Number(s.total)||0,        active:   Number(s.active)||0,
+                    inactive:   Number(s.inactive)||0,     hidden:   Number(s.hidden)||0,
+                    inStock:    Number(s.in_stock)||0,     lowStock: Number(s.low_stock)||0,
+                    outOfStock: Number(s.out_of_stock)||0, loaded:   true
+                });
+                if (Number(s.low_stock_threshold) > 0) setThr(Number(s.low_stock_threshold));
+            }).catch(function(err){
+                console.error('[TitanCart] ProductListPage stats fetch error:', err);
             });
         }
         useEffect(load, [page, search, fStatus, fCat, fSort]);
@@ -3182,10 +3198,20 @@
 
             // ── KPI STAT CARDS ──────────────────────────────────────────
             h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:S.lg, marginBottom:S.xl } },
-                h(StatCard, { title:'Total Products', value:String(stats.total), trend:'+5.0%', icon:icons.boxIcon, positive:true, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
-                h(StatCard, { title:'In Stock', value:String(stats.inStock), trend:'+3.5%', icon:icons.shoppingBag, positive:true, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
-                h(StatCard, { title:'Low Stock', value:String(stats.lowStock), trend:'-2.1%', icon:icons.walletIcon, positive:false, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
-                h(StatCard, { title:'Inactive', value:String(stats.inactive), trend:'', icon:icons.products, positive:false, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor })
+                /* B78 (S540): store-wide counts for the current filters; the sub-labels say what
+                   the number is made of. The old chips (+5.0% / +3.5% / -2.1%) were literals. */
+                h(StatCard, { title:'Total Products', value:String(stats.total),
+                    trend: stats.loaded ? (stats.active + ' active · ' + stats.inactive + ' inactive' + (stats.hidden ? ' · ' + stats.hidden + ' hidden' : '')) : '',
+                    neutral:true, icon:icons.boxIcon, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
+                h(StatCard, { title:'In Stock', value:String(stats.inStock),
+                    trend: stats.loaded && stats.total ? (Math.round(stats.inStock / stats.total * 100) + '% of ' + stats.total) : '',
+                    neutral:true, icon:icons.shoppingBag, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
+                h(StatCard, { title:'Low Stock', value:String(stats.lowStock),
+                    trend: stats.loaded ? ('≤ ' + thr + ' in stock · ' + stats.outOfStock + ' out of stock') : '',
+                    neutral:true, icon:icons.walletIcon, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor }),
+                h(StatCard, { title:'Inactive', value:String(stats.inactive),
+                    trend: stats.loaded ? 'disabled' + (stats.hidden ? ' · ' + stats.hidden + ' hidden' : '') : '',
+                    neutral:true, icon:icons.products, dark:dark, cardBg:cardBg, borderColor:borderColor, mutedColor:mutedColor })
             ),
 
             // ── PRODUCT LIST CARD ───────────────────────────────────────

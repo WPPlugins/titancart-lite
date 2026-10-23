@@ -156,7 +156,15 @@ class ProductRepository {
      * @param  string              $lang
      * @return array{ products: array[], params: array }
      */
-    public function get_list( array $params = [], string $lang = 'en' ): array {
+    /**
+     * The list query's WHERE / JOIN / args for a parameter set — shared by
+     * get_list() and get_stats() so the Products-page stat cards count exactly
+     * the set the list shows (same filters, same `titancart_products_list_query`
+     * listeners). Extracted from get_list() in S540 (B78); no behaviour change.
+     *
+     * @return array{params:array,joins:array,conditions:array,args:array,join_sql:string,where:string}
+     */
+    private function build_list_query( array $params, string $lang ): array {
         $params = array_merge( [
             'status'         => 'active',
             'type'           => '',
@@ -366,6 +374,50 @@ class ProductRepository {
 
         $join_sql = implode( ' ', $joins );
         $where    = implode( ' AND ', $conditions );
+        return compact( 'params', 'joins', 'conditions', 'args', 'join_sql', 'where' );
+    }
+
+    /**
+     * Store-wide (filtered) counts for the Products-page stat cards. [B78, S540]
+     *
+     * One query over the SAME set get_list() returns for $params: total, active /
+     * disabled / hidden, and the B60 stock rule — untracked = in stock; tracked and
+     * above the threshold = in stock; tracked and 1..threshold = low; tracked and
+     * ≤ 0 = out of stock. Before S540 the SPA counted the fetched PAGE only.
+     */
+    public function get_stats( array $params = [], string $lang = 'en' ): array {
+        $q   = $this->build_list_query( $params, $lang );
+        $thr = self::low_stock_display_threshold();
+        $row = $this->db->getRow(
+            "SELECT COUNT(DISTINCT p.id) AS total,
+                    COUNT(DISTINCT CASE WHEN p.status = 'active'   THEN p.id END) AS active,
+                    COUNT(DISTINCT CASE WHEN p.status = 'disabled' THEN p.id END) AS inactive,
+                    COUNT(DISTINCT CASE WHEN p.status = 'hidden'   THEN p.id END) AS hidden,
+                    COUNT(DISTINCT CASE WHEN (p.track_inventory = 0 OR p.stock_quantity > ?i) THEN p.id END) AS in_stock,
+                    COUNT(DISTINCT CASE WHEN (p.track_inventory = 1 AND p.stock_quantity > 0 AND p.stock_quantity <= ?i) THEN p.id END) AS low_stock,
+                    COUNT(DISTINCT CASE WHEN (p.track_inventory = 1 AND p.stock_quantity <= 0) THEN p.id END) AS out_of_stock
+             FROM {$this->t_products} p
+             LEFT JOIN {$this->t_trans} pt ON pt.product_id = p.id AND pt.language_code = ?s
+             {$q['join_sql']}
+             WHERE {$q['where']}",
+            ...array_merge( [ $thr, $thr ], $q['args'] )
+        );
+        $int = static fn( $k ) => (int) ( $row[ $k ] ?? 0 );
+        return [
+            'total'               => $int( 'total' ),
+            'active'              => $int( 'active' ),
+            'inactive'            => $int( 'inactive' ),
+            'hidden'              => $int( 'hidden' ),
+            'in_stock'            => $int( 'in_stock' ),
+            'low_stock'           => $int( 'low_stock' ),
+            'out_of_stock'        => $int( 'out_of_stock' ),
+            'low_stock_threshold' => $thr,
+        ];
+    }
+
+    public function get_list( array $params = [], string $lang = 'en' ): array {
+        $q = $this->build_list_query( $params, $lang );
+        [ 'params' => $params, 'joins' => $joins, 'conditions' => $conditions, 'args' => $args, 'join_sql' => $join_sql, 'where' => $where ] = $q;
 
         // Sort.
         $sort_map  = [
