@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.57
+Stable tag: 0.2.58
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.58 =
+* Changed (Pro): the Authorize.net card form at checkout now behaves like the Stripe and Square forms - the card number groups into fours as you type and shows the card brand, expiry is one MM / YY field, and a wrong number, a past expiry or a short security code is flagged under its own field before you place the order instead of after. Card details still go straight from the browser to Authorize.net.
 
 = 0.2.57 =
 * Fixed: Age Verification's "Hide product entirely" now hides. For a visitor who has not verified an age that meets a product's requirement, restricted products are left out of the shop, category, brand and search listings and the filter counts; a direct link still shows the age gate. Before, this option behaved exactly like "Redirect to homepage".
