@@ -7,7 +7,9 @@
  * Available variables:
  *   $product_id   int     tc_products.id
  *   $customer_id  int|null
- *   $can_review   bool    false = already reviewed or blocked
+ *   $can_review   bool    false = this reviewer already has a review on the product
+ *   $own_review_status string|null  that review's status — pending|approved|rejected|spam (B81, 0.2.62)
+ *   $has_purchased bool   false = "Only buyers can review" is on and this customer has no Completed order with the product (B81)
  *   $is_logged_in bool
  *   $allow_guest  bool    "Allow guest reviews" setting (B67, 0.2.53)
  *   $require_purchase bool "Only buyers can review" setting — guests must sign in
@@ -21,6 +23,8 @@ defined( 'ABSPATH' ) || exit;
 $product_id   = (int) ( $product_id   ?? 0 );
 $customer_id  = $customer_id  ?? null;
 $can_review   = (bool) ( $can_review  ?? true );
+$own_review_status = isset( $own_review_status ) ? (string) $own_review_status : null;
+$has_purchased     = (bool) ( $has_purchased ?? true );
 $is_logged_in = (bool) ( $is_logged_in ?? is_user_logged_in() );
 $allow_guest      = (bool) ( $allow_guest ?? true );
 $require_purchase = (bool) ( $require_purchase ?? false );
@@ -59,8 +63,29 @@ $is_guest_form = ! $is_logged_in && $allow_guest && ! $require_purchase;
         </p>
 
     <?php elseif ( ! $can_review ) : ?>
+        <?php
+        // B81 (0.2.62): word the notice from the reviewer's own review status.
+        // A shopper who just posted on a moderated store comes back to a page
+        // whose list shows approved reviews only — "awaiting approval" tells
+        // them what happened; "already submitted" read as a refusal. Rejected
+        // / spam (and a guest matched by IP, who may not be the poster) keep
+        // the neutral sentence — moderation outcomes are the merchant's.
+        if ( $own_review_status === 'pending' ) {
+            $tc_blocked_notice = __( 'Thanks for your review. It is awaiting approval and will appear here once published.', 'titancart-lite' );
+        } elseif ( $own_review_status === 'approved' ) {
+            $tc_blocked_notice = __( 'You have already reviewed this product.', 'titancart-lite' );
+        } else {
+            $tc_blocked_notice = __( 'You have already submitted a review for this product.', 'titancart-lite' );
+        }
+        ?>
         <p class="tc-notice tc-notice--info">
-            <?php esc_html_e( 'You have already submitted a review for this product.', 'titancart-lite' ); ?>
+            <?php echo esc_html( $tc_blocked_notice ); ?>
+        </p>
+
+    <?php elseif ( $require_purchase && ! $has_purchased ) : ?>
+        <?php // B81 ride-along: a signed-in non-buyer used to get the form and a 403 on submit. ?>
+        <p class="tc-notice tc-notice--info">
+            <?php esc_html_e( 'Only customers who bought this product can review it.', 'titancart-lite' ); ?>
         </p>
 
     <?php else : ?>

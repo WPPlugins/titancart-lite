@@ -396,8 +396,14 @@ class NotificationManager {
 	/**
 	 * titancart_review_created → review.new_posted (admin). Reviewer name falls
 	 * back customer → guest author_name → "Anonymous", like every review reader (S531).
+	 *
+	 * $customer_id is NULL for a guest review (ReviewManager::create() passes
+	 * the caller's ?int straight through). It was typed `int` from 0.2.60 to
+	 * 0.2.62, so every guest review threw a TypeError at the call — after the
+	 * row was inserted, before the try/catch below could run — and the shopper
+	 * got an empty 500 while the admin mail never went out (S542, 0.2.63).
 	 */
-	public static function on_review_created( int $review_id, int $product_id = 0, int $customer_id = 0, string $status = '' ): void {
+	public static function on_review_created( int $review_id, int $product_id = 0, ?int $customer_id = null, string $status = '' ): void {
 		try {
 			$db     = titancart_db();
 			$review = $db->getRow(

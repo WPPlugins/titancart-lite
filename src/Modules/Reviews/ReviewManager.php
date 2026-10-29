@@ -386,31 +386,53 @@ class ReviewManager {
      * @return bool
      */
     public function can_review( int $product_id, ?int $customer_id = null, ?string $ip = null ): bool {
+        return $this->get_own_review_status( $product_id, $customer_id, $ip ) === null;
+    }
+
+    /**
+     * Status of the review that blocks this reviewer on this product, or null
+     * when nothing blocks them (B81, 0.2.62).
+     *
+     * The same lookup can_review() has always made — one review per product
+     * per customer_id, or per IP for guests when the IP check is on — but it
+     * keeps the row's status instead of collapsing it to a boolean, so the
+     * storefront form can say "awaiting approval" to a shopper who just
+     * posted instead of "you have already submitted a review". Returns one of
+     * 'pending' | 'approved' | 'rejected' | 'spam' (tc_reviews.status) or null.
+     *
+     * @param  int         $product_id
+     * @param  int|null    $customer_id
+     * @param  string|null $ip
+     * @return string|null
+     */
+    public function get_own_review_status( int $product_id, ?int $customer_id = null, ?string $ip = null ): ?string {
         $db = titancart_db();
 
         if ( $customer_id ) {
-            $exists = $db->getField(
-                "SELECT id FROM {$db->table('reviews')}
-                 WHERE product_id = ?i AND customer_id = ?i LIMIT 1",
+            $status = $db->getField(
+                "SELECT status FROM {$db->table('reviews')}
+                 WHERE product_id = ?i AND customer_id = ?i
+                 ORDER BY id DESC LIMIT 1",
                 $product_id,
                 $customer_id
             );
-            return ! $exists;
+            return $status ? (string) $status : null;
         }
 
         // Guest: check by IP only when the store has enabled IP-based deduplication.
         // Default is off — avoids false 409s in testing environments and for NAT users.
         if ( $ip && (int) $this->setting( 'reviews_ip_check', 0 ) ) {
-            $exists = $db->getField(
-                "SELECT id FROM {$db->table('reviews')}
-                 WHERE product_id = ?i AND customer_id IS NULL AND ip_address = ?s LIMIT 1",
+            $status = $db->getField(
+                "SELECT status FROM {$db->table('reviews')}
+                 WHERE product_id = ?i AND customer_id IS NULL AND ip_address = ?s
+                 ORDER BY id DESC LIMIT 1",
                 $product_id,
                 $ip
             );
-            return ! $exists;
+            return $status ? (string) $status : null;
         }
 
-        return true;
+        return null;
     }
 
     /**

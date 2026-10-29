@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.61
+Stable tag: 0.2.63
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,13 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.63 =
+* Fixed: a review posted by a shopper who was not signed in failed with a server error after it had been saved: the review reached the Pending list but the shopper saw an error instead of the confirmation, and the "New product review" e-mail to the store administrator was not sent. Affected 0.2.60 through 0.2.62.
+
+= 0.2.62 =
+* Fixed: after posting a review on a store that moderates reviews, coming back to the product page said "You have already submitted a review for this product." as if the review had been refused. The page now says the review is awaiting approval while it is pending and "You have already reviewed this product." once it is published, and the message shown right after submitting says the same.
+* Changed: with "Only buyers can review" on, a signed-in customer who has no completed order for the product now sees "Only customers who bought this product can review it." in place of the form, instead of the form and a refusal on submit.
 
 = 0.2.61 =
 * Fixed: the four cards above the admin Products list now count the whole store (or the whole filtered set when a search, status or category filter is on) - before, "In Stock", "Low Stock" and "Inactive" counted only the page on screen beside a store-wide total, and the percentage chips on three of them were fixed text, not measurements. Each card now says what its number is made of instead.

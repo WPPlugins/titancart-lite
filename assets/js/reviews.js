@@ -283,7 +283,7 @@
 
                     const successMsg = cfg.autoApprove
                         ? ( i18n.submitted    || 'Thank you for your review!' )
-                        : ( i18n.pendingNote  || 'Your review is awaiting moderation.' );
+                        : ( i18n.pendingNote  || 'Thanks for your review. It is awaiting approval and will appear here once published.' );
 
                     if ( notice ) {
                         showNotice( notice, successMsg, 'success' );

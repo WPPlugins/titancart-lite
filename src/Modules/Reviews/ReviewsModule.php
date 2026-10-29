@@ -182,18 +182,34 @@ class ReviewsModule {
         $customer_id = $customer ? (int) $customer['id'] : null;
         $ip          = titancart_client_ip(); // WP.org R1 🅱2: validated capture (was sanitize_text_field, which is not IP validation).
 
-        $can_review = self::$manager->can_review( $product_id, $customer_id, $ip );
+        // B81 (0.2.62): the status of the reviewer's own review (pending /
+        // approved / rejected / spam) or null — the template words the
+        // "already reviewed" notice from it instead of a bare boolean, so a
+        // shopper who just posted reads "awaiting approval" on the next
+        // visit, not "you have already submitted a review".
+        $own_review_status = self::$manager->get_own_review_status( $product_id, $customer_id, $ip );
+        $can_review        = ( $own_review_status === null );
+
+        // B81 ride-along: "Only buyers can review" used to show the form to a
+        // signed-in non-buyer and refuse at submit (403 purchase_required);
+        // the template now shows the buyer-only notice up front instead.
+        $require_purchase = \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_require_purchase', false );
+        $has_purchased    = ( $require_purchase && $customer_id )
+            ? self::$manager->has_purchased( $product_id, $customer_id )
+            : true;
 
         // B67 (0.2.53): the template decides between form / guest form /
         // sign-in notice from these two settings — before, it gated on login
         // alone and "Allow guest reviews" never reached the page.
         TemplateLoader::get( 'product/review-form.php', [
-            'product_id'       => $product_id,
-            'customer_id'      => $customer_id,
-            'can_review'       => $can_review,
-            'is_logged_in'     => is_user_logged_in(),
-            'allow_guest'      => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_allow_guest', true ),
-            'require_purchase' => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_require_purchase', false ),
+            'product_id'        => $product_id,
+            'customer_id'       => $customer_id,
+            'can_review'        => $can_review,
+            'own_review_status' => $own_review_status,
+            'has_purchased'     => $has_purchased,
+            'is_logged_in'      => is_user_logged_in(),
+            'allow_guest'       => \TitanCart\Services\SettingsService::bool( 'reviews', 'reviews_allow_guest', true ),
+            'require_purchase'  => $require_purchase,
         ] );
 
         return (string) ob_get_clean();
@@ -279,7 +295,9 @@ class ReviewsModule {
             'i18n'       => [
                 'submitting'       => __( 'Submitting…',                        'titancart-lite' ),
                 'submitted'        => __( 'Thank you for your review!',          'titancart-lite' ),
-                'pendingNote'      => __( 'Your review is awaiting moderation.', 'titancart-lite' ),
+                // B81 (0.2.62): the same sentence review-form.php prints on the
+                // next visit while the review is pending — flash and page agree.
+                'pendingNote'      => __( 'Thanks for your review. It is awaiting approval and will appear here once published.', 'titancart-lite' ),
                 'errorGeneric'     => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
                 'recaptcha'        => __( 'Please complete the reCAPTCHA.',          'titancart-lite' ),
                 'loginRequired'    => __( 'Please log in to leave a review.',    'titancart-lite' ),
