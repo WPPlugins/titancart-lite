@@ -6,7 +6,8 @@
  * user types (debounced 250ms, min 2 chars). Renders a dropdown below the
  * search input with product thumbnails, names, and prices.
  *
- * Reads API URL from `titancartConfig.apiUrl` (already localised by StorefrontModule).
+ * Reads the API URL and the search page URL from `titancartConfig`
+ * (`apiUrl`, `searchUrl` — localised by StorefrontModule).
  *
  * @package TitanCart
  */
@@ -17,6 +18,8 @@
     var apiUrl = (cfg.apiUrl || '/wp-json/titancart/v1') + '/store/search-suggest';
     var symbol = cfg.symbol || '$';
     var minLen = parseInt(cfg.searchMinLength, 10) || 2;
+    // S546: home_url('/search/') from PHP — location.origin dropped the WordPress sub-folder.
+    var searchUrl = cfg.searchUrl || (window.location.origin + '/search/');
 
     // ── Helpers ──────────────────────────────────────────────────────────
 
@@ -84,7 +87,7 @@
         });
 
         // "View all results" link
-        html += '<a href="' + esc(window.location.origin + '/search/?q=' + encodeURIComponent(query)) + '" class="tc-suggest__viewall">';
+        html += '<a href="' + esc(searchUrl + '?q=' + encodeURIComponent(query)) + '" class="tc-suggest__viewall">';
         html += 'View all results <i class="bi bi-arrow-right"></i>';
         html += '</a>';
 

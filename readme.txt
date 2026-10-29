@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.66
+Stable tag: 0.2.67
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.67 =
+* Fixed: every TitanCart page (shop, product, cart, checkout, account, search) told WordPress it was the blog index — the page carried the "blog" body class, and on a store whose homepage shows the latest posts, themes showed the blog header and SEO plugins printed the homepage title on every product page. TitanCart pages are now plain pages to WordPress.
+* Fixed: the "View all results" link in the search suggestions dropdown pointed at the site root; it now uses the store's search page, so it works when WordPress is installed in a sub-folder.
+* Fixed: product, attribute and order-item names read by the order confirmation page, the printable invoice, the CSV import / export and the API always used English; they now follow the store's language (WPML, Polylang or the WordPress site language, limited to the languages set up under Settings → Languages).
 
 = 0.2.66 =
 * Added: back-in-stock e-mails go out by themselves. When a product that shoppers signed up for comes back into stock — through the product editor, Bulk Edit, a CSV import, a returned order or an order edit — the people on its Waitlist tab receive the "Back in Stock Notification" e-mail, oldest sign-ups first. Two new settings under Settings → General Settings → Catalog: "Notify the waitlist automatically" (on) and "Back-in-stock e-mails per restock" (match the quantity restocked, at least 10). Notify All on the Waitlist tab still e-mails everyone waiting.

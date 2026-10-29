@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.66
+ * Version:     0.2.67
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.66' );
+define( 'TITANCART_VERSION',     '0.2.67' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -386,6 +386,34 @@ if ( ! function_exists( 'titancart_log' ) ) {
         if ( ( defined( 'WP_DEBUG' ) && WP_DEBUG ) || ( defined( 'TITANCART_LOG' ) && TITANCART_LOG ) ) {
             error_log( $message ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- the plugin's single, debug-gated logging seam; every call site routes through here and is silent unless WP_DEBUG or TITANCART_LOG is on.
         }
+    }
+}
+
+if ( ! function_exists( 'titancart_get_current_language' ) ) {
+    /**
+     * Language code for the current request, limited to the store's ACTIVE
+     * languages (Settings → Languages).
+     *
+     * Resolution (Core\I18n): WPML → Polylang → the WordPress locale with its
+     * region stripped (`de_DE` → `de`). A code the store has no active row for
+     * falls back to the store default (`en` when the table is empty). Callers
+     * run direct `WHERE language_code = ?` reads with no fallback of their own
+     * (feature names, order items, CSV import / export, the API module), so
+     * this never hands back a code with no rows behind it — on a store with one
+     * language it is exactly the default, as every caller assumed before.
+     *
+     * Defined S546: every caller had guarded with function_exists() and fallen
+     * back to 'en' since the storefront was written (S521 leftover).
+     */
+    function titancart_get_current_language(): string {
+        $code   = \TitanCart\Core\I18n::get_current_language();
+        $active = array_column( \TitanCart\Core\I18n::get_languages(), 'code' );
+
+        if ( ! in_array( $code, $active, true ) ) {
+            $code = \TitanCart\Core\I18n::get_default_language();
+        }
+
+        return $code;
     }
 }
 

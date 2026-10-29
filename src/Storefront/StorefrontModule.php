@@ -64,6 +64,24 @@ class StorefrontModule {
         // already handling ?s= itself for product filtering.
         add_filter( 'request', [ self::class, 'strip_wp_search_var' ] );
 
+        // Every TitanCart route is a bare custom query var (`index.php?tc_cart=1`),
+        // so WP_Query::parse_query() recognises nothing and marks the main query
+        // is_home — the "latest posts" flag. Live before S546: <body class="blog">
+        // on every cart / shop / product page of both demo stores (static homepage);
+        // on a store whose homepage is "Your latest posts" is_front_page() is true
+        // as well, so themes print the blog header and SEO plugins the homepage
+        // title + canonical on every product page.
+        //
+        // Cleared on `wp` — AFTER WP::handle_404(), never at parse_query: handle_404
+        // 404s any main query with no posts unless is_home() (or is_search() …) is
+        // true. A TitanCart route fetches the latest posts it never shows, so on a
+        // store with NO published post the first 0.2.67 build (flag cleared at
+        // parse_query) turned every cart / shop / product page into an HTTP 404 —
+        // demoxpert, live, while Lite (one post) stayed 200. `wp` fires right after
+        // handle_404 and before every reader that matters (body_class,
+        // is_front_page(), SEO plugins at wp_head, the theme).
+        add_action( 'wp', [ self::class, 'clear_home_flag' ] );
+
         // ── Register nav menu locations (Appearance → Menus) ─────────────────
         // Registered on 'init', NOT 'after_setup_theme' (S468): translating the
         // location labels before init trips WP 6.7's just-in-time textdomain
@@ -145,6 +163,33 @@ class StorefrontModule {
         add_rewrite_rule( '^my-account/?$',              'index.php?tc_account=1',       'top' );
         add_rewrite_rule( '^my-account/([a-z\-]+)/?$',   'index.php?tc_account=1&tc_account_section=$matches[1]', 'top' );
         add_rewrite_rule( '^search/?$',                  'index.php?tc_search=1',        'top' );
+    }
+
+    /**
+     * Query vars that resolve to a TitanCart template: the maybe_load_template()
+     * map plus the two printable documents served on template_redirect.
+     */
+    private const ROUTE_QUERY_VARS = [
+        'tc_shop', 'tc_category', 'tc_tag', 'tc_brand', 'tc_brands', 'tc_product',
+        'tc_cart', 'tc_checkout', 'tc_order_received', 'tc_order_invoice',
+        'tc_order_packing_slip', 'tc_account', 'tc_search',
+    ];
+
+    /**
+     * `wp` action: a TitanCart route is a page, not the blog index (S546).
+     * Runs after WP::handle_404() — see the comment at the hook.
+     */
+    public static function clear_home_flag(): void {
+        global $wp_query;
+        if ( ! $wp_query instanceof \WP_Query || ! $wp_query->is_home || $wp_query->is_404 ) {
+            return;
+        }
+        foreach ( self::ROUTE_QUERY_VARS as $var ) {
+            if ( $wp_query->get( $var ) ) {
+                $wp_query->is_home = false;
+                return;
+            }
+        }
     }
 
     public static function register_extra_query_vars( array $vars ): array {
@@ -2826,6 +2871,7 @@ JS;
             'cartUrl'              => home_url( '/cart/' ),
             'checkoutUrl'          => home_url( '/checkout/' ),
             'accountUrl'           => home_url( '/my-account/' ),
+            'searchUrl'            => home_url( '/search/' ),
             'enableQuickView'      => SettingsService::bool( 'appearance', 'enable_quick_view', true ),
             'searchMinLength'      => SettingsService::int( 'appearance', 'search_min_length', 1 ),
             'allowShoppingGuest'   => SettingsService::get( 'checkout', 'allow_shopping_unlogged', 'allow' ),
