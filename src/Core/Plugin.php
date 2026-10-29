@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 76;
+    public const MIGRATION_LATEST = 77;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3640,7 +3640,30 @@ JS;
                 }
                 // phpcs:enable
                 update_option( 'titancart_migration_version', 76, false );
-                // ⚠️ Adding Migration 77+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 77 (0.2.64, B79): order e-mail templates per status.
+            // ─────────────────────────────────────────────────────────────
+            // Every order mail now renders its row in tc_email_templates. The
+            // seeded status rows were named after CS-Cart's statuses (paid /
+            // complete / open …); the five that map are RENAMED to the TitanCart
+            // handle (the row keeps its id, status and any edit), rows whose body
+            // is still the old seed get the new seed, missing rows (on_hold,
+            // refunded, the generic pair, the authorised / payment-review and
+            // downloads variants) are inserted. A customised body is never
+            // rewritten. An empty table is left to the lazy seeder. Re-entry safe;
+            // the controller holds the logic because it owns the seeds.
+            if ( $migration_version < 77 ) {
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m77 = ( new \TitanCart\REST\Settings\NotificationsController() )->migrate_order_templates();
+                    titancart_log( sprintf(
+                        '[TitanCart] Migration 77: order e-mail templates — %d renamed, %d replaced (untouched seeds), %d inserted, %d kept (customised).',
+                        $tc_m77['renamed'], $tc_m77['replaced'], $tc_m77['inserted'], $tc_m77['kept']
+                    ) );
+                }
+                update_option( 'titancart_migration_version', 77, false );
+                // ⚠️ Adding Migration 78+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

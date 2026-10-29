@@ -385,29 +385,11 @@ class OrdersModule {
         }
 
         // B77 slice 1 (S539): the ADMIN receiver of "Order status changed to X" —
-        // new in 0.2.60, rendered from the seeded admin template through
-        // TemplateMailer, and OFF until the merchant switches it on (schema default
-        // 0, so no upgrade starts mailing it). Only statuses with a seeded admin
-        // template can send (Mailer::status_template_slug); the rest wait for
-        // slice 2's per-status reseed.
-        $tc_slug = \TitanCart\Modules\Orders\Mailer::status_template_slug( $new_handle );
-        if ( $tc_slug !== null ) {
-            \TitanCart\Services\TemplateMailer::send(
-                'order.status_' . $new_handle,
-                $tc_slug,
-                'admin',
-                \TitanCart\Modules\Orders\Mailer::get_admin_email(),
-                [
-                    'order_id'        => (string) ( $order['order_number'] ?? $order_id ),
-                    'order_status'    => (string) ( $order['status_label'] ?? $new_handle ),
-                    'order_total'     => $this->mailer->format_money( (float) ( $order['total'] ?? 0 ), (string) ( $order['currency'] ?? 'USD' ) ),
-                    'customer_name'   => trim( (string) ( $order['billing_first_name'] ?? '' ) . ' ' . (string) ( $order['billing_last_name'] ?? '' ) ),
-                    'customer_email'  => (string) ( $order['billing_email'] ?? '' ),
-                    'order_url'       => home_url( '/my-account/orders/' . (int) $order_id . '/' ),
-                    'order_admin_url' => admin_url( 'admin.php?page=titancart#/orders/' . (int) $order_id ),
-                ]
-            );
-        }
+        // new in 0.2.60, OFF until the merchant switches it on (schema default 0,
+        // so no upgrade starts mailing it). B79 (S543): every status reaches it —
+        // its own admin template row or the generic one — with the full order
+        // token set (Mailer::send_status_update_admin).
+        $this->mailer->send_status_update_admin( $order, $old_handle );
     }
 
     /**

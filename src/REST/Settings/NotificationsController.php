@@ -128,11 +128,15 @@ class NotificationsController {
         // (TemplateMailer::event_enabled reads this; the SPA's isEnabled() does
         // too). Used for every ADMIN receiver that is NEW in this release, so an
         // upgrade never starts mailing an inbox that did not get that mail before.
-        // 'layout' => 'builtin' marks mails still rendered from the PHP layout
+        // 'layout' => 'builtin' marks a mail still rendered from a PHP layout
         // (templates/emails/*.php): the toggle and the template's Disabled status
-        // suppress them, the body editor does not change them yet (slice 2).
+        // suppress it, the body editor does not change it. Since B79 (S543) every
+        // ORDER mail is rendered from its template row (Orders\Mailer), so the
+        // Orders group carries no built-in rows any more; the Gift Cards and
+        // Returns groups still do (slice 3, B80).
         $order_events = [
-            [ 'id' => 'order.placed', 'name' => 'Order was placed', 'receivers' => ['customer','admin'], 'layout' => 'builtin' ],
+            [ 'id' => 'order.placed', 'name' => 'Order was placed', 'receivers' => ['customer','admin'],
+              'hint' => 'Customer: the "Order Confirmation" template, or "Order Received" / "Payment Under Review" while a card payment is only authorised. Admin: the "New Order Notification" template.' ],
         ];
         foreach ( $statuses as $s ) {
             $handle = is_array($s) ? $s['handle'] : $s->handle;
@@ -142,11 +146,11 @@ class NotificationsController {
                 'name'      => 'Order status changed to ' . $name,
                 'receivers' => ['customer','admin'],
                 'default'   => [ 'customer' => 1, 'admin' => 0 ],
-                'layout'    => [ 'customer' => 'builtin', 'admin' => 'template' ],
-                'hint'      => 'Customer: sent when the status also has "Notify customer" ticked under Settings → Order Statuses. Admin: new in 0.2.60, off until you switch it on.',
+                'hint'      => 'Customer: sent when the status also has "Notify customer" ticked under Settings → Order Statuses. Admin: off until you switch it on. A status without a template of its own uses "Order status changed: other statuses".',
             ];
         }
-        $order_events[] = [ 'id' => 'order.downloads_ready', 'name' => 'Download links are ready', 'receivers' => ['customer'], 'layout' => 'builtin' ];
+        $order_events[] = [ 'id' => 'order.downloads_ready', 'name' => 'Download links are ready', 'receivers' => ['customer'],
+            'hint' => 'Sent when download links are issued after the confirmation already went out. A resend from the order page uses the "Download links resent" template and ignores this switch.' ];
 
         $groups = [
             [
@@ -326,7 +330,7 @@ class NotificationsController {
 
         $update = [];
         if ( isset( $body['subject'] ) )   $update['subject']   = sanitize_text_field( $body['subject'] );
-        if ( isset( $body['body_html'] ) ) $update['body_html'] = wp_kses( (string) $body['body_html'], self::email_allowed_html() ); // B77 (S539): keeps the <html>/<head>/<body> wrapper
+        if ( isset( $body['body_html'] ) ) $update['body_html'] = self::clean_body_html( (string) $body['body_html'] ); // B77 (S539): keeps the <html>/<head>/<body> wrapper; B79 (S543): and the DOCTYPE
         if ( isset( $body['name'] ) )      $update['name']      = sanitize_text_field( $body['name'] );
         if ( isset( $body['status'] ) )    $update['status']    = in_array( $body['status'], ['active','disabled'], true ) ? $body['status'] : 'active';
 
@@ -397,7 +401,8 @@ class NotificationsController {
             if ( ! $row ) {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template not found.' ], 404 );
             }
-            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens() );
+            // B79 (S543): the order tokens carry HTML (items table, addresses …) — pass the raw keys.
+            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens( $to ), \TitanCart\Modules\Orders\Mailer::RAW_TOKENS, [ 'payment_instructions' ] );
             if ( ! $rendered ) {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template could not be rendered.' ], 500 );
             }
@@ -409,8 +414,38 @@ class NotificationsController {
         return new \WP_REST_Response( $result, $result['success'] ? 200 : 500 );
     }
 
+    /**
+     * Sanitise a saved template body. wp_kses() with the e-mail allow-list keeps
+     * the <html>/<head>/<body> wrapper (B77) but drops `<!DOCTYPE html>` — an
+     * unknown "tag" to kses — so a body that still starts with <html> gets the
+     * DOCTYPE back (B79, S543; the S539 residual). A DOCTYPE kses turned into
+     * text is removed first so it is not doubled.
+     */
+    public static function clean_body_html( string $html ): string {
+        // kses runs every style="" through safecss_filter_attr(), which drops any
+        // declaration whose value still contains one of `( & = }` after its url() /
+        // gradient / calc() passes — so `background:{accent_color}` (the order seeds'
+        // header and button) and `color:{accent_color}` vanished on the first save,
+        // leaving white text on white (§S543 item 9 find). Allow a declaration whose
+        // value is exactly one `{token}` (a hex at send time). The same rule is why the
+        // seeds use a hex box-shadow, not rgba(): a parenthesis would drop it.
+        $allow_token = static function ( bool $allow, string $css ): bool {
+            return $allow || (bool) preg_match( '/^\s*[a-z-]+\s*:\s*\{[a-z_]+\}\s*$/i', $css );
+        };
+        add_filter( 'safecss_filter_attr_allow_css', $allow_token, 10, 2 );
+        $clean = wp_kses( $html, self::email_allowed_html() );
+        remove_filter( 'safecss_filter_attr_allow_css', $allow_token, 10 );
+        $clean = (string) preg_replace( '/^\s*&lt;!DOCTYPE[^&]*&gt;\s*/i', '', $clean );
+        if ( preg_match( '/^\s*<html[\s>]/i', $clean ) ) {
+            $clean = '<!DOCTYPE html>' . ltrim( $clean );
+        }
+        return $clean;
+    }
+
     /* ────────────────────────────────────────────────────────────────────
      * Email layout wrapper — responsive, clean, works in all clients
+     * (the wrapper the non-order seeds use; kept byte-for-byte because
+     * Migration 77 compares stored order rows against the OLD seeds)
      * ──────────────────────────────────────────────────────────────────── */
     private function email_wrap( string $body ): string {
         return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>{site_name}</title></head>'
@@ -459,6 +494,448 @@ class NotificationsController {
     }
 
     /* ────────────────────────────────────────────────────────────────────
+     * B79 (S543) — the wrapper and fragments the ORDER seeds use. Mirrors what
+     * templates/emails/base.php rendered for the PHP-layout mails: the accent
+     * colour on the header, the logo (or the site name) via {site_logo}, the
+     * © / address / phone footer via {company_footer}. All three are tokens
+     * Orders\Mailer::order_tokens() fills, so the look follows the store's
+     * settings instead of being baked into the row.
+     * ──────────────────────────────────────────────────────────────────── */
+    private function order_wrap( string $body, string $footer_sentence ): string {
+        return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>{site_name}</title></head>'
+            . '<body style="margin:0;padding:0;background:#F6F8FB;font-family:\'Segoe UI\',Arial,sans-serif;color:#1C2430;font-size:14px;line-height:1.65;">'
+            . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F6F8FB;"><tr><td align="center" style="padding:40px 20px;">'
+            . '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px #E1E5EA;">'
+            /* Header */
+            . '<tr><td style="background:{accent_color};padding:28px 40px;text-align:center;"><a href="{site_url}" style="text-decoration:none;">{site_logo}</a></td></tr>'
+            /* Body */
+            . '<tr><td style="padding:40px;">' . $body . '</td></tr>'
+            /* Footer */
+            . '<tr><td style="padding:24px 40px;background:#F6F8FB;border-top:1px solid #E1E5EA;text-align:center;font-size:12px;color:#5A6270;line-height:1.6;">'
+            . '{company_footer}'
+            . '<p style="margin:8px 0 0;">' . $footer_sentence . '</p>'
+            . '</td></tr>'
+            . '</table></td></tr></table></body></html>';
+    }
+
+    private function order_btn( string $url, string $label ): string {
+        return '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 28px;"><tr>'
+            . '<td style="background:{accent_color};border-radius:8px;padding:12px 28px;text-align:center;">'
+            . '<a href="' . $url . '" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;letter-spacing:.2px;">' . $label . '</a>'
+            . '</td></tr></table>';
+    }
+
+    private function order_h1( string $text ): string {
+        return '<h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#0E2B53;">' . $text . '</h1>';
+    }
+
+    private function order_h2( string $text ): string {
+        return '<h2 style="margin:0 0 12px;font-size:18px;font-weight:700;color:#0E2B53;">' . $text . '</h2>';
+    }
+
+    private function order_lead( string $text ): string {
+        return '<p style="margin:0 0 8px;color:#5A6270;font-size:13px;">' . $text . '</p>';
+    }
+
+    private function order_divider(): string {
+        return '<hr style="border:none;border-top:1px solid #E1E5EA;margin:28px 0;">';
+    }
+
+    /** Items table + totals rows, under a heading. */
+    private function order_items_card( string $heading ): string {
+        return $this->order_divider()
+            . $this->order_h2( $heading )
+            . '{order_items}'
+            . '<div style="margin-top:12px;">{order_totals}</div>';
+    }
+
+    /** Billing + shipping side by side. */
+    private function order_addresses(): string {
+        $cell = 'width="50%" valign="top" style="background:#F6F8FB;border-radius:8px;padding:16px;font-size:13px;line-height:1.7;"';
+        return $this->order_divider()
+            . $this->order_h2( 'Addresses' )
+            . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+            . '<td ' . $cell . '><strong>Billing</strong><br>{billing_address}</td>'
+            . '<td style="width:16px;"></td>'
+            . '<td ' . $cell . '><strong>Shipping</strong><br>{shipping_address}</td>'
+            . '</tr></table>';
+    }
+
+    private function order_meta_line( string $label, string $token ): string {
+        return '<strong>' . $label . '</strong> ' . $token . '<br>';
+    }
+
+    private function order_footer_note( string $text ): string {
+        return $this->order_divider()
+            . '<p style="margin:0;color:#5A6270;font-size:12px;text-align:center;">' . $text . '</p>';
+    }
+
+    /**
+     * The sentence each order status mail opens with, per TitanCart handle.
+     * A status without one (a merchant-added status) gets the generic row.
+     *
+     * @return array<string, array{name:string, customer:string, admin:string}>
+     */
+    private static function status_sentences(): array {
+        return [
+            'pending'    => [ 'name' => 'Pending',    'customer' => 'Your order is awaiting payment. Please complete your payment to proceed.', 'admin' => 'The order is awaiting payment.' ],
+            'processing' => [ 'name' => 'Processing', 'customer' => 'We have received your payment and your order is now being prepared.', 'admin' => 'Payment has been received and the order is being prepared.' ],
+            'on_hold'    => [ 'name' => 'On Hold',    'customer' => 'Your order is on hold while we check a detail. We will be in touch if we need anything from you.', 'admin' => 'The order has been placed on hold.' ],
+            'completed'  => [ 'name' => 'Completed',  'customer' => 'Your order is complete. We hope you enjoy your purchase!', 'admin' => 'The order has been marked as completed.' ],
+            'cancelled'  => [ 'name' => 'Cancelled',  'customer' => 'Your order has been cancelled. If a payment was made, the refund will reach you within 5–10 business days.', 'admin' => 'The order has been cancelled.' ],
+            'refunded'   => [ 'name' => 'Refunded',   'customer' => 'Your order has been refunded. Depending on your bank, the money can take 5–10 business days to appear.', 'admin' => 'The order has been refunded.' ],
+            'failed'     => [ 'name' => 'Failed',     'customer' => 'Unfortunately the payment for your order could not be processed. Please try again or use a different payment method.', 'admin' => 'Payment has failed for the order.' ],
+        ];
+    }
+
+    /**
+     * The ORDER template seeds (B79, S543): every mail Orders\Mailer sends.
+     * Returned as the same row shape the seeder inserts.
+     *
+     * @return array<int, array{slug:string, receiver:string, name:string, subject:string, body:string}>
+     */
+    public function order_template_seeds(): array {
+        $cust_footer  = 'You received this email because you placed an order with us.';
+        $admin_footer = 'Sent by {site_name} to the store administrator.';
+        $questions    = $this->order_footer_note( 'Questions? Reply to this email or contact {company_email}.' );
+
+        $rows = [];
+
+        /* ── Order was placed — customer ── */
+        $rows[] = [ 'slug' => 'order_placed', 'receiver' => 'customer',
+            'name'    => 'Order Confirmation',
+            'subject' => 'Your order {order_number} is confirmed — {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Thank you, {customer_first_name}!' )
+                . $this->order_lead( 'Your order has been received and is being processed.' )
+                . '<p style="margin:0 0 28px;">'
+                . $this->order_meta_line( 'Order Number:', '{order_number}' )
+                . $this->order_meta_line( 'Date:', '{order_date}' )
+                . $this->order_meta_line( 'Status:', '{order_status}' )
+                . $this->order_meta_line( 'Payment:', '{payment_method}' )
+                . $this->order_meta_line( 'Shipping:', '{shipping_method}' )
+                . '</p>'
+                . $this->order_btn( '{order_url}', 'View Your Order' )
+                . '<p style="margin:-16px 0 24px;font-size:13px;"><a href="{invoice_url}" style="color:{accent_color};text-decoration:none;">View or print your invoice &rarr;</a></p>'
+                . $this->order_items_card( 'Your Order' )
+                . '{payment_instructions}'
+                . '{downloads}'
+                . $this->order_addresses()
+                . '{customer_note}'
+                . $questions,
+                $cust_footer
+            ),
+        ];
+
+        /* ── Order received — card authorised / payment under review (customer) ── */
+        $payment_card = static fn( string $inner ): string =>
+            '<div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:10px;padding:20px 24px;margin:0 0 28px;">'
+            . '<div style="font-size:12px;color:#9A3412;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px;">Payment</div>' . $inner . '</div>';
+
+        $rows[] = [ 'slug' => 'order_authorized', 'receiver' => 'customer',
+            'name'    => 'Order Received (card authorised)',
+            'subject' => 'Order received: {order_number} — {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Thank you, {customer_first_name}!' )
+                . $this->order_lead( 'We have received your order.' )
+                . '<p style="margin:0 0 28px;">'
+                . $this->order_meta_line( 'Order Number:', '{order_number}' )
+                . $this->order_meta_line( 'Date:', '{order_date}' )
+                . $this->order_meta_line( 'Total:', '{order_total}' )
+                . '</p>'
+                . $payment_card(
+                    '<p style="margin:0 0 6px;font-size:14px;font-weight:600;color:#1F2933;">Your card has been authorised for {authorized_amount}.</p>'
+                    . '<p style="margin:0;font-size:13px;color:#5A6270;">The amount is reserved on your card but not yet charged. It will be charged when your order is processed, and we will email your order confirmation at that point. {capture_notice}</p>'
+                )
+                . $this->order_btn( '{orders_url}', 'View Your Orders' )
+                . $this->order_items_card( 'Order Summary' )
+                . $this->order_addresses()
+                . $questions,
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'order_payment_review', 'receiver' => 'customer',
+            'name'    => 'Order Received (payment under review)',
+            'subject' => 'Order received: {order_number} — {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Thank you, {customer_first_name}!' )
+                . $this->order_lead( 'We have received your order.' )
+                . '<p style="margin:0 0 28px;">'
+                . $this->order_meta_line( 'Order Number:', '{order_number}' )
+                . $this->order_meta_line( 'Date:', '{order_date}' )
+                . $this->order_meta_line( 'Total:', '{order_total}' )
+                . '</p>'
+                . $payment_card(
+                    '<p style="margin:0 0 6px;font-size:14px;font-weight:600;color:#1F2933;">Your payment is being reviewed.</p>'
+                    . '<p style="margin:0;font-size:13px;color:#5A6270;">Your card has not been charged yet. We will email your order confirmation as soon as the review is complete — this usually takes less than a day. If the payment cannot be approved, your order will be cancelled and nothing will be charged.</p>'
+                )
+                . $this->order_btn( '{orders_url}', 'View Your Orders' )
+                . $this->order_items_card( 'Order Summary' )
+                . $this->order_addresses()
+                . $questions,
+                $cust_footer
+            ),
+        ];
+
+        /* ── Order was placed — admin ── */
+        $rows[] = [ 'slug' => 'order_placed', 'receiver' => 'admin',
+            'name'    => 'New Order Notification',
+            'subject' => 'New order {order_number} on {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'New Order Received' )
+                . $this->order_lead( 'A new order has been placed on your store. Order <strong>{order_number}</strong> is awaiting your review.' )
+                . '<p style="margin:0 0 28px;">'
+                . $this->order_meta_line( 'Date:', '{order_date}' )
+                . $this->order_meta_line( 'Status:', '{order_status}' )
+                . $this->order_meta_line( 'Payment:', '{payment_method}' )
+                . $this->order_meta_line( 'Shipping:', '{shipping_method}' )
+                . '</p>'
+                . $this->order_btn( '{order_admin_url}', 'View Order in Admin' )
+                . $this->order_items_card( 'Order Summary' )
+                . $this->order_divider()
+                . $this->order_h2( 'Customer Details' )
+                . '<p style="margin:0 0 16px;">'
+                . $this->order_meta_line( 'Name:', '{customer_name}' )
+                . $this->order_meta_line( 'Email:', '<a href="mailto:{customer_email}" style="color:{accent_color};">{customer_email}</a>' )
+                . $this->order_meta_line( 'Phone:', '{customer_phone}' )
+                . $this->order_meta_line( 'IP:', '{ip_address}' )
+                . '</p>'
+                . $this->order_addresses()
+                . '{customer_note}',
+                $admin_footer
+            ),
+        ];
+
+        /* ── Order status changed — one row per TitanCart status, both receivers, plus the generic pair ── */
+        $status_customer = function ( string $sentence ) use ( $cust_footer, $questions ): string {
+            return $this->order_wrap(
+                $this->order_h1( 'Order Update' )
+                . $this->order_lead( 'There is an update on your order <strong>{order_number}</strong>.' )
+                . '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:16px 0 24px;text-align:center;">'
+                . '<div style="font-size:12px;color:#5A6270;margin-bottom:6px;">Order Status</div>'
+                . '<div style="display:inline-block;font-size:14px;font-weight:600;padding:6px 16px;border-radius:12px;background:#E8F0FD;color:{accent_color};">{order_status}</div>'
+                . '</div>'
+                . '<p style="margin:0 0 24px;">' . $sentence . '</p>'
+                . $this->order_btn( '{order_url}', 'View Order' )
+                . $this->order_divider()
+                . $this->order_h2( 'Order Summary' )
+                . '<p style="margin:0 0 16px;font-size:13px;">'
+                . $this->order_meta_line( 'Order:', '{order_number}' )
+                . $this->order_meta_line( 'Placed:', '{order_date}' )
+                . $this->order_meta_line( 'Total:', '{order_total}' )
+                . '</p>'
+                . '<div style="background:#F6F8FB;border-radius:8px;padding:16px;font-size:13px;line-height:1.7;"><strong>Shipping to:</strong><br>{shipping_address}</div>'
+                . $questions,
+                $cust_footer
+            );
+        };
+        $status_admin = function ( string $sentence ) use ( $admin_footer ): string {
+            return $this->order_wrap(
+                $this->order_h1( 'Order Status Changed' )
+                . $this->order_lead( 'Order <strong>{order_number}</strong> moved from {old_status} to <strong>{order_status}</strong>.' )
+                . '<p style="margin:0 0 24px;">' . $sentence . '</p>'
+                . '<p style="margin:0 0 24px;font-size:13px;">'
+                . $this->order_meta_line( 'Customer:', '{customer_name} ({customer_email})' )
+                . $this->order_meta_line( 'Placed:', '{order_date}' )
+                . $this->order_meta_line( 'Total:', '{order_total}' )
+                . '</p>'
+                . $this->order_btn( '{order_admin_url}', 'View Order in Admin' )
+                . $this->order_items_card( 'Order Summary' ),
+                $admin_footer
+            );
+        };
+
+        foreach ( self::status_sentences() as $handle => $s ) {
+            $rows[] = [ 'slug' => 'order_status_' . $handle, 'receiver' => 'customer',
+                'name' => 'Order status changed: ' . $s['name'], 'subject' => 'Order {order_number} — {order_status}',
+                'body' => $status_customer( $s['customer'] ) ];
+            $rows[] = [ 'slug' => 'order_status_' . $handle, 'receiver' => 'admin',
+                'name' => 'Order status changed: ' . $s['name'], 'subject' => 'Order {order_number} — {order_status}',
+                'body' => $status_admin( $s['admin'] ) ];
+        }
+        $rows[] = [ 'slug' => \TitanCart\Modules\Orders\Mailer::GENERIC_STATUS_SLUG, 'receiver' => 'customer',
+            'name' => 'Order status changed: other statuses', 'subject' => 'Order {order_number} — {order_status}',
+            'body' => $status_customer( 'The status of your order is now <strong>{order_status}</strong>.' ) ];
+        $rows[] = [ 'slug' => \TitanCart\Modules\Orders\Mailer::GENERIC_STATUS_SLUG, 'receiver' => 'admin',
+            'name' => 'Order status changed: other statuses', 'subject' => 'Order {order_number} — {order_status}',
+            'body' => $status_admin( 'The order status is now <strong>{order_status}</strong>.' ) ];
+
+        /* ── Download links ── */
+        $downloads = function ( string $heading, string $lead ) use ( $cust_footer, $questions ): string {
+            return $this->order_wrap(
+                $this->order_h1( $heading )
+                . $this->order_lead( $lead )
+                . '<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:16px 0 8px;font-size:13px;"><strong>Order:</strong> {order_number} &nbsp;&middot;&nbsp; <strong>Placed:</strong> {order_date}</div>'
+                . '{downloads}'
+                . '<div style="margin-top:24px;">' . $this->order_btn( '{orders_url}', 'View Your Orders' ) . '</div>'
+                . $questions,
+                $cust_footer
+            );
+        };
+        $rows[] = [ 'slug' => 'order_downloads_ready', 'receiver' => 'customer',
+            'name' => 'Download links are ready', 'subject' => 'Your downloads for order {order_number} are ready',
+            'body' => $downloads( 'Hi {customer_first_name} — your downloads are ready', 'Your payment has cleared and your download links are now active.' ) ];
+        $rows[] = [ 'slug' => 'order_downloads_resent', 'receiver' => 'customer',
+            'name' => 'Download links resent', 'subject' => 'New download links for order {order_number}',
+            'body' => $downloads( 'Hi {customer_first_name} — here are your fresh download links', 'We have generated a new set of download links for your order. The previous links from earlier emails will no longer work — please use the ones below.' ) ];
+
+        return $rows;
+    }
+
+    /**
+     * The order rows exactly as the seeder wrote them BEFORE B79 (S105 → 0.2.63),
+     * keyed "slug|receiver". Migration 77 compares a stored row against this to
+     * tell an untouched seed (replace) from a merchant's edit (keep).
+     *
+     * @return array<string, string>  body_html per "slug|receiver"
+     */
+    public function legacy_order_seed_bodies(): array {
+        $btn = function( $url, $label, $bg = '#171717' ) { return $this->btn( $url, $label, $bg ); };
+        $od  = $this->order_details_block();
+        $ad  = $this->address_block();
+
+        $cust_order_body = function( $status_msg ) use ( $btn, $od, $ad ) {
+            return $this->email_wrap(
+                '<p style="margin:0 0 16px;">Dear {customer_name},</p>'
+                . '<p style="margin:0 0 16px;">' . $status_msg . '</p>'
+                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong></p>'
+                . $od . $ad
+                . $btn( '{order_url}', 'View Your Order' )
+                . '<p style="margin:0;font-size:13px;color:#6b7280;">If you have any questions, simply reply to this email.</p>'
+            );
+        };
+        $admin_order_body = function( $status_msg ) use ( $od ) {
+            return $this->email_wrap(
+                '<p style="margin:0 0 16px;">' . $status_msg . '</p>'
+                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong> &mdash; Customer: {customer_name} ({customer_email})</p>'
+                . $od
+                . '<p style="margin:0;font-size:13px;color:#6b7280;">Total: <strong style="color:#1c2430;">{order_total}</strong></p>'
+            );
+        };
+
+        return [
+            'order_placed|customer' => $this->email_wrap(
+                '<p style="margin:0 0 16px;">Dear {customer_name},</p>'
+                . '<p style="margin:0 0 16px;">Thank you for your order! We\'ve received your order and it\'s now being processed. Here\'s a summary of what you ordered:</p>'
+                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order Number: <strong style="color:#1c2430;">#{order_id}</strong></p>'
+                . $od . $ad
+                . $btn( '{order_url}', 'View Your Order' )
+                . '<p style="margin:0;font-size:13px;color:#6b7280;">We\'ll send you another email when your order ships. If you have any questions, simply reply to this email.</p>'
+            ),
+            'order_placed|admin' => $this->email_wrap(
+                '<p style="margin:0 0 16px;">A new order has been placed on <strong>{site_name}</strong>.</p>'
+                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong> &mdash; Customer: {customer_name} ({customer_email})</p>'
+                . $od . $ad
+                . $btn( '{order_admin_url}', 'View in Admin' )
+            ),
+            'order_status_paid|customer'        => $cust_order_body( 'Great news! We\'ve received your payment for the order below. Your order is now being prepared.' ),
+            'order_status_complete|customer'    => $cust_order_body( 'Your order has been marked as complete. We hope you enjoy your purchase!' ),
+            'order_status_open|customer'        => $cust_order_body( 'Your order is currently awaiting payment. Please complete your payment to proceed.' ),
+            'order_status_failed|customer'      => $cust_order_body( 'Unfortunately, the payment for your order could not be processed. Please try again or use a different payment method.' ),
+            'order_status_cancelled|customer'   => $cust_order_body( 'Your order has been cancelled. If a payment was made, a refund will be processed within 5–10 business days.' ),
+            'order_status_paid|admin'           => $admin_order_body( 'Payment has been received for the following order.' ),
+            'order_status_complete|admin'       => $admin_order_body( 'The following order has been marked as complete.' ),
+            'order_status_open|admin'           => $admin_order_body( 'The following order status has changed to Open (awaiting payment).' ),
+            'order_status_failed|admin'         => $admin_order_body( 'Payment has failed for the following order. The customer has been notified.' ),
+            'order_status_cancelled|admin'      => $admin_order_body( 'The following order has been cancelled.' ),
+        ];
+    }
+
+    /**
+     * Migration 77 (B79, S543): bring an upgraded store's order template rows to
+     * the per-status set without losing a merchant's edits.
+     *
+     *   1. RENAME the five rows that were named after CS-Cart statuses to their
+     *      TitanCart handle (paid → processing, complete → completed, open →
+     *      pending; failed / cancelled keep their slug). Skipped when the target
+     *      slug already exists. The row keeps its id, status and body.
+     *   2. For every order row whose body is still the OLD seed — exactly, or as
+     *      wp_kses_post() left it after a pre-0.2.60 save, whitespace-normalised —
+     *      write the NEW seed (name, subject, body). A customised body is left
+     *      alone: the sender appends the payment-instructions / downloads blocks
+     *      when the body lacks the token (TemplateMailer::send $append).
+     *   3. INSERT every order row that does not exist yet.
+     *
+     * An empty table is left alone — the lazy seeder writes the new set whole.
+     * Re-entry safe. Returns counters for the migration log.
+     *
+     * @return array{renamed:int, replaced:int, inserted:int, kept:int}
+     */
+    public function migrate_order_templates(): array {
+        global $wpdb;
+        $table = $wpdb->prefix . 'tc_email_templates';
+        $out   = [ 'renamed' => 0, 'replaced' => 0, 'inserted' => 0, 'kept' => 0 ];
+
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix + a constant
+        $count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+        if ( $count === 0 ) {
+            return $out;
+        }
+
+        $legacy    = $this->legacy_order_seed_bodies();
+        $normalise = static fn( string $html ): string => trim( (string) preg_replace( '/\s+/', ' ', $html ) );
+
+        // 1. Renames (old slug → new slug), both receivers. Remember the old slug
+        //    per new row so step 2 compares against the right legacy body.
+        $renames = [ 'order_status_paid' => 'order_status_processing', 'order_status_complete' => 'order_status_completed', 'order_status_open' => 'order_status_pending' ];
+        $origin  = []; // "new_slug|receiver" => "old_slug|receiver"
+        foreach ( [ 'customer', 'admin' ] as $receiver ) {
+            foreach ( $renames as $old => $new ) {
+                $old_row = $wpdb->get_row( $wpdb->prepare( "SELECT id FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $old, $receiver ), ARRAY_A );
+                if ( ! $old_row ) {
+                    continue;
+                }
+                $new_exists = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $new, $receiver ) );
+                if ( $new_exists ) {
+                    continue; // both present — the new row wins, the old one stays an orphan (hidden)
+                }
+                $wpdb->update( $table, [ 'slug' => $new ], [ 'id' => (int) $old_row['id'] ] );
+                $origin[ $new . '|' . $receiver ] = $old . '|' . $receiver;
+                $out['renamed']++;
+            }
+        }
+
+        // 2 + 3. Replace untouched seeds, insert missing rows.
+        foreach ( $this->order_template_seeds() as $seed ) {
+            $key = $seed['slug'] . '|' . $seed['receiver'];
+            $row = $wpdb->get_row( $wpdb->prepare( "SELECT id, body_html FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $seed['slug'], $seed['receiver'] ), ARRAY_A );
+
+            if ( ! $row ) {
+                $wpdb->insert( $table, [
+                    'slug'      => $seed['slug'],
+                    'receiver'  => $seed['receiver'],
+                    'name'      => $seed['name'],
+                    'subject'   => $seed['subject'],
+                    'body_html' => $seed['body'],
+                    'status'    => 'active',
+                ] );
+                $out['inserted']++;
+                continue;
+            }
+
+            $legacy_key  = $origin[ $key ] ?? $key;
+            $legacy_body = $legacy[ $legacy_key ] ?? null;
+            if ( $legacy_body === null ) {
+                $out['kept']++; // a row this store made itself — never ours to rewrite
+                continue;
+            }
+            $stored    = $normalise( (string) $row['body_html'] );
+            $untouched = $stored === $normalise( $legacy_body )
+                || $stored === $normalise( wp_kses_post( $legacy_body ) )
+                || $stored === $normalise( (string) preg_replace( '/^\s*<!DOCTYPE[^>]*>/i', '', $legacy_body ) );
+            if ( $untouched ) {
+                $wpdb->update( $table, [ 'name' => $seed['name'], 'subject' => $seed['subject'], 'body_html' => $seed['body'] ], [ 'id' => (int) $row['id'] ] );
+                $out['replaced']++;
+            } else {
+                $out['kept']++;
+            }
+        }
+        // phpcs:enable
+
+        return $out;
+    }
+
+    /* ────────────────────────────────────────────────────────────────────
      * Seed default email templates on first access
      * ──────────────────────────────────────────────────────────────────── */
     /**
@@ -478,81 +955,17 @@ class NotificationsController {
 
         $btn = function( $url, $label, $bg = '#171717' ) { return $this->btn( $url, $label, $bg ); };
         $od  = $this->order_details_block();
-        $ad  = $this->address_block();
 
-        /* ── Order status body for customer ── */
-        $cust_order_body = function( $status_msg ) use ( $btn, $od, $ad ) {
-            return $this->email_wrap(
-                '<p style="margin:0 0 16px;">Dear {customer_name},</p>'
-                . '<p style="margin:0 0 16px;">' . $status_msg . '</p>'
-                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong></p>'
-                . $od . $ad
-                . $btn( '{order_url}', 'View Your Order' )
-                . '<p style="margin:0;font-size:13px;color:#6b7280;">If you have any questions, simply reply to this email.</p>'
-            );
-        };
+        // B79 (S543): the ORDER rows (order_placed both receivers, order_status_<handle>
+        // per TitanCart status + the generic pair, the authorised / payment-review and
+        // downloads variants) come from order_template_seeds(). The rows below are the
+        // rest of the catalogue, unchanged.
+        $defaults = $this->order_template_seeds();
 
-        /* ── Order status body for admin ── */
-        $admin_order_body = function( $status_msg ) use ( $od ) {
-            return $this->email_wrap(
-                '<p style="margin:0 0 16px;">' . $status_msg . '</p>'
-                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong> &mdash; Customer: {customer_name} ({customer_email})</p>'
-                . $od
-                . '<p style="margin:0;font-size:13px;color:#6b7280;">Total: <strong style="color:#1c2430;">{order_total}</strong></p>'
-            );
-        };
-
-        $defaults = [
+        $defaults = array_merge( $defaults, [
             /* ═══════════════════════════════════════════════════════════
              * CUSTOMER TEMPLATES
              * ═══════════════════════════════════════════════════════════ */
-            [ 'slug' => 'order_placed', 'receiver' => 'customer',
-              'name' => 'Order Confirmation',
-              'subject' => 'Your order #{order_id} has been placed',
-              'body' => $this->email_wrap(
-                '<p style="margin:0 0 16px;">Dear {customer_name},</p>'
-                . '<p style="margin:0 0 16px;">Thank you for your order! We\'ve received your order and it\'s now being processed. Here\'s a summary of what you ordered:</p>'
-                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order Number: <strong style="color:#1c2430;">#{order_id}</strong></p>'
-                . $od . $ad
-                . $btn( '{order_url}', 'View Your Order' )
-                . '<p style="margin:0;font-size:13px;color:#6b7280;">We\'ll send you another email when your order ships. If you have any questions, simply reply to this email.</p>'
-              ),
-            ],
-            [ 'slug' => 'order_status_paid', 'receiver' => 'customer',
-              'name' => 'Order notification: Paid',
-              'subject' => 'Order #{order_id} — Payment received',
-              'body' => $cust_order_body( 'Great news! We\'ve received your payment for the order below. Your order is now being prepared.' ),
-            ],
-            [ 'slug' => 'order_status_complete', 'receiver' => 'customer',
-              'name' => 'Order notification: Complete',
-              'subject' => 'Order #{order_id} — Complete',
-              'body' => $cust_order_body( 'Your order has been marked as complete. We hope you enjoy your purchase!' ),
-            ],
-            [ 'slug' => 'order_status_open', 'receiver' => 'customer',
-              'name' => 'Order notification: Open',
-              'subject' => 'Order #{order_id} — Awaiting payment',
-              'body' => $cust_order_body( 'Your order is currently awaiting payment. Please complete your payment to proceed.' ),
-            ],
-            [ 'slug' => 'order_status_failed', 'receiver' => 'customer',
-              'name' => 'Order notification: Failed',
-              'subject' => 'Order #{order_id} — Payment failed',
-              'body' => $cust_order_body( 'Unfortunately, the payment for your order could not be processed. Please try again or use a different payment method.' ),
-            ],
-            [ 'slug' => 'order_status_declined', 'receiver' => 'customer',
-              'name' => 'Order notification: Declined',
-              'subject' => 'Order #{order_id} — Declined',
-              'body' => $cust_order_body( 'Your order has been declined. If you believe this is an error, please contact our support team.' ),
-            ],
-            [ 'slug' => 'order_status_backordered', 'receiver' => 'customer',
-              'name' => 'Order notification: Backordered',
-              'subject' => 'Order #{order_id} — Backordered',
-              'body' => $cust_order_body( 'One or more items in your order are currently on backorder. We\'ll notify you as soon as they\'re available and your order ships.' ),
-            ],
-            [ 'slug' => 'order_status_cancelled', 'receiver' => 'customer',
-              'name' => 'Order notification: Cancelled',
-              'subject' => 'Order #{order_id} — Cancelled',
-              'body' => $cust_order_body( 'Your order has been cancelled. If a payment was made, a refund will be processed within 5–10 business days.' ),
-            ],
             [ 'slug' => 'order_shipped', 'receiver' => 'customer',
               'name' => 'Order Shipped',
               'subject' => 'Order #{order_id} has been shipped',
@@ -699,51 +1112,6 @@ class NotificationsController {
             /* ═══════════════════════════════════════════════════════════
              * ADMIN TEMPLATES
              * ═══════════════════════════════════════════════════════════ */
-            [ 'slug' => 'order_placed', 'receiver' => 'admin',
-              'name' => 'New Order Notification',
-              'subject' => 'New order #{order_id} placed',
-              'body' => $this->email_wrap(
-                '<p style="margin:0 0 16px;">A new order has been placed on <strong>{site_name}</strong>.</p>'
-                . '<p style="margin:0 0 8px;font-size:13px;color:#6b7280;">Order: <strong style="color:#1c2430;">#{order_id}</strong> &mdash; Customer: {customer_name} ({customer_email})</p>'
-                . $od . $ad
-                . $btn( '{order_admin_url}', 'View in Admin' )
-              ),
-            ],
-            [ 'slug' => 'order_status_paid', 'receiver' => 'admin',
-              'name' => 'Order notification: Paid',
-              'subject' => 'Order #{order_id} — Payment received',
-              'body' => $admin_order_body( 'Payment has been received for the following order.' ),
-            ],
-            [ 'slug' => 'order_status_complete', 'receiver' => 'admin',
-              'name' => 'Order notification: Complete',
-              'subject' => 'Order #{order_id} — Complete',
-              'body' => $admin_order_body( 'The following order has been marked as complete.' ),
-            ],
-            [ 'slug' => 'order_status_open', 'receiver' => 'admin',
-              'name' => 'Order notification: Open',
-              'subject' => 'Order #{order_id} — Open',
-              'body' => $admin_order_body( 'The following order status has changed to Open (awaiting payment).' ),
-            ],
-            [ 'slug' => 'order_status_failed', 'receiver' => 'admin',
-              'name' => 'Order notification: Failed',
-              'subject' => 'Order #{order_id} — Failed',
-              'body' => $admin_order_body( 'Payment has failed for the following order. The customer has been notified.' ),
-            ],
-            [ 'slug' => 'order_status_declined', 'receiver' => 'admin',
-              'name' => 'Order notification: Declined',
-              'subject' => 'Order #{order_id} — Declined',
-              'body' => $admin_order_body( 'The following order has been declined.' ),
-            ],
-            [ 'slug' => 'order_status_backordered', 'receiver' => 'admin',
-              'name' => 'Order notification: Backordered',
-              'subject' => 'Order #{order_id} — Backordered',
-              'body' => $admin_order_body( 'The following order has been placed on backorder due to insufficient stock.' ),
-            ],
-            [ 'slug' => 'order_status_cancelled', 'receiver' => 'admin',
-              'name' => 'Order notification: Cancelled',
-              'subject' => 'Order #{order_id} — Cancelled',
-              'body' => $admin_order_body( 'The following order has been cancelled.' ),
-            ],
             [ 'slug' => 'password_recovery', 'receiver' => 'admin',
               'name' => 'Password Recovery',
               'subject' => 'Admin password reset for {site_name}',
@@ -843,7 +1211,7 @@ class NotificationsController {
                 . '<p style="margin:0;font-size:13px;color:#6b7280;">Go to Customers in your admin panel to activate this account.</p>'
               ),
             ],
-        ];
+        ] );
 
         global $wpdb;
         $table = $wpdb->prefix . 'tc_email_templates';
@@ -908,15 +1276,25 @@ class NotificationsController {
      * `null` entries are explicit orphans kept for documentation.
      */
     public static function template_event( string $slug, string $receiver ): ?string {
+        // B79 (S543): `order_status_<handle>` rows are keyed by the TitanCart status
+        // handle, so the event follows the slug — a row for a status this store does
+        // not have (the legacy paid / open / complete / declined / backordered names,
+        // or a status that was deleted) resolves to no event and stays hidden. The
+        // generic `order_status_changed` row serves every status without its own row.
+        if ( $slug === \TitanCart\Modules\Orders\Mailer::GENERIC_STATUS_SLUG ) {
+            return 'order.status_*';
+        }
+        if ( str_starts_with( $slug, 'order_status_' ) ) {
+            $event = 'order.status_' . substr( $slug, strlen( 'order_status_' ) );
+            $ev    = self::event_index()[ $event ] ?? null;
+            return ( $ev && in_array( $receiver, $ev['receivers'], true ) ) ? $event : null;
+        }
         $map = [
             'order_placed'             => 'order.placed',
-            'order_status_paid'        => 'order.status_processing',
-            'order_status_complete'    => 'order.status_completed',
-            'order_status_open'        => 'order.status_pending',
-            'order_status_failed'      => 'order.status_failed',
-            'order_status_cancelled'   => 'order.status_cancelled',
-            'order_status_declined'    => null, // no TitanCart status 'declined'
-            'order_status_backordered' => null, // no TitanCart status 'backordered'
+            'order_authorized'         => 'order.placed',          // customer only (B79)
+            'order_payment_review'     => 'order.placed',          // customer only (B79)
+            'order_downloads_ready'    => 'order.downloads_ready', // B79
+            'order_downloads_resent'   => 'order.downloads_ready', // B79
             'order_shipped'            => null, // no shipment mail yet (slice 3)
             'order_tracking'           => null, // no shipment mail yet (slice 3)
             'back_in_stock'            => 'product.back_in_stock',
@@ -941,6 +1319,9 @@ class NotificationsController {
         if ( $event === null ) {
             return null;
         }
+        if ( in_array( $slug, [ 'order_authorized', 'order_payment_review' ], true ) && $receiver !== 'customer' ) {
+            return null; // the authorised variants exist for the customer only
+        }
         $ev = self::event_index()[ $event ] ?? null;
         if ( ! $ev || ! in_array( $receiver, $ev['receivers'], true ) ) {
             return null; // event not offered to this receiver (or module absent on this edition)
@@ -953,6 +1334,13 @@ class NotificationsController {
         $event = self::template_event( (string) $row['slug'], (string) $row['receiver'] );
         if ( $event === null ) {
             return null;
+        }
+        if ( $event === 'order.status_*' ) {
+            // The generic status row (B79): used by every status without a row of its own.
+            $row['event_id']   = $event;
+            $row['event_name'] = 'Order status changed — statuses without their own template';
+            $row['layout']     = 'template';
+            return $row;
         }
         $ev = self::event_index()[ $event ];
         $row['event_id']   = $event;
@@ -982,14 +1370,15 @@ class NotificationsController {
         return $allowed;
     }
 
-    /** Sample token values for "Send test" (mirrors the SPA's placeholder preview). */
-    private static function sample_tokens(): array {
-        return [
-            'order_id' => '4821', 'order_status' => 'Processing', 'order_total' => '$149.00',
-            'customer_name' => 'Sarah Mitchell', 'customer_email' => 'sarah@example.com',
-            'billing_address' => '123 Main St, Springfield, IL 62701, US', 'shipping_address' => '123 Main St, Springfield, IL 62701, US',
-            'order_items' => '2 × Wireless Headphones Pro — $149.00',
-            'order_url' => home_url( '/my-account/orders/' ), 'order_admin_url' => admin_url( 'admin.php?page=titancart#/orders' ),
+    /**
+     * Sample token values for "Send test". The order tokens come from the same
+     * sample order + builder the live order mails use (Orders\Mailer::order_tokens,
+     * B79) so a test of an order template shows a real items table; the rest are
+     * flat samples (mirrors the SPA's placeholder preview).
+     */
+    private static function sample_tokens( string $to = '' ): array {
+        $order = ( new \TitanCart\Modules\Orders\Mailer() )->sample_order_tokens( $to )['tokens'];
+        return $order + [
             'reset_url' => home_url( '/' ), 'product_name' => 'Wireless Headphones Pro', 'product_url' => home_url( '/shop/' ),
             'product_code' => 'WHP-001', 'stock_amount' => '3', 'tracking_number' => '1Z999AA10123456784',
             'tracking_url' => 'https://www.ups.com/track?tracknum=1Z999AA10123456784', 'shipping_method' => 'UPS Ground',

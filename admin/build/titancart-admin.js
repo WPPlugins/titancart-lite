@@ -29326,9 +29326,38 @@
         var SAMPLE_DATA = {
             '{site_name}':       'TitanCart Demo Store',
             '{site_url}':        'https://store.example.com',
-            '{order_id}':        '4821',
-            '{order_status}':    'Paid',
-            '{order_total}':     '$284.50',
+            '{order_id}':        'TC-20260428-0042',
+            '{order_number}':    'TC-20260428-0042',
+            '{order_date}':      'April 28, 2026',
+            '{order_status}':    'Processing',
+            '{old_status}':      'Pending',
+            '{order_total}':     '284.50 USD',
+            '{order_subtotal}':  '270.00 USD',
+            '{order_shipping}':  '9.99 USD',
+            '{order_tax}':       '4.51 USD',
+            '{order_discount}':  '0.00 USD',
+            /* B79 (S543): the order tokens Orders\Mailer::order_tokens() fills — the HTML ones mirror what the store sends */
+            '{order_totals}':    '<table cellpadding="0" cellspacing="0" style="width:100%;max-width:280px;margin-left:auto;font-size:13px;">'
+                + '<tr><td style="padding:5px 0;">Subtotal</td><td style="padding:5px 0;text-align:right;font-weight:600;">270.00 USD</td></tr>'
+                + '<tr><td style="padding:5px 0;">Shipping</td><td style="padding:5px 0;text-align:right;font-weight:600;">9.99 USD</td></tr>'
+                + '<tr><td style="padding:5px 0;">Tax</td><td style="padding:5px 0;text-align:right;font-weight:600;">4.51 USD</td></tr>'
+                + '<tr><td style="padding:10px 0 5px;border-top:1px solid #e5e7eb;font-size:15px;"><strong>Total</strong></td><td style="padding:10px 0 5px;border-top:1px solid #e5e7eb;text-align:right;font-size:15px;"><strong>284.50 USD</strong></td></tr>'
+                + '</table>',
+            '{customer_first_name}': 'Sarah',
+            '{customer_phone}':  '(555) 010-4242',
+            '{payment_method}':  'Credit card',
+            '{orders_url}':      'https://store.example.com/my-account/orders/',
+            '{invoice_url}':     'https://store.example.com/order-invoice/TC-20260428-0042/',
+            '{ip_address}':      '203.0.113.7',
+            '{payment_instructions}': '',
+            '{downloads}':       '',
+            '{customer_note}':   '',
+            '{capture_notice}':  'If the order is not processed by May 5, 2026, the authorisation lapses and nothing is charged.',
+            '{authorized_amount}': '284.50 USD',
+            '{capture_by}':      'May 5, 2026',
+            '{accent_color}':    '#1F6AE1',
+            '{site_logo}':       '<span style="color:#ffffff;font-size:22px;font-weight:700;">TitanCart Demo Store</span>',
+            '{company_footer}':  '<p style="margin:0 0 4px;">&copy; 2026 TitanCart Demo Store</p><p style="margin:0 0 4px;">123 Main St, Springfield, IL 62701, US</p>',
             '{customer_name}':   'Sarah Mitchell',
             '{customer_email}':  'sarah@example.com',
             '{billing_address}': '123 Main St<br>Suite 4B<br>New York, NY 10001<br>United States',
@@ -29577,22 +29606,47 @@
                     ),
                     h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark },
                         h('h4', { style:{ fontSize:13, fontWeight:600, marginBottom:S.md } }, 'Available Variables'),
-                        h('p', { style:{ fontSize:11, color:mutedColor, marginBottom:S.md } }, 'Click to insert at cursor position. These placeholders are replaced with real data when the email is sent.'),
+                        h('p', { style:{ fontSize:11, color:mutedColor, marginBottom:S.md } }, 'Click to copy. These placeholders are replaced with real data when the email is sent. "(HTML)" placeholders render as blocks and are empty when the order has nothing for them.'),
                         [
                             ['{site_name}',       'Store name'],
                             ['{site_url}',        'Store URL'],
-                            ['{order_id}',        'Order number'],
+                            ['{site_logo}',       'Logo or store name for the header (HTML)'],
+                            ['{company_footer}',  'Company address and phone lines (HTML)'],
+                            ['{company_email}',   'Order department e-mail'],
+                            ['{accent_color}',    'Accent colour (hex)'],
+                            ['{order_number}',    'Order number'],
+                            ['{order_id}',        'Order number (older templates)'],
+                            ['{order_date}',      'Order date'],
                             ['{order_status}',    'Current status'],
+                            ['{old_status}',      'Previous status (status mails)'],
                             ['{order_total}',     'Order total'],
-                            ['{order_url}',       'Order detail link'],
+                            ['{order_subtotal}',  'Subtotal'],
+                            ['{order_shipping}',  'Shipping cost'],
+                            ['{order_tax}',       'Tax'],
+                            ['{order_discount}',  'Discount'],
+                            ['{order_url}',       'Order detail link (My Account)'],
+                            ['{orders_url}',      'Orders list link (My Account)'],
+                            ['{order_admin_url}', 'Order link in the admin'],
+                            ['{invoice_url}',     'Printable invoice link'],
                             ['{order_items}',     'Items table (HTML)'],
+                            ['{order_totals}',    'Totals rows (HTML)'],
+                            ['{payment_instructions}', 'Payment instructions block (HTML)'],
+                            ['{downloads}',       'Download links block (HTML)'],
+                            ['{customer_note}',   'Customer note block (HTML)'],
                             ['{customer_name}',   'Customer name'],
+                            ['{customer_first_name}', 'Customer first name'],
                             ['{customer_email}',  'Customer email'],
-                            ['{billing_address}', 'Billing address'],
-                            ['{shipping_address}','Shipping address'],
-                            ['{tracking_number}', 'Tracking number'],
-                            ['{tracking_url}',    'Tracking link'],
+                            ['{customer_phone}',  'Customer phone'],
+                            ['{ip_address}',      'Customer IP (admin mails)'],
+                            ['{billing_address}', 'Billing address (HTML)'],
+                            ['{shipping_address}','Shipping address (HTML)'],
+                            ['{payment_method}',  'Payment method'],
                             ['{shipping_method}', 'Shipping method'],
+                            ['{tracking_number}', 'Tracking number (latest shipment)'],
+                            ['{tracking_url}',    'Tracking link'],
+                            ['{authorized_amount}', 'Amount authorised (card authorised mail)'],
+                            ['{capture_by}',      'Authorisation lapses on'],
+                            ['{capture_notice}',  'Authorisation-lapses sentence (HTML)'],
                             ['{product_name}',    'Product name'],
                             ['{product_url}',     'Product link'],
                             ['{product_code}',    'Product SKU'],
@@ -29825,10 +29879,11 @@
          * TEST EMAIL TAB
          * ══════════════════════════════════════════════════════ */
         function renderTestEmail() {
+            /* B79 (S543): each type sends the SAME template row the store sends, filled with a sample order */
             var emailTypes = [
-                { value:'order_confirmation',  label:'Order Confirmation',    desc:'Sent to customer after successful order placement.' },
-                { value:'new_order_admin',     label:'New Order (Admin)',     desc:'Sent to store admin when a new order is placed.' },
-                { value:'order_status_update', label:'Order Status Update',   desc:'Sent to customer when order status changes (e.g. Processing → Shipped).' },
+                { value:'order_confirmation',  label:'Order Confirmation',    desc:'The "Order Confirmation" customer template with a sample order.' },
+                { value:'new_order_admin',     label:'New Order (Admin)',     desc:'The "New Order Notification" admin template with a sample order.' },
+                { value:'order_status_update', label:'Order Status Update',   desc:'The "Order status changed: Completed" customer template (Processing → Completed).' },
             ];
 
             function doSend() {
@@ -29845,7 +29900,7 @@
                 h('div', { style:cs },
                     h('h3', { style:{ fontSize:15, fontWeight:600, marginBottom:S.xs } }, 'Send Test Email'),
                     h('p', { style:{ fontSize:13, color:mutedColor, marginBottom:S.xl } },
-                        'Verify your email transport is working. Sends a sample email using the active method configured in Settings \u2192 E-mails.'
+                        'Verify your email transport is working. Sends the template the store sends, filled with a sample order, using the active method configured in Settings \u2192 E-mails.'
                     ),
 
                     /* Email type selector */

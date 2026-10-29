@@ -22,6 +22,10 @@
  * queries only, no WordPress calls beyond the mail transport and two site reads.
  *
  * First callers: product.low_stock (B58, S527), product.back_in_stock (B59).
+ * Since B79 (S543, core 0.2.64) every ORDER mail goes through here too —
+ * Orders\Mailer builds the token map (order_tokens()) and names the keys
+ * that carry HTML (the $raw list) so the items table and address blocks
+ * arrive as markup while every plain token stays escaped.
  *
  * @package TitanCart\Services
  */
@@ -43,10 +47,18 @@ class TemplateMailer {
      * @param  string $receiver  'admin' | 'customer' (both tables key on it).
      * @param  string $to        Recipient address.
      * @param  array  $tokens    token => value (without braces).
+     * @param  array  $raw       Token KEYS whose value is trusted HTML and is substituted unescaped
+     *                           (B79, S543 — the items table, the address blocks, the payment /
+     *                           downloads blocks, the wrapper's logo + footer). Every other key stays esc_html.
+     * @param  array  $append    Token KEYS of blocks that must reach the mail even when the saved body
+     *                           lacks the placeholder: when the body has no `{key}` and the value is not
+     *                           empty, a card holding the block is inserted before </body>. Covers a body a
+     *                           merchant customised before the token existed (B79 — payment instructions,
+     *                           download links). Keys listed here are raw too.
      * @return bool   True when wp_mail() accepted the message; false when suppressed (toggle off,
      *                template disabled, bad address, no template) or when the transport failed.
      */
-    public static function send( string $event_id, string $slug, string $receiver, string $to, array $tokens = [] ): bool {
+    public static function send( string $event_id, string $slug, string $receiver, string $to, array $tokens = [], array $raw = [], array $append = [] ): bool {
         $receiver = $receiver === 'admin' ? 'admin' : 'customer';
 
         if ( ! is_email( $to ) ) {
@@ -75,9 +87,11 @@ class TemplateMailer {
          * @param string $receiver
          */
         $tokens = (array) apply_filters( 'titancart_template_email_tokens', self::common_tokens() + $tokens, $event_id, $receiver );
+        $raw    = array_merge( $raw, $append );
 
         $subject = self::substitute( (string) $tpl['subject'], $tokens, false );
-        $html    = self::substitute( (string) $tpl['body_html'], $tokens, true );
+        $body    = self::append_missing_blocks( (string) $tpl['body_html'], $tokens, $append );
+        $html    = self::substitute( $body, $tokens, true, $raw );
 
         /**
          * Filter the recipient of a templated e-mail.
@@ -160,18 +174,59 @@ class TemplateMailer {
      * Used by the Templates tab's "Send test" so a test shows the EDITED body
      * (before S539 every test sent one of the three PHP layouts). [B77]
      *
+     * @param  array $raw     Raw-HTML token keys (see send()).
+     * @param  array $append  Append-when-missing block keys (see send()).
      * @return array{subject:string,html:string}|null  null when no such row.
      */
-    public static function render( string $slug, string $receiver, array $tokens = [] ): ?array {
+    public static function render( string $slug, string $receiver, array $tokens = [], array $raw = [], array $append = [] ): ?array {
         $tpl = self::load_template( $slug, $receiver === 'admin' ? 'admin' : 'customer' );
         if ( ! $tpl ) {
             return null;
         }
         $tokens = self::common_tokens() + $tokens;
+        $raw    = array_merge( $raw, $append );
+        $body   = self::append_missing_blocks( (string) $tpl['body_html'], $tokens, $append );
         return [
             'subject' => self::substitute( (string) $tpl['subject'], $tokens, false ),
-            'html'    => self::substitute( (string) $tpl['body_html'], $tokens, true ),
+            'html'    => self::substitute( $body, $tokens, true, $raw ),
         ];
+    }
+
+    /**
+     * Does a template row exist for this slug + receiver? Does NOT seed. Lets a
+     * sender pick a per-status row and fall back to a generic one (B79, S543).
+     */
+    public static function template_exists( string $slug, string $receiver ): bool {
+        $db = titancart_db();
+        $id = $db->getField(
+            'SELECT id FROM ' . $db->table( 'email_templates' ) . ' WHERE slug = ?s AND receiver = ?s LIMIT 1',
+            $slug,
+            $receiver === 'admin' ? 'admin' : 'customer'
+        );
+        return ! empty( $id );
+    }
+
+    /**
+     * For every key in $append: when the body carries no `{key}` and the token
+     * value is non-empty, insert a card holding the placeholder before </body>
+     * (or at the end when the body has no </body>). Substitution then fills it.
+     * Keeps a customised order-confirmation body from dropping the payment
+     * instructions or the download links it never had a token for (B79, S543).
+     */
+    private static function append_missing_blocks( string $body, array $tokens, array $append ): string {
+        foreach ( $append as $key ) {
+            $value = $tokens[ $key ] ?? '';
+            if ( ! is_string( $value ) || trim( $value ) === '' || str_contains( $body, '{' . $key . '}' ) ) {
+                continue;
+            }
+            $card = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;"><tr><td align="center" style="padding:0 16px 32px;">'
+                . '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px #E1E5EA;">'
+                . '<tr><td style="padding:24px 32px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#1c2430;font-size:14px;line-height:1.6;">{' . $key . '}</td></tr>'
+                . '</table></td></tr></table>';
+            $pos = stripos( $body, '</body>' );
+            $body = $pos === false ? $body . $card : substr( $body, 0, $pos ) . $card . substr( $body, $pos );
+        }
+        return $body;
     }
 
     /**
@@ -210,16 +265,19 @@ class TemplateMailer {
     /**
      * Replace `{token}` placeholders. Unknown tokens are left in place so a
      * merchant sees a typo in the template rather than a silent blank.
+     *
+     * @param array $raw  Keys substituted unescaped (trusted HTML built by the sender).
      */
-    private static function substitute( string $text, array $tokens, bool $escape ): string {
+    private static function substitute( string $text, array $tokens, bool $escape, array $raw = [] ): string {
         $search  = [];
         $replace = [];
+        $raw     = array_fill_keys( $raw, true );
         foreach ( $tokens as $key => $value ) {
             if ( ! is_scalar( $value ) && $value !== null ) {
                 continue;
             }
             $search[]  = '{' . $key . '}';
-            $replace[] = $escape ? esc_html( (string) $value ) : (string) $value;
+            $replace[] = ( $escape && ! isset( $raw[ $key ] ) ) ? esc_html( (string) $value ) : (string) $value;
         }
 
         return str_replace( $search, $replace, $text );

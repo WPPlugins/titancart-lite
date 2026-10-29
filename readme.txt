@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.63
+Stable tag: 0.2.64
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,14 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.64 =
+* Changed: every order e-mail (confirmation, new-order notice to the administrator, order received while a card payment is authorised or under review, status changes to the customer and the administrator, download links) is now sent from its template under Settings → Notifications → Templates. Editing the subject or body there changes what is sent; before, the edits were saved but the mails used a fixed layout.
+* Changed: the status e-mail templates are now named after your order statuses (Pending, Processing, On Hold, Completed, Cancelled, Refunded, Failed) with a generic "other statuses" template for statuses you add. Existing templates keep any edits you made.
+* Added: template placeholders for the items table, totals, addresses, payment instructions, download links, invoice link, payment and shipping method, tracking number, and more; the Templates tab lists them.
+* Fixed: the "View your order" button in order e-mails pointed at a page that does not exist. It now opens the order under My Account → Orders.
+* Fixed: saving a template no longer drops the document type line at the top of the body.
+* Changed: the Test Email tab and the template editor's "Send test" now send the same template the store sends, with sample order data.
 
 = 0.2.63 =
 * Fixed: a review posted by a shopper who was not signed in failed with a server error after it had been saved: the review reached the Pending list but the shopper saw an error instead of the confirmation, and the "New product review" e-mail to the store administrator was not sent. Affected 0.2.60 through 0.2.62.
