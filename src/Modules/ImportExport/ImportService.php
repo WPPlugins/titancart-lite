@@ -1090,8 +1090,29 @@ class ImportService {
 		}
 
 		if ( $existing_id ) {
+			// F22 + F34 (S545): the import writes tc_products directly (not through
+			// ProductRepository), so the stock crossing is detected here — quantity
+			// before the UPDATE, quantity after — and handed to the collector, which
+			// fires once on shutdown: a thousand-row import sends ONE low-stock digest.
+			$stock_before = null;
+			if ( isset( $product_data['stock_quantity'] ) && class_exists( \TitanCart\Services\StockEvents::class ) ) {
+				$stock_before = $wpdb->get_row(
+					$wpdb->prepare( "SELECT stock_quantity, track_inventory FROM {$products_table} WHERE id = %d", $existing_id ),
+					ARRAY_A
+				);
+			}
+
 			$wpdb->update( $products_table, $product_data, [ 'id' => $existing_id ] );
 			$product_id = $existing_id;
+
+			if ( $stock_before ) {
+				\TitanCart\Services\StockEvents::note(
+					$existing_id,
+					(int) $stock_before['stock_quantity'],
+					(int) $product_data['stock_quantity'],
+					(int) ( $product_data['track_inventory'] ?? $stock_before['track_inventory'] ) === 1
+				);
+			}
 
 			// Delete additional images on re-import (option-gated).
 			// Schema fix at S202: canonical table is `product_images` (not the

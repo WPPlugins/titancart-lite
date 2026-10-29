@@ -109,6 +109,12 @@ class NotificationManager {
 		if ( $product_id <= 0 ) {
 			return;
 		}
+		// F34 (S545): several products entered the band in this request — the
+		// digest listener below sends one mail for all of them; the per-product
+		// event still reaches webhooks and the bell.
+		if ( \TitanCart\Services\StockEvents::in_digest() ) {
+			return;
+		}
 		try {
 			$db      = titancart_db();
 			$product = $db->getRow(
@@ -155,6 +161,150 @@ class NotificationManager {
 			);
 		} catch ( \Throwable $e ) {
 			titancart_log( '[TitanCart Notifications] on_product_low_stock failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * Several products entered the low-stock band in ONE request (F34, S545 — a
+	 * stock import, a bulk edit, a multi-line order edit). Fired once by
+	 * Services\StockEvents::flush() as
+	 * do_action( 'titancart_products_low_stock_digest', $rows ) with
+	 * [ [ 'product_id' => int, 'stock_quantity' => int ], … ]. The per-product mail
+	 * is skipped while StockEvents::in_digest() is true, so the administrator gets
+	 * ONE "Low Stock Digest" mail (template `low_stock_digest`, same toggle as the
+	 * single-product alert). Never throws.
+	 *
+	 * @param array<int, array{product_id:int, stock_quantity:int}> $rows
+	 */
+	public static function on_products_low_stock_digest( array $rows ): void {
+		if ( ! $rows ) {
+			return;
+		}
+		try {
+			$threshold = \TitanCart\Services\SettingsService::int( 'general', 'catalog_low_stock_threshold', 0 );
+
+			\TitanCart\Services\TemplateMailer::send(
+				'product.low_stock',
+				'low_stock_digest',
+				'admin',
+				\TitanCart\Modules\Orders\Mailer::get_admin_email(),
+				[
+					'count'              => count( $rows ),
+					'threshold'          => $threshold,
+					'products_table'     => self::low_stock_table_html( $rows ),
+					'products_admin_url' => admin_url( 'admin.php?page=titancart#/products' ),
+				],
+				[ 'products_table' ],
+				[ 'products_table' ]
+			);
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_products_low_stock_digest failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * The digest's products as the e-mail table (raw HTML token `{products_table}`).
+	 * A row may carry `name` / `sku` already (the Templates-tab sample); otherwise
+	 * they are read from the catalog in the store's default language. At most $max
+	 * rows are listed; the rest become one "and N more" line.
+	 *
+	 * @param array<int, array{product_id:int, stock_quantity:int, name?:string, sku?:string}> $rows
+	 */
+	public static function low_stock_table_html( array $rows, int $max = 100 ): string {
+		$db   = null;
+		$lang = 'en';
+		$cell = 'padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;';
+		$head = 'padding:8px 12px;font-size:12px;color:#5A6270;text-align:left;background:#F6F8FB;';
+
+		$html  = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;border:1px solid #E1E5EA;border-radius:8px;overflow:hidden;border-collapse:separate;">';
+		$html .= '<tr><th style="' . $head . '">Product</th><th style="' . $head . '">Product Code</th><th style="' . $head . 'text-align:right;">In stock</th><th style="' . $head . '"></th></tr>';
+
+		$listed = 0;
+		foreach ( $rows as $row ) {
+			if ( $listed++ >= $max ) {
+				break;
+			}
+			$product_id = (int) ( $row['product_id'] ?? 0 );
+			$name       = (string) ( $row['name'] ?? '' );
+			$sku        = (string) ( $row['sku'] ?? '' );
+
+			if ( $product_id > 0 && ( $name === '' || ! array_key_exists( 'sku', $row ) ) ) {
+				if ( $db === null ) {
+					$db   = titancart_db();
+					$lang = class_exists( '\TitanCart\Core\I18n' ) ? \TitanCart\Core\I18n::get_default_language() : 'en';
+				}
+				if ( $name === '' ) {
+					$name = (string) $db->getField(
+						'SELECT name FROM ' . $db->table( 'product_translations' ) . ' WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+						$product_id, $lang
+					);
+					if ( $name === '' && $lang !== 'en' ) {
+						$name = (string) $db->getField(
+							'SELECT name FROM ' . $db->table( 'product_translations' ) . ' WHERE product_id = ?i AND language_code = ?s LIMIT 1',
+							$product_id, 'en'
+						);
+					}
+				}
+				if ( ! array_key_exists( 'sku', $row ) ) {
+					$sku = (string) $db->getField( 'SELECT sku FROM ' . $db->table( 'products' ) . ' WHERE id = ?i', $product_id );
+				}
+			}
+			if ( $name === '' ) {
+				$name = 'Product #' . $product_id;
+			}
+
+			$edit  = $product_id > 0 ? '<a href="' . esc_url( admin_url( 'admin.php?page=titancart#/products/' . $product_id ) ) . '" style="color:#2563EB;text-decoration:none;font-size:12px;">Edit</a>' : '';
+			$html .= '<tr>'
+				. '<td style="' . $cell . 'font-weight:600;">' . esc_html( $name ) . '</td>'
+				. '<td style="' . $cell . 'color:#5A6270;">' . esc_html( $sku ) . '</td>'
+				. '<td style="' . $cell . 'text-align:right;color:#DC2626;font-weight:600;">' . (int) ( $row['stock_quantity'] ?? 0 ) . '</td>'
+				. '<td style="' . $cell . 'text-align:right;">' . $edit . '</td>'
+				. '</tr>';
+		}
+
+		$rest = count( $rows ) - min( count( $rows ), $max );
+		if ( $rest > 0 ) {
+			$html .= '<tr><td colspan="4" style="' . $cell . 'color:#5A6270;">and ' . (int) $rest . ' more &mdash; filter the Products list by Low stock.</td></tr>';
+		}
+
+		return $html . '</table>';
+	}
+
+	/**
+	 * A product went from out of stock back INTO stock (F22, S545). Fired once per
+	 * product by Services\StockEvents::flush() as
+	 * do_action( 'titancart_product_back_in_stock', $product_id, $qty ), whatever
+	 * wrote the stock (the editor, Bulk Edit, an import, an RMA return, an order
+	 * edit). Mails the waiting subscribers through Modules\Products\WaitlistNotifier
+	 * — the same sender as the Waitlist tab's Notify All — when Settings → General
+	 * Settings → Catalog → "Notify the waitlist automatically" is on, capped per
+	 * the "Back-in-stock e-mails per restock" setting. Runs on shutdown; never throws.
+	 */
+	public static function on_product_back_in_stock( int $product_id, int $qty ): void {
+		if ( $product_id <= 0 ) {
+			return;
+		}
+		try {
+			if ( ! \TitanCart\Modules\Products\WaitlistNotifier::auto_notify_enabled() ) {
+				return;
+			}
+			$result = \TitanCart\Modules\Products\WaitlistNotifier::notify(
+				$product_id,
+				\TitanCart\Modules\Products\WaitlistNotifier::auto_limit( $qty )
+			);
+			if ( $result['total'] === 0 ) {
+				return;
+			}
+			\TitanCart\Core\LogService::info( 'products', 'back_in_stock', sprintf(
+				'Product #%d is back in stock (%d): %d of %d waitlist subscribers e-mailed.%s',
+				$product_id, $qty, $result['notified'], $result['total'],
+				$result['message'] !== '' ? ' ' . $result['message'] : ''
+			), [
+				'object_type' => 'product',
+				'object_id'   => $product_id,
+			] );
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_product_back_in_stock failed: ' . $e->getMessage() );
 		}
 	}
 

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.65
+Stable tag: 0.2.66
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.66 =
+* Added: back-in-stock e-mails go out by themselves. When a product that shoppers signed up for comes back into stock — through the product editor, Bulk Edit, a CSV import, a returned order or an order edit — the people on its Waitlist tab receive the "Back in Stock Notification" e-mail, oldest sign-ups first. Two new settings under Settings → General Settings → Catalog: "Notify the waitlist automatically" (on) and "Back-in-stock e-mails per restock" (match the quantity restocked, at least 10). Notify All on the Waitlist tab still e-mails everyone waiting.
+* Changed: the low-stock alert now fires from every way stock can change — typing a new quantity in the product editor, Bulk Edit, a CSV import and the WooCommerce import — not only from sales and order edits. When several products fall into the low-stock band in one update you receive one "Low Stock Digest" e-mail listing them instead of one e-mail per product (new template under Settings → Notifications → Templates).
+* Fixed: since 0.2.65 the "Back in Stock Notification" e-mail greeted the shopper with the raw placeholder {customer_first_name}; the name is filled in again ("there" when the sign-up had no name).
 
 = 0.2.65 =
 * Added: a shipment e-mail. Tick "E-mail the customer about this shipment" when you create a shipment under Sales → Fulfillment and the customer receives the "Order Shipped" e-mail with the items in that shipment, the carrier, the tracking number and a Track button. Changing the tracking number of an existing shipment with the box ticked sends "Tracking information updated". Both are templates under Settings → Notifications → Templates.

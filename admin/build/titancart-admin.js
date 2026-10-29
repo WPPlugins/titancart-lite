@@ -5027,6 +5027,7 @@
         const [wlAddForm,   setWlAddForm]   = useState({ name:'', email:'' });
         const [wlAddSaving, setWlAddSaving] = useState(false);
         const [wlNotifying, setWlNotifying] = useState(false);
+        const [wlAuto,      setWlAuto]      = useState(null); // F22 (S545): { on, cap } from the list response
 
         // S204 — Pattern #151 cascade: native confirm() → ConfirmModal for two
         // destructive actions in this editor (waitlist bulk delete + image
@@ -5041,6 +5042,7 @@
             apiFetch('/products/' + numId + '/waitlist').then(function(d) {
                 setWlSubs(d.subscribers || []);
                 setWlStats(d.stats || { total:0, waiting:0, notified:0, cancelled:0 });
+                setWlAuto({ on: !!d.auto_notify, cap: String(d.notify_cap || 'restocked') });
                 setWlLoading(false);
             }).catch(function(){ setWlLoading(false); });
         }
@@ -7518,7 +7520,20 @@
                         cancelled: { bg: dark?'rgba(115,115,115,.08)':'#F5F5F5', color: TC.muted }
                     };
 
+                    // F22 (S545): what a restock does by itself (Settings → General Settings → Catalog).
+                    var wlAutoLine = null;
+                    if (wlAuto) {
+                        var capText = wlAuto.cap === 'all' ? 'everyone waiting'
+                            : wlAuto.cap === 'restocked' ? 'as many as you restocked, at least 10, oldest first'
+                            : 'up to ' + wlAuto.cap + ', oldest first';
+                        wlAutoLine = h('p', { style:{ margin:'0 0 '+S.lg+'px', fontSize:12, color:mutedColor, lineHeight:1.6 } },
+                            wlAuto.on
+                                ? 'Shoppers on this list are e-mailed automatically when the product comes back in stock (' + capText + '). Notify All e-mails everyone waiting right now.'
+                                : 'Automatic back-in-stock e-mail is off (Settings \u2192 General Settings \u2192 Catalog) \u2014 use Notify All when you restock.');
+                    }
+
                     return h('div', null,
+                        wlAutoLine,
                         // ── Stat cards row ──
                         h('div', { style:{ display:'grid', gridTemplateColumns:'repeat(4,1fr)', gap:S.lg, marginBottom:S.xl } },
                             [
@@ -29391,6 +29406,15 @@
             '{product_url}':     'https://store.example.com/product/wireless-headphones-pro',
             '{product_code}':    'WHP-001',
             '{stock_amount}':    '3',
+            '{count}':           '3',
+            '{threshold}':       '5',
+            '{products_admin_url}': 'https://store.example.com/wp-admin/#/products',
+            '{products_table}':  '<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;border:1px solid #E1E5EA;border-radius:8px;overflow:hidden;border-collapse:separate;">'
+                + '<tr><th style="padding:8px 12px;font-size:12px;color:#5A6270;text-align:left;background:#F6F8FB;">Product</th><th style="padding:8px 12px;font-size:12px;color:#5A6270;text-align:left;background:#F6F8FB;">Product Code</th><th style="padding:8px 12px;font-size:12px;color:#5A6270;text-align:right;background:#F6F8FB;">In stock</th><th style="background:#F6F8FB;"></th></tr>'
+                + '<tr><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;font-weight:600;">Wireless Headphones Pro</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;color:#5A6270;">WHP-001</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;color:#DC2626;font-weight:600;">3</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;"><a href="#" style="color:#2563EB;text-decoration:none;font-size:12px;">Edit</a></td></tr>'
+                + '<tr><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;font-weight:600;">Riverton Shawl Cardigan</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;color:#5A6270;">RSC-M-GRY</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;color:#DC2626;font-weight:600;">2</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;"><a href="#" style="color:#2563EB;text-decoration:none;font-size:12px;">Edit</a></td></tr>'
+                + '<tr><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;font-weight:600;">Test Canvas Tote</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;color:#5A6270;">TOTE-01</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;color:#DC2626;font-weight:600;">5</td><td style="padding:10px 12px;font-size:13px;border-top:1px solid #E1E5EA;text-align:right;"><a href="#" style="color:#2563EB;text-decoration:none;font-size:12px;">Edit</a></td></tr>'
+                + '</table>',
             '{tracking_number}': '1Z999AA10123456784',
             '{tracking_url}':    'https://www.ups.com/track?tracknum=1Z999AA10123456784',
             '{shipping_method}': 'UPS Ground',
@@ -29708,6 +29732,10 @@
                             ['{product_url}',     'Product link'],
                             ['{product_code}',    'Product SKU'],
                             ['{stock_amount}',    'Stock quantity'],
+                            ['{count}',           'Number of products (low-stock digest)'],
+                            ['{threshold}',       'Low-stock threshold'],
+                            ['{products_table}',  'Low-stock products table (HTML, digest)'],
+                            ['{products_admin_url}', 'Products list link'],
                             ['{reset_url}',       'Password reset link'],
                             ['{gift_card_code}',  'Gift card code'],
                             ['{gift_card_amount}','Gift card value'],

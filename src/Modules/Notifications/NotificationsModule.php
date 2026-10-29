@@ -35,6 +35,11 @@ class NotificationsModule {
 		// administrator with the "Product Low Stock Notification" template,
 		// honouring the Settings → Notifications toggle and the template status.
 		add_action( 'titancart_product_low_stock', [ NotificationManager::class, 'on_product_low_stock' ], 10, 2 );
+		// F22 + F34 (S545): Services\StockEvents fires these on shutdown for every
+		// stock writer — a restock mails the product's waitlist; several products
+		// entering the low-stock band in one request get one digest mail.
+		add_action( 'titancart_product_back_in_stock',      [ NotificationManager::class, 'on_product_back_in_stock' ], 10, 2 );
+		add_action( 'titancart_products_low_stock_digest',  [ NotificationManager::class, 'on_products_low_stock_digest' ], 10, 1 );
 
 		// B77 slice 1 (S539): the events that had a hook but no sender — now mailed
 		// through TemplateMailer (toggle + template honoured; the admin receivers

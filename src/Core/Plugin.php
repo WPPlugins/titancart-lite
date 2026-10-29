@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 78;
+    public const MIGRATION_LATEST = 79;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3683,7 +3683,22 @@ JS;
                     ) );
                 }
                 update_option( 'titancart_migration_version', 78, false );
-                // ⚠️ Adding Migration 79+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 79 (0.2.66, F22 + F34): the "Low Stock Digest" template.
+            // ─────────────────────────────────────────────────────────────
+            // One admin row (`low_stock_digest`) for the mail sent when several
+            // products enter the low-stock band in one request. Inserted only
+            // where missing; nothing existing is touched; an empty table is left
+            // to the lazy seeder. Re-entry safe; the controller holds the logic.
+            if ( $migration_version < 79 ) {
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m79 = ( new \TitanCart\REST\Settings\NotificationsController() )->insert_missing_templates();
+                    titancart_log( sprintf( '[TitanCart] Migration 79: e-mail templates — %d inserted (low_stock_digest).', $tc_m79 ) );
+                }
+                update_option( 'titancart_migration_version', 79, false );
+                // ⚠️ Adding Migration 80+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

@@ -33,6 +33,10 @@ class ProductsModule {
         // S309 — when a product is deleted, remove its images from the WP Media
         // Library so they don't pile up (option 1: delete clears Media; no undo).
         add_action( 'titancart_product_deleted', [ $this, 'cleanup_deleted_product_media' ], 10, 1 );
+
+        // F22 + F34 (S545): stock crossings noted during the request (the editor,
+        // Bulk Edit, imports, restores) fire their events once, here.
+        add_action( 'shutdown', [ \TitanCart\Services\StockEvents::class, 'flush' ], 5 );
     }
 
     /**

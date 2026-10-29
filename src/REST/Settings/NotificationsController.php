@@ -1574,6 +1574,21 @@ class NotificationsController {
                 $admin_footer
             ),
         ];
+        // F34 (S545): several products entered the band in ONE request (a stock
+        // import, a bulk edit) — one mail instead of one per product. Same event
+        // and toggle as the single-product alert.
+        $rows[] = [ 'slug' => 'low_stock_digest', 'receiver' => 'admin',
+            'name'    => 'Low Stock Digest',
+            'subject' => 'Low stock alert: {count} products on {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Low stock alert: {count} products' )
+                . $this->order_lead( 'These products dropped to or below your low-stock threshold of <strong>{threshold}</strong> in one update &mdash; a stock import, a bulk edit or an order with several lines:' )
+                . '{products_table}'
+                . $this->order_btn( '{products_admin_url}', 'Open Products' )
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">Restock these items to avoid losing sales. When a single product runs low you receive the "Product Low Stock Notification" instead.</p>',
+                $admin_footer
+            ),
+        ];
         $rows[] = [ 'slug' => 'new_review', 'receiver' => 'admin',
             'name'    => 'New Review Posted',
             'subject' => 'New product review on {site_name}',
@@ -1739,6 +1754,41 @@ class NotificationsController {
         return $out;
     }
 
+    /**
+     * Migration 79 (0.2.66, F22 + F34): insert the template rows that are new in
+     * this version and missing on the store (today: `low_stock_digest`). Nothing
+     * existing is touched; an empty table is left to the lazy seeder. Re-entry safe.
+     *
+     * @return int Rows inserted.
+     */
+    public function insert_missing_templates(): int {
+        global $wpdb;
+        $table = $wpdb->prefix . 'tc_email_templates';
+
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix + a constant
+        if ( (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ) === 0 ) {
+            return 0;
+        }
+        $inserted = 0;
+        foreach ( $this->misc_template_seeds() as $seed ) {
+            $exists = (int) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $seed['slug'], $seed['receiver'] ) );
+            if ( $exists ) {
+                continue;
+            }
+            $wpdb->insert( $table, [
+                'slug'      => $seed['slug'],
+                'receiver'  => $seed['receiver'],
+                'name'      => $seed['name'],
+                'subject'   => $seed['subject'],
+                'body_html' => $seed['body'],
+                'status'    => 'active',
+            ] );
+            $inserted++;
+        }
+        // phpcs:enable
+        return $inserted;
+    }
+
     /* ──────────────────────────────────────────────────────────────────────
      * B77 slice 1 (S539) — the event schema as the single source of truth for
      * defaults and layouts, and the slug → event map that makes the Templates
@@ -1790,6 +1840,7 @@ class NotificationsController {
         if ( class_exists( '\TitanCart\Modules\GiftCards\GiftCardManager' ) ) {
             $raw = array_merge( $raw, \TitanCart\Modules\GiftCards\GiftCardManager::RAW_TOKENS );
         }
+        $raw[] = 'products_table'; // F34 (S545): the low-stock digest's rows
         return array_values( array_unique( $raw ) );
     }
 
@@ -1834,6 +1885,7 @@ class NotificationsController {
             'order_tracking'           => 'order.shipped',          // B80: a changed tracking number with the box ticked
             'back_in_stock'            => 'product.back_in_stock',
             'low_stock'                => 'product.low_stock',
+            'low_stock_digest'         => 'product.low_stock',      // F34 (S545): several products in one request
             'gift_card'                => 'giftcard.status_active',
             'account_welcome'          => 'account.created',
             'account_created'          => 'account.created',
@@ -1928,6 +1980,13 @@ class NotificationsController {
         return $shipment + $order + $return + $gift + [
             'reset_url' => home_url( '/' ), 'product_name' => 'Wireless Headphones Pro', 'product_url' => home_url( '/shop/' ),
             'product_code' => 'WHP-001', 'stock_amount' => '3', 'group_name' => 'Wholesale',
+            // product.low_stock digest (F34, S545)
+            'count' => '3', 'threshold' => '5', 'products_admin_url' => admin_url( 'admin.php?page=titancart#/products' ),
+            'products_table' => \TitanCart\Modules\Notifications\NotificationManager::low_stock_table_html( [
+                [ 'product_id' => 101, 'name' => 'Wireless Headphones Pro', 'sku' => 'WHP-001', 'stock_quantity' => 3 ],
+                [ 'product_id' => 102, 'name' => 'Riverton Shawl Cardigan', 'sku' => 'RSC-M-GRY', 'stock_quantity' => 2 ],
+                [ 'product_id' => 103, 'name' => 'Test Canvas Tote', 'sku' => 'TOTE-01', 'stock_quantity' => 5 ],
+            ] ),
             'review_rating' => '5', 'reviewer_name' => 'James Cooper', 'review_text' => 'Absolutely love these headphones!',
             'reply_text' => 'Thank you for your kind review!', 'discount_amount' => '15%', 'coupon_code' => 'SAVE15NOW',
             'points_earned' => '142', 'points_balance' => '1,350',

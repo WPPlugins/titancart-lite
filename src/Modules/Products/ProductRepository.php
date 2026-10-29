@@ -23,6 +23,7 @@ namespace TitanCart\Modules\Products;
 use TitanCart\DB\Database;
 use TitanCart\Services\SettingsService;
 use TitanCart\Core\LogService;
+use TitanCart\Services\StockEvents;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -1160,8 +1161,29 @@ class ProductRepository {
             // features) still processes below — those are independent writes
             // against their own tables and the vendor PUT may have legitimately
             // changed e.g. only `name` (translation table, not tc_products).
+            // F22 + F34 (S545): a direct stock write (the editor, Bulk Edit, the
+            // group-member inline edit, the WooCommerce import) crosses the same
+            // bands a sale does. Read the quantity before the UPDATE and hand both
+            // to the collector; the events fire once, on shutdown.
+            $stock_before = null;
+            if ( array_key_exists( 'stock_quantity', $row ) ) {
+                $stock_before = $this->db->getRow(
+                    "SELECT stock_quantity, track_inventory FROM {$this->t_products} WHERE id = ?i",
+                    $product_id
+                );
+            }
+
             if ( ! empty( $row ) ) {
                 $this->db->update( 'products', $row, [ 'id' => $product_id ] );
+
+                if ( $stock_before ) {
+                    StockEvents::note(
+                        $product_id,
+                        (int) $stock_before['stock_quantity'],
+                        (int) $row['stock_quantity'],
+                        (int) ( $row['track_inventory'] ?? $stock_before['track_inventory'] ) === 1
+                    );
+                }
 
                 // Auto-create 301 redirect if slug changed.
                 if ( $old_slug !== '' && isset( $row['slug'] ) && $row['slug'] !== $old_slug ) {
@@ -1304,10 +1326,21 @@ class ProductRepository {
             $product_id
         );
 
-        $new_qty = (int) $this->db->getField(
-            "SELECT stock_quantity FROM {$this->t_products} WHERE id = ?i",
+        $after   = $this->db->getRow(
+            "SELECT stock_quantity, track_inventory FROM {$this->t_products} WHERE id = ?i",
             $product_id
         );
+        $new_qty = (int) ( $after['stock_quantity'] ?? 0 );
+
+        // F22 (S545): the crossing back INTO stock (an RMA return, an order edit,
+        // a positive stock adjust) is collected and fired on shutdown so the
+        // waitlist can be mailed. The UPDATE above touches tracked rows only, so
+        // an untracked product is skipped here as well. prev = new - delta is
+        // exact unless GREATEST(0, …) clamped — and a clamp means new = 0, which
+        // is never a restock.
+        if ( (int) ( $after['track_inventory'] ?? 0 ) === 1 ) {
+            StockEvents::note_restock( $product_id, $new_qty - $delta, $new_qty );
+        }
 
         // Low stock threshold warning.
         $threshold = SettingsService::int( 'general', 'catalog_low_stock_threshold', 0 );
