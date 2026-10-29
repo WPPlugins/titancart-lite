@@ -526,7 +526,11 @@ class AccountManager {
             $fields_manager->persist_section_values( $customer_id, 'contact', $custom_fields );
         }
 
-        do_action( 'titancart_customer_profile_updated', $customer_id, $data );
+        // B80 (S544): the third argument names the SOURCE — 'customer' here (the
+        // My Account form and PUT /account/profile), 'admin' from the Customers
+        // page — so the "Account details updated" mail goes out only for the
+        // customer's own change. Two-argument listeners (the webhook) are unaffected.
+        do_action( 'titancart_customer_profile_updated', $customer_id, $data, 'customer' );
 
         return true;
     }

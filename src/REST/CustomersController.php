@@ -411,7 +411,9 @@ class CustomersController {
         // fields that changed (it feeds the webhook's changed[] surfacing); fire only
         // when something actually changed so a no-op PUT stays silent.
         if ( $mutated ) {
-            do_action( 'titancart_customer_profile_updated', $id, $data );
+            // B80 (S544): 'admin' = an administrator's edit; the "Account details
+            // updated" mail (NotificationManager) fires only for source 'customer'.
+            do_action( 'titancart_customer_profile_updated', $id, $data, 'admin' );
         }
 
         return new WP_REST_Response( [ 'success' => true ] );

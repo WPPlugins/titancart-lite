@@ -68,7 +68,15 @@ class Mailer {
     public const RAW_TOKENS = [
         'order_items', 'order_totals', 'billing_address', 'shipping_address', 'customer_note',
         'payment_instructions', 'downloads', 'site_logo', 'company_footer', 'capture_notice',
+        // B80 (S544): the shipment mail's blocks (send_shipment()).
+        'shipment_items', 'tracking_button', 'shipment_note',
     ];
+
+    /**
+     * Carrier code → display name for the shipment mail's {carrier} token. The
+     * codes are the ones the Fulfillment form offers (ShipmentManager::get_carriers()).
+     */
+    private const CARRIER_NAMES = [ 'usps' => 'USPS', 'ups' => 'UPS', 'fedex' => 'FedEx', 'dhl' => 'DHL', 'other' => 'Other' ];
 
     /**
      * In-request stash of just-issued download keys, keyed by order_id.
@@ -403,6 +411,141 @@ class Mailer {
         $this->send_templated( 'order.status_' . $handle, $slug, 'admin', self::get_admin_email(), $order, (array) ( $order['items'] ?? [] ), [
             'old_status' => $this->status_label( $old_handle ),
         ] );
+    }
+
+    /**
+     * The shipment mail — B80 (S544). Sent when an administrator ticks "E-mail the
+     * customer about this shipment" on Sales → Fulfillment: `order_shipped` for a
+     * new shipment, `order_tracking` when the tracking number of an existing one
+     * is changed. Event `order.shipped` (customer); TemplateMailer applies the
+     * toggle and the row's Disabled status. The tokens are the order set plus
+     * THIS shipment's carrier / number / date / comments, and `{shipment_items}` —
+     * only the lines in this shipment, with the quantity shipped (an order can
+     * ship in several parcels). `{tracking_button}` is the Track button, or ''
+     * when the carrier has no tracking URL (DHL / Other), so a template never
+     * shows a dead button.
+     *
+     * @param array  $order     Full order row with items (OrderManager::get_order()).
+     * @param array  $shipment  ShipmentManager::get_shipment() row (items included).
+     * @param string $slug      'order_shipped' | 'order_tracking'.
+     */
+    public function send_shipment( array $order, array $shipment, string $slug = 'order_shipped' ): bool {
+        $to = sanitize_email( (string) ( $order['billing_email'] ?? '' ) );
+        if ( ! is_email( $to ) ) {
+            return false;
+        }
+        $slug = $slug === 'order_tracking' ? 'order_tracking' : 'order_shipped';
+
+        $tracking = trim( (string) ( $shipment['tracking_number'] ?? '' ) );
+        $carrier  = strtolower( trim( (string) ( $shipment['carrier'] ?? '' ) ) );
+        $url      = '';
+        if ( $tracking !== '' && class_exists( '\TitanCart\Modules\Shipping\ShipmentManager' ) ) {
+            $url = (string) ( new \TitanCart\Modules\Shipping\ShipmentManager() )->get_tracking_url( $carrier, $tracking );
+        }
+        $url = (string) apply_filters( 'titancart_shipment_tracking_url', $url, $carrier, $tracking, $shipment );
+
+        $extra = $this->shipment_tokens( $shipment, $url, (string) ( $order['shipping_method'] ?? '' ) );
+
+        return $this->send_templated( 'order.shipped', $slug, 'customer', $to, $order, (array) ( $order['items'] ?? [] ), $extra );
+    }
+
+    /**
+     * The shipment-specific tokens (added on top of order_tokens()).
+     *
+     * @param string $url            Tracking URL ('' when the carrier has none).
+     * @param string $method_fallback The order's shipping method when the shipment names none.
+     * @return array<string,string>
+     */
+    private function shipment_tokens( array $shipment, string $url, string $method_fallback = '' ): array {
+        $tracking = trim( (string) ( $shipment['tracking_number'] ?? '' ) );
+        $carrier  = strtolower( trim( (string) ( $shipment['carrier'] ?? '' ) ) );
+        $comments = trim( wp_strip_all_tags( (string) ( $shipment['comments'] ?? '' ) ) );
+        $when     = ! empty( $shipment['shipped_at'] ) ? (string) $shipment['shipped_at'] : (string) ( $shipment['created_at'] ?? '' );
+        return [
+            'tracking_number'   => $tracking,
+            'tracking_url'      => $url,
+            'carrier'           => self::CARRIER_NAMES[ $carrier ] ?? ( $carrier !== '' ? strtoupper( $carrier ) : '' ),
+            'shipped_at'        => $when !== '' ? titancart_format_date( $when ) : '',
+            'shipment_comments' => $comments,
+            'shipping_method'   => (string) ( ( $shipment['shipping_method_name'] ?? '' ) ?: $method_fallback ),
+            // raw ↓
+            'shipment_items'    => $this->shipment_items_html( (array) ( $shipment['items'] ?? [] ) ),
+            'tracking_button'   => $url !== '' ? $this->tracking_button_html( $url ) : '',
+            'shipment_note'     => $comments === '' ? '' : '<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:0 0 24px;font-size:13px;line-height:1.6;"><strong style="display:block;margin-bottom:4px;">' . esc_html__( 'Note from the store:', 'titancart-lite' ) . '</strong>' . nl2br( esc_html( $comments ) ) . '</div>',
+        ];
+    }
+
+    /**
+     * Shipment tokens built from the sample order (Templates tab "Send test" for
+     * the "Order Shipped" / "Tracking information updated" rows).
+     *
+     * @return array<string,string>
+     */
+    public function sample_shipment_tokens(): array {
+        [ , $items ] = self::sample_order();
+        $lines = [];
+        foreach ( $items as $item ) {
+            $lines[] = [ 'product_name' => (string) ( $item['name'] ?? '' ), 'product_code' => (string) ( $item['sku'] ?? '' ), 'quantity' => (int) ( $item['quantity'] ?? 1 ) ];
+        }
+        $shipment = [
+            'tracking_number'      => '1Z999AA10123456784',
+            'carrier'              => 'ups',
+            'shipped_at'           => current_time( 'mysql' ),
+            'comments'             => 'Left with the building reception as requested.',
+            'shipping_method_name' => 'UPS Ground',
+            'items'                => $lines,
+        ];
+        return $this->shipment_tokens( $shipment, 'https://www.ups.com/track?tracknum=1Z999AA10123456784', 'UPS Ground' );
+    }
+
+    /** The lines of ONE shipment: product, Product Code, quantity shipped. */
+    private function shipment_items_html( array $items ): string {
+        $th = 'background:#f9fafb;color:#6b7280;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;padding:10px 12px;border-bottom:1px solid #e5e7eb;';
+        $td = 'padding:12px;border-bottom:1px solid #f0f2f5;vertical-align:top;font-size:13px;';
+
+        $html = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">'
+            . '<tr>'
+            . '<th align="left" style="' . $th . '">' . esc_html__( 'Product', 'titancart-lite' ) . '</th>'
+            . '<th align="center" style="' . $th . 'text-align:center;">' . esc_html__( 'Qty shipped', 'titancart-lite' ) . '</th>'
+            . '</tr>';
+        foreach ( $items as $item ) {
+            $cell = '<strong>' . esc_html( (string) ( $item['product_name'] ?? $item['name'] ?? '' ) ) . '</strong>';
+            $code = (string) ( $item['product_code'] ?? $item['sku'] ?? '' );
+            if ( $code !== '' ) {
+                $cell .= '<br><span style="font-size:11px;color:#6b7280;">' . esc_html__( 'Product Code:', 'titancart-lite' ) . ' ' . esc_html( $code ) . '</span>';
+            }
+            $html .= '<tr>'
+                . '<td style="' . $td . '">' . $cell . '</td>'
+                . '<td align="center" style="' . $td . 'text-align:center;white-space:nowrap;">' . (int) ( $item['quantity'] ?? 1 ) . '</td>'
+                . '</tr>';
+        }
+        return $html . '</table>';
+    }
+
+    /** The "Track Your Package" button (accent colour), as a raw block. */
+    private function tracking_button_html( string $url ): string {
+        $accent = (string) apply_filters( 'titancart_email_accent_color', '#1F6AE1' );
+        return '<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 28px;"><tr>'
+            . '<td style="background:' . esc_attr( $accent ) . ';border-radius:8px;padding:12px 28px;text-align:center;">'
+            . '<a href="' . esc_url( $url ) . '" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;letter-spacing:.2px;">' . esc_html__( 'Track Your Package', 'titancart-lite' ) . '</a>'
+            . '</td></tr></table>';
+    }
+
+    /**
+     * The branded wrapper's tokens — the header logo (or site name), the © /
+     * address / phone footer and the accent colour — for TemplateMailer's common
+     * set, so every template (not only the order mails) can use the same wrapper.
+     * [B80, S544]
+     *
+     * @return array{site_logo:string, company_footer:string, accent_color:string}
+     */
+    public static function wrapper_tokens(): array {
+        $self = new self();
+        return [
+            'site_logo'      => $self->site_logo_html(),
+            'company_footer' => $self->company_footer_html(),
+            'accent_color'   => (string) apply_filters( 'titancart_email_accent_color', '#1F6AE1' ),
+        ];
     }
 
     // ══════════════════════════════════════════════════════════════════════════

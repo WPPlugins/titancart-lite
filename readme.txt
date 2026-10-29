@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.64
+Stable tag: 0.2.65
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,15 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.65 =
+* Added: a shipment e-mail. Tick "E-mail the customer about this shipment" when you create a shipment under Sales → Fulfillment and the customer receives the "Order Shipped" e-mail with the items in that shipment, the carrier, the tracking number and a Track button. Changing the tracking number of an existing shipment with the box ticked sends "Tracking information updated". Both are templates under Settings → Notifications → Templates.
+* Changed: every remaining e-mail now renders its template under Settings → Notifications → Templates — the gift card, the return e-mails (requested, approved, declined, completed), the account e-mails, the back-in-stock, low-stock and new-review notices. No row is marked "Built-in layout" any more; editing the subject or body changes what is sent. Templates you edited keep your edits; untouched ones move to the branded layout with your logo, colour and company footer.
+* Added: the Department E-mail Addresses under Settings → General Settings → Company now work. The user department is the From address of the account e-mails; the support department becomes the Reply-To of every customer e-mail and is available as the {support_email} placeholder; the newsletter Reply-To is set on every campaign.
+* Added: "Account details were updated" (Settings → Notifications, Account group) — sent when a customer changes their own details under My Account. Off until you switch it on.
+* Added: "Live shipping rates failed" (System group) — when USPS, UPS or FedEx rejects a live-rate request, the store administrator gets at most one e-mail per carrier per hour and every failure is listed under Settings → System Logs. Off until you switch it on.
+* Changed: the e-mail to the administrator about an order status change has its own subject, so it is no longer threaded under the customer's e-mail in Gmail.
+* Fixed: the "New return request" e-mail went to the order department; it now goes to the site administrator address like every other administrator notice.
 
 = 0.2.64 =
 * Changed: every order e-mail (confirmation, new-order notice to the administrator, order received while a card payment is authorised or under review, status changes to the customer and the administrator, download links) is now sent from its template under Settings → Notifications → Templates. Editing the subject or body there changes what is sent; before, the edits were saved but the mails used a fixed layout.

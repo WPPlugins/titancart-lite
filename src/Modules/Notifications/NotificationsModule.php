@@ -42,6 +42,9 @@ class NotificationsModule {
 		add_action( 'titancart_customer_registered',     [ NotificationManager::class, 'on_customer_registered' ], 10, 4 );
 		add_action( 'titancart_customer_status_changed', [ NotificationManager::class, 'on_customer_status_changed' ], 10, 3 );
 		add_action( 'titancart_review_created',          [ NotificationManager::class, 'on_review_created' ], 10, 4 );
+		// B80 (S544): account.updated — the customer's OWN profile change (source
+		// 'customer'); an administrator's edit (source 'admin') sends nothing.
+		add_action( 'titancart_customer_profile_updated', [ NotificationManager::class, 'on_customer_profile_updated' ], 10, 3 );
 
 		// REST surface for the SPA bell.
 		add_action( 'rest_api_init', [ self::class, 'register_routes' ] );

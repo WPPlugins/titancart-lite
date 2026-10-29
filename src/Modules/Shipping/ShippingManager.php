@@ -508,6 +508,57 @@ class ShippingManager {
         }
     }
 
+    /**
+     * A live-rate carrier failed (B80, S544): write a System Logs row every time
+     * and send the "Shipping rate request error" administrator mail — event
+     * `system.shipping_error` (opt-in), template `shipping_error` — at most once
+     * per carrier per hour (a transient holds the hour). CS-Cart mails after 30
+     * logged errors in an hour; TitanCart has no request log to count from, and
+     * the first failure already means a checkout without live rates, so the
+     * first one mails and the rest of the hour only logs. Never throws.
+     *
+     * Core code, both editions; only reachable from the Pro-only live-rate path,
+     * so Lite never calls it.
+     */
+    public function notify_shipping_error( string $carrier, string $method_name, string $message ): void {
+        $carrier = strtolower( trim( $carrier ) );
+        $names   = [ 'usps' => 'USPS', 'ups' => 'UPS', 'fedex' => 'FedEx' ];
+        $label   = $names[ $carrier ] ?? strtoupper( $carrier );
+        $message = trim( $message );
+
+        try {
+            if ( class_exists( '\TitanCart\Core\LogService' ) ) {
+                \TitanCart\Core\LogService::warning( 'shipping', 'rate_error', sprintf( '%s live rates failed: %s', $label, $message ), [
+                    'carrier'         => $carrier,
+                    'shipping_method' => $method_name,
+                ] );
+            }
+
+            $key = 'titancart_shipping_error_mailed_' . preg_replace( '/[^a-z0-9_]/', '', $carrier );
+            if ( get_transient( $key ) ) {
+                return;
+            }
+            set_transient( $key, time(), HOUR_IN_SECONDS );
+
+            \TitanCart\Services\TemplateMailer::send(
+                'system.shipping_error',
+                'shipping_error',
+                'admin',
+                \TitanCart\Modules\Orders\Mailer::get_admin_email(),
+                [
+                    'carrier'            => $label,
+                    'shipping_method'    => $method_name !== '' ? $method_name : $label,
+                    'error_message'      => $message,
+                    'error_time'         => titancart_format_datetime( gmdate( 'Y-m-d H:i:s' ) ),
+                    'shipping_admin_url' => admin_url( 'admin.php?page=titancart#/shipping' ),
+                    'logs_admin_url'     => admin_url( 'admin.php?page=titancart#/logs' ),
+                ]
+            );
+        } catch ( \Throwable $e ) {
+            titancart_log( '[TitanCart] shipping error notification failed: ' . $e->getMessage() );
+        }
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     // METHOD CRUD
     // ══════════════════════════════════════════════════════════════════════════

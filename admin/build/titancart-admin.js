@@ -14289,7 +14289,11 @@
 
         // Shipment form
         var [form, setForm] = useState({
-            order_id:'', tracking_number:'', carrier:'', status_id:'', comments:'', shipped_at:''
+            order_id:'', tracking_number:'', carrier:'', status_id:'', comments:'', shipped_at:'',
+            // B80 (S544): "E-mail the customer about this shipment" — ticked by default for a
+            // NEW shipment (the "Order Shipped" mail), unticked when editing (a changed
+            // tracking number with the box ticked sends "Tracking information updated").
+            notify_customer: true
         });
 
         // For new: order items to pick from
@@ -14331,6 +14335,7 @@
                         status_id: String(d.status_id || ''),
                         comments: d.comments || '',
                         shipped_at: d.shipped_at_input || '',
+                        notify_customer: false,
                     });
                     setLoading(false);
                 }).catch(function(){ setLoading(false); });
@@ -14422,9 +14427,10 @@
                     status_id: form.status_id ? Number(form.status_id) : undefined,
                     comments: form.comments,
                     shipped_at: form.shipped_at || undefined,
+                    notify_customer: !!form.notify_customer,
                 }}).then(function(d) {
                     setSaving(false);
-                    flash('success','Shipment created.');
+                    flash('success', form.notify_customer ? 'Shipment created — the customer has been e-mailed.' : 'Shipment created.');
                     if (d && d.id) navigate('fulfillment/' + d.id);
                 }).catch(function(e) { setSaving(false); flash('error', e.message || 'Failed.'); });
             } else {
@@ -14434,6 +14440,7 @@
                     status_id: form.status_id ? Number(form.status_id) : undefined,
                     comments: form.comments,
                     shipped_at: form.shipped_at || undefined,
+                    notify_customer: !!form.notify_customer,
                 }}).then(function() { setSaving(false); flash('success','Shipment updated.'); }).catch(function(e) { setSaving(false); flash('error', e.message || 'Failed.'); });
             }
         }
@@ -14594,10 +14601,20 @@
                             h('input', { value:form.tracking_number, onChange:function(e){ upd('tracking_number', e.target.value); }, placeholder:'e.g. 1Z999AA10123456784',
                                 style:Object.assign({},fs,{ width:'100%', fontFamily:'monospace' }) })
                         ),
-                        h('div', null,
+                        h('div', { style:{ marginBottom:S.lg } },
                             h('label', { style:labelSty }, 'Shipped Date'),
                             h('input', { type:'datetime-local', value:form.shipped_at, onChange:function(e){ upd('shipped_at', e.target.value); },
                                 style:Object.assign({},fs,{ width:'100%' }) })
+                        ),
+                        /* B80 (S544): the shipment mail — Settings → Notifications "Shipment sent (with tracking)" */
+                        h('label', { style:{ display:'flex', alignItems:'flex-start', gap:8, fontSize:13, cursor:'pointer' } },
+                            h('input', { type:'checkbox', checked:!!form.notify_customer, onChange:function(e){ upd('notify_customer', e.target.checked); }, style:{ marginTop:3 } }),
+                            h('span', null,
+                                'E-mail the customer about this shipment',
+                                h('span', { style:{ display:'block', fontSize:11, color:mutedColor, marginTop:2 } },
+                                    isNew ? 'Sends the "Order Shipped" e-mail with the items in this shipment and the tracking link.'
+                                          : 'Sends "Tracking information updated" if you change the tracking number.')
+                            )
                         )
                     ),
 
@@ -29388,7 +29405,47 @@
             '{coupon_code}':     'SAVE15NOW',
             '{points_earned}':   '142',
             '{points_balance}':  '1,350',
-            '{error_message}':   'USPS API: Rate request timeout after 30 seconds. Server returned HTTP 503.',
+            '{error_message}':   'USPS Priority Mail rate request: cURL error 28: Operation timed out after 15001 milliseconds',
+            /* B80 (S544): shipment, return, gift card, system and account-updated tokens */
+            '{carrier}':         'UPS',
+            '{shipped_at}':      'April 29, 2026',
+            '{shipment_comments}': 'Left with the building reception as requested.',
+            '{shipment_note}':   '<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:0 0 24px;font-size:13px;"><strong style="display:block;margin-bottom:4px;">Note from the store:</strong>Left with the building reception as requested.</div>',
+            '{shipment_items}':  '<table width="100%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;font-size:13px;">'
+                + '<tr style="background:#f9fafb;border-bottom:1px solid #e5e7eb;"><td style="font-weight:600;">Product</td><td style="font-weight:600;text-align:center;">Qty shipped</td></tr>'
+                + '<tr style="border-bottom:1px solid #e5e7eb;"><td>Wireless Headphones Pro<br><span style="font-size:11px;color:#6b7280;">Product Code: WHP-001</span></td><td style="text-align:center;">1</td></tr>'
+                + '</table>',
+            '{tracking_button}': '<table cellpadding="0" cellspacing="0" style="margin:0 0 28px;"><tr><td style="background:#1F6AE1;border-radius:8px;padding:12px 28px;text-align:center;"><a href="#" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;">Track Your Package</a></td></tr></table>',
+            '{return_id}':       '42',
+            '{return_status}':   'Approved',
+            '{return_action}':   'Refund',
+            '{return_reason}':   'Wrong size',
+            '{refund_amount}':   '99.99 USD',
+            '{return_date}':     'April 28, 2026',
+            '{return_url}':      'https://store.example.com/my-account/returns/?view=42',
+            '{return_admin_url}':'https://store.example.com/wp-admin/#/returns/42',
+            '{return_items}':    '<table width="100%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;font-size:13px;">'
+                + '<tr style="background:#f9fafb;border-bottom:1px solid #e5e7eb;"><td style="font-weight:600;">Item</td><td style="font-weight:600;text-align:center;">Qty</td><td style="font-weight:600;text-align:right;">Value</td></tr>'
+                + '<tr style="border-bottom:1px solid #e5e7eb;"><td>Wireless Headphones Pro</td><td style="text-align:center;">1</td><td style="text-align:right;">99.99 USD</td></tr>'
+                + '</table>',
+            '{customer_comment}':'<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:0 0 24px;font-size:13px;"><strong style="display:block;margin-bottom:4px;">Your comment:</strong>The medium runs small — I would like a refund.</div>',
+            '{admin_note}':      '<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:0 0 24px;font-size:13px;"><strong style="display:block;margin-bottom:4px;">Message from the store:</strong>Please pack the headphones in their original box.</div>',
+            '{next_steps}':      '<p style="margin:0 0 24px;font-size:13px;line-height:1.7;">Please ship the item(s) back to us. Once we receive and inspect them, we will process your refund.</p>',
+            '{gift_card_balance}': '$50.00',
+            '{gift_card_sender}':  'James Cooper',
+            '{gift_card_recipient}': 'Sarah Mitchell',
+            '{gift_card_expires}': 'April 28, 2027',
+            '{gift_card_message}': '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:0 0 28px;text-align:center;font-style:italic;font-size:15px;">“Happy birthday! Treat yourself to something nice.”</div>',
+            '{gift_card_expiry_note}': '<p style="text-align:center;color:#D97706;font-size:12px;margin:0 0 16px;">This gift card expires on <strong>April 28, 2027</strong>.</p>',
+            '{shop_url}':        'https://store.example.com/shop/',
+            '{support_email}':   'support@example.com',
+            '{error_time}':      'April 29, 2026 14:02',
+            '{shipping_admin_url}': 'https://store.example.com/wp-admin/#/shipping',
+            '{logs_admin_url}':  'https://store.example.com/wp-admin/#/logs',
+            '{changed_fields}':  'E-mail address, Phone',
+            '{updated_at}':      'April 29, 2026 14:02',
+            '{customer_admin_url}': 'https://store.example.com/wp-admin/#/customers/18',
+            '{account_url}':     'https://store.example.com/my-account/',
         };
 
         function previewHtml(html) {
@@ -29663,6 +29720,40 @@
                             ['{reviewer_name}',   'Reviewer name'],
                             ['{review_text}',     'Review content'],
                             ['{reply_text}',      'Reply content'],
+                            /* B80 (S544) */
+                            ['{support_email}',   'Support department e-mail (falls back to the order department)'],
+                            ['{carrier}',         'Carrier of this shipment (shipment mails)'],
+                            ['{shipped_at}',      'Ship date of this shipment'],
+                            ['{shipment_items}',  'Items in this shipment with qty shipped (HTML)'],
+                            ['{tracking_button}', 'Track button, empty when the carrier has no tracking link (HTML)'],
+                            ['{shipment_note}',   'Shipment comments block, empty when none (HTML)'],
+                            ['{shipment_comments}', 'Shipment comments as plain text'],
+                            ['{return_id}',       'Return number'],
+                            ['{return_status}',   'Return status'],
+                            ['{return_action}',   'Refund / Exchange / Store credit'],
+                            ['{return_reason}',   'Return reason'],
+                            ['{refund_amount}',   'Refund value'],
+                            ['{return_items}',    'Returned items table (HTML)'],
+                            ['{customer_comment}','Customer comment block, empty when none (HTML)'],
+                            ['{admin_note}',      'Your note on a status change, empty when none (HTML)'],
+                            ['{next_steps}',      'What happens next, by status and action (HTML)'],
+                            ['{return_url}',      'Return link (My Account)'],
+                            ['{return_admin_url}','Return link in the admin'],
+                            ['{gift_card_sender}', 'Gift card sender'],
+                            ['{gift_card_recipient}', 'Gift card recipient'],
+                            ['{gift_card_balance}', 'Gift card balance'],
+                            ['{gift_card_expires}', 'Gift card expiry date'],
+                            ['{gift_card_message}', 'Personal message block, empty when none (HTML)'],
+                            ['{gift_card_expiry_note}', 'Expiry sentence, empty when no expiry (HTML)'],
+                            ['{shop_url}',        'Shop page link'],
+                            ['{error_message}',   'Carrier error text (shipping error mail)'],
+                            ['{error_time}',      'When the carrier error happened'],
+                            ['{shipping_admin_url}', 'Shipping settings link in the admin'],
+                            ['{logs_admin_url}',  'System Logs link in the admin'],
+                            ['{changed_fields}',  'Which account details changed'],
+                            ['{updated_at}',      'When the account was updated'],
+                            ['{customer_admin_url}', 'Customer link in the admin'],
+                            ['{account_url}',     'My Account link'],
                         ].map(function(pair) {
                             return h('div', { key:pair[0], style:{ marginBottom:4, display:'flex', alignItems:'baseline', gap:4 } },
                                 h('code', { style:{ fontSize:10, background:dark?'#171717':'#F5F5F5', padding:'1px 5px', borderRadius:3, color:TC.accent, cursor:'pointer', whiteSpace:'nowrap' },

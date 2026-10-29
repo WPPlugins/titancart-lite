@@ -58,12 +58,26 @@ class EmailTransport {
             ? $order_email
             : get_option( 'admin_email' );
 
-        if ( $from_name !== '' ) {
-            $phpmailer->FromName = $from_name;
-        }
+        // B80 (S544): a From a TitanCart mail set itself stays. Until 0.2.64 this
+        // block replaced EVERY From with the order department, so the per-event
+        // department (TemplateMailer::headers_for — users department for the
+        // account mails, site administrator for system mails) could never reach
+        // the wire. Only WordPress's own default (`wordpress@<host>`, what every
+        // core mail and a header-less wp_mail() arrive with) and an empty From
+        // are replaced. The envelope sender (Sender / Return-Path) stays the
+        // order department — the authenticated mailbox on an SMTP transport.
+        $current_from = (string) $phpmailer->From;
+        $is_default   = $current_from === '' || str_starts_with( strtolower( $current_from ), 'wordpress@' );
         if ( is_string( $from_email ) && is_email( $from_email ) ) {
-            $phpmailer->From   = $from_email;
+            if ( $is_default ) {
+                $phpmailer->From = $from_email;
+                if ( $from_name !== '' ) {
+                    $phpmailer->FromName = $from_name;
+                }
+            }
             $phpmailer->Sender = $from_email;
+        } elseif ( $is_default && $from_name !== '' ) {
+            $phpmailer->FromName = $from_name;
         }
 
         // ── Transport method ─────────────────────────────────────────────────

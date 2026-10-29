@@ -27,6 +27,15 @@
  * that carry HTML (the $raw list) so the items table and address blocks
  * arrive as markup while every plain token stays escaped.
  *
+ * Since B80 (S544, core 0.2.65) the shipment, return, gift-card and
+ * account-updated mails render here as well, the branded wrapper tokens
+ * (site_logo / company_footer / accent_color) are in the common set so every
+ * template can use the same wrapper, and the From address follows the event's
+ * department (Settings → General Settings → Company → Department E-mail
+ * Addresses): orders department by default, users department for the Account
+ * events, site administrator for System mails. A support-department address,
+ * when set, becomes the Reply-To of every customer mail.
+ *
  * @package TitanCart\Services
  */
 
@@ -38,6 +47,12 @@ use TitanCart\REST\Settings\NotificationsController;
 defined( 'ABSPATH' ) || exit;
 
 class TemplateMailer {
+
+    /**
+     * Common-set token keys that are trusted HTML in every template (the wrapper
+     * header and footer Orders\Mailer builds). Always substituted unescaped. [B80]
+     */
+    public const COMMON_RAW = [ 'site_logo', 'company_footer' ];
 
     /**
      * Send a templated e-mail.
@@ -87,7 +102,7 @@ class TemplateMailer {
          * @param string $receiver
          */
         $tokens = (array) apply_filters( 'titancart_template_email_tokens', self::common_tokens() + $tokens, $event_id, $receiver );
-        $raw    = array_merge( $raw, $append );
+        $raw    = array_merge( $raw, $append, self::COMMON_RAW );
 
         $subject = self::substitute( (string) $tpl['subject'], $tokens, false );
         $body    = self::append_missing_blocks( (string) $tpl['body_html'], $tokens, $append );
@@ -105,8 +120,7 @@ class TemplateMailer {
             return false;
         }
 
-        $mailer  = new Mailer();
-        $headers = $mailer->header_lines();
+        $headers = self::headers_for( $event_id, $receiver );
 
         $sent = wp_mail( $to, $subject, $html, $headers );
         if ( ! $sent ) {
@@ -184,7 +198,7 @@ class TemplateMailer {
             return null;
         }
         $tokens = self::common_tokens() + $tokens;
-        $raw    = array_merge( $raw, $append );
+        $raw    = array_merge( $raw, $append, self::COMMON_RAW );
         $body   = self::append_missing_blocks( (string) $tpl['body_html'], $tokens, $append );
         return [
             'subject' => self::substitute( (string) $tpl['subject'], $tokens, false ),
@@ -249,17 +263,82 @@ class TemplateMailer {
         return $row ?: null;
     }
 
+    /**
+     * Tokens every template can use. Since B80 the branded wrapper's three
+     * (`site_logo`, `company_footer`, `accent_color` — built by Orders\Mailer,
+     * the same values the order mails get) and `support_email` are here too, so
+     * a return / gift-card / account mail renders the same header and footer as
+     * an order mail. A sender's own value for a key wins over the common one.
+     */
     private static function common_tokens(): array {
         $site_name = (string) get_bloginfo( 'name' );
         $company   = SettingsService::get( 'company', 'company_name', '' );
-        $order_dpt = SettingsService::get( 'company', 'email_order_dept', '' );
+        $order_dpt = self::department_address( 'orders' );
 
         return [
             'site_name'     => $site_name,
             'site_url'      => (string) home_url(),
             'company_name'  => $company !== '' ? $company : $site_name,
-            'company_email' => ( $order_dpt !== '' && is_email( $order_dpt ) ) ? $order_dpt : (string) get_option( 'admin_email' ),
+            'company_email' => $order_dpt,
+            'support_email' => self::department_address( 'support' ),
+        ] + Mailer::wrapper_tokens();
+    }
+
+    /**
+     * A department address from Settings → General Settings → Company, with the
+     * fallback every TitanCart mail has always used: the order department, then
+     * the WordPress admin e-mail. `users` = account mails (CS-Cart's users
+     * department), `admin` = the site-administrator address, `support` = the
+     * help / support department, `newsletter` = the campaign Reply-To. [B80]
+     */
+    public static function department_address( string $department ): string {
+        $keys = [
+            'users'      => 'email_user_dept',
+            'admin'      => 'email_site_admin',
+            'support'    => 'email_support_dept',
+            'newsletter' => 'email_newsletter_reply',
+            'orders'     => 'email_order_dept',
         ];
+        $key = $keys[ $department ] ?? 'email_order_dept';
+        $val = trim( (string) SettingsService::get( 'company', $key, '' ) );
+        if ( $val !== '' && is_email( $val ) ) {
+            return $val;
+        }
+        $order = trim( (string) SettingsService::get( 'company', 'email_order_dept', '' ) );
+        if ( $order !== '' && is_email( $order ) ) {
+            return $order;
+        }
+        return (string) get_option( 'admin_email' );
+    }
+
+    /**
+     * Mail headers for a templated send: From = the event's department (the
+     * schema's `from` — `orders` unless an event says otherwise), plus a Reply-To
+     * of the support department on CUSTOMER mails when one is set. The From name
+     * is the company name (or the site name), as Orders\Mailer has always sent.
+     *
+     * EmailTransport (phpmailer_init) keeps a From a TitanCart mail set itself and
+     * only replaces WordPress's own `wordpress@` default — before B80 it forced the
+     * order department on every mail, which would have silently undone this.
+     */
+    public static function headers_for( string $event_id, string $receiver ): array {
+        $site_name  = (string) get_bloginfo( 'name' );
+        $company    = (string) SettingsService::get( 'company', 'company_name', '' );
+        $from_name  = $company !== '' ? $company : $site_name;
+        $department = class_exists( NotificationsController::class ) ? NotificationsController::event_from( $event_id ) : 'orders';
+        $from_email = self::department_address( $department );
+
+        $headers = [
+            sprintf( 'From: %s <%s>', $from_name, $from_email ),
+            'Content-Type: text/html; charset=UTF-8',
+        ];
+        if ( $receiver === 'customer' ) {
+            $support = trim( (string) SettingsService::get( 'company', 'email_support_dept', '' ) );
+            if ( $support !== '' && is_email( $support ) && strcasecmp( $support, $from_email ) !== 0 ) {
+                $headers[] = 'Reply-To: ' . $support;
+            }
+        }
+        return $headers;
     }
 
     /**

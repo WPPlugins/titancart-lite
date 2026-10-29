@@ -38,8 +38,9 @@ class ReviewsModule {
         add_shortcode( 'titancart_reviews',     [ $instance, 'render_reviews' ] );
         add_shortcode( 'titancart_review_form', [ $instance, 'render_review_form' ] );
 
-        // Auto-inject below the product detail on single product pages.
-        add_action( 'titancart_product_single_after', [ $instance, 'inject_reviews' ], 20 );
+        // (The `titancart_product_single_after` auto-inject listener was removed in
+        // 0.2.65 — nothing has dispatched that action since the reviews panel moved
+        // to the shortcode path; S543 §A / B80.)
 
         // Enqueue frontend script.
         add_action( 'wp_enqueue_scripts', [ $instance, 'enqueue_scripts' ] );
@@ -213,38 +214,6 @@ class ReviewsModule {
         ] );
 
         return (string) ob_get_clean();
-    }
-
-    /**
-     * Auto-inject reviews section after the product single template.
-     *
-     * Hooked on 'titancart_product_single_after' with priority 20.
-     * The product template fires this action and passes the product_id.
-     *
-     * @param  int $product_id
-     * @return void
-     */
-    public function inject_reviews( int $product_id ): void {
-        // WP.org R2 item 6: real kses at echo. The shortcodes render markup
-        // only (reviews JS moved to enqueued handles in the R1 sweep), so the
-        // post-content allowlist extended with form controls + the star SVGs
-        // covers the full output without stripping anything.
-        $common  = [ 'id' => true, 'class' => true, 'style' => true, 'data-*' => true, 'aria-hidden' => true, 'aria-label' => true, 'role' => true ];
-        $allowed = wp_kses_allowed_html( 'post' );
-        $allowed['form']     = $common + [ 'action' => true, 'method' => true, 'novalidate' => true ];
-        $allowed['input']    = $common + [ 'type' => true, 'name' => true, 'value' => true, 'placeholder' => true, 'required' => true, 'checked' => true, 'readonly' => true, 'disabled' => true, 'maxlength' => true, 'min' => true, 'max' => true, 'step' => true, 'autocomplete' => true ];
-        $allowed['textarea'] = $common + [ 'name' => true, 'rows' => true, 'cols' => true, 'placeholder' => true, 'required' => true, 'maxlength' => true ];
-        $allowed['select']   = $common + [ 'name' => true, 'required' => true, 'disabled' => true ];
-        $allowed['option']   = $common + [ 'value' => true, 'selected' => true, 'disabled' => true ];
-        $allowed['button']   = $common + [ 'type' => true, 'name' => true, 'value' => true, 'disabled' => true ];
-        $allowed['label']    = $common + [ 'for' => true ];
-        $allowed['fieldset'] = $common;
-        $allowed['legend']   = $common;
-        $allowed['svg']      = [ 'width' => true, 'height' => true, 'viewbox' => true, 'fill' => true, 'xmlns' => true, 'class' => true, 'aria-hidden' => true ];
-        $allowed['path']     = [ 'd' => true, 'fill' => true ];
-
-        echo wp_kses( do_shortcode( '[titancart_reviews product_id="' . (int) $product_id . '"]' ), $allowed );
-        echo wp_kses( do_shortcode( '[titancart_review_form product_id="' . (int) $product_id . '"]' ), $allowed );
     }
 
     // ══════════════════════════════════════════════════════════════════════════

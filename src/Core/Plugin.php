@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 77;
+    public const MIGRATION_LATEST = 78;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3663,7 +3663,27 @@ JS;
                     ) );
                 }
                 update_option( 'titancart_migration_version', 77, false );
-                // ⚠️ Adding Migration 78+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 78 (0.2.65, B80): the rest of the e-mail templates.
+            // ─────────────────────────────────────────────────────────────
+            // The shipment, gift-card, shipping-error, account and review rows
+            // move to the branded wrapper with real tokens; the return rows and
+            // the account-updated pair are inserted; the ADMIN order-status rows
+            // get a subject distinct from the customer's. Only an UNTOUCHED seed
+            // is rewritten — a customised body is kept. An empty table is left to
+            // the lazy seeder. Re-entry safe; the controller holds the logic.
+            if ( $migration_version < 78 ) {
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m78 = ( new \TitanCart\REST\Settings\NotificationsController() )->migrate_misc_templates();
+                    titancart_log( sprintf(
+                        '[TitanCart] Migration 78: e-mail templates — %d replaced (untouched seeds), %d inserted, %d kept (customised), %d admin status subjects updated.',
+                        $tc_m78['replaced'], $tc_m78['inserted'], $tc_m78['kept'], $tc_m78['resubjected']
+                    ) );
+                }
+                update_option( 'titancart_migration_version', 78, false );
+                // ⚠️ Adding Migration 79+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

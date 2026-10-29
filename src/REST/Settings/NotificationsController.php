@@ -128,12 +128,12 @@ class NotificationsController {
         // (TemplateMailer::event_enabled reads this; the SPA's isEnabled() does
         // too). Used for every ADMIN receiver that is NEW in this release, so an
         // upgrade never starts mailing an inbox that did not get that mail before.
-        // 'layout' => 'builtin' marks a mail still rendered from a PHP layout
-        // (templates/emails/*.php): the toggle and the template's Disabled status
-        // suppress it, the body editor does not change it. Since B79 (S543) every
-        // ORDER mail is rendered from its template row (Orders\Mailer), so the
-        // Orders group carries no built-in rows any more; the Gift Cards and
-        // Returns groups still do (slice 3, B80).
+        // 'layout' => 'builtin' marked a mail still rendered from a PHP layout.
+        // Since B79 (S543) every ORDER mail and since B80 (S544) every OTHER mail
+        // renders its template row, so no event carries it any more (the SPA's
+        // badge code stays, inert). 'from' => 'orders' | 'users' | 'admin' names
+        // the department whose address is the From (TemplateMailer::headers_for,
+        // B80): the order department unless an event says otherwise.
         $order_events = [
             [ 'id' => 'order.placed', 'name' => 'Order was placed', 'receivers' => ['customer','admin'],
               'hint' => 'Customer: the "Order Confirmation" template, or "Order Received" / "Payment Under Review" while a card payment is only authorised. Admin: the "New Order Notification" template.' ],
@@ -151,6 +151,10 @@ class NotificationsController {
         }
         $order_events[] = [ 'id' => 'order.downloads_ready', 'name' => 'Download links are ready', 'receivers' => ['customer'],
             'hint' => 'Sent when download links are issued after the confirmation already went out. A resend from the order page uses the "Download links resent" template and ignores this switch.' ];
+        // B80 (S544): the shipment mail — sent only when the administrator ticks the
+        // box on the Fulfillment form, so default ON starts nothing by itself.
+        $order_events[] = [ 'id' => 'order.shipped', 'name' => 'Shipment sent (with tracking)', 'receivers' => ['customer'],
+            'hint' => 'Sent when you tick "E-mail the customer about this shipment" on Sales → Fulfillment. A new shipment uses the "Order Shipped" template; changing the tracking number of an existing shipment with the box ticked uses "Tracking information updated".' ];
 
         $groups = [
             [
@@ -167,15 +171,17 @@ class NotificationsController {
             [
                 'group' => 'Account',
                 'events' => [
-                    [ 'id' => 'account.created',     'name' => 'Account was created',     'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ] ],
-                    [ 'id' => 'account.activated',   'name' => 'Account was activated',   'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'hint' => 'Sent when an administrator sets a customer\'s status to Active.' ],
-                    [ 'id' => 'account.deactivated', 'name' => 'Account was deactivated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'hint' => 'Sent when an administrator sets a customer\'s status to Disabled or Banned.' ],
+                    [ 'id' => 'account.created',     'name' => 'Account was created',     'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'from' => 'users' ],
+                    [ 'id' => 'account.activated',   'name' => 'Account was activated',   'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when an administrator sets a customer\'s status to Active.' ],
+                    [ 'id' => 'account.deactivated', 'name' => 'Account was deactivated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when an administrator sets a customer\'s status to Disabled or Banned.' ],
+                    // B80 (S544): the customer's OWN change under My Account; an administrator's edit sends nothing. Opt-in both ways.
+                    [ 'id' => 'account.updated',     'name' => 'Account details were updated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 0, 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when a customer changes their own details under My Account (not when you edit the account). Off until you switch it on.' ],
                 ],
             ],
             [
                 'group' => 'Customers',
                 'events' => [
-                    [ 'id' => 'customer.requires_activation', 'name' => 'Account requires activation', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ] ],
+                    [ 'id' => 'customer.requires_activation', 'name' => 'Account requires activation', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ], 'from' => 'users' ],
                 ],
             ],
         ];
@@ -183,7 +189,8 @@ class NotificationsController {
             $groups[] = [
                 'group' => 'Gift Cards',
                 'events' => [
-                    [ 'id' => 'giftcard.status_active', 'name' => 'Gift card delivered (card active)', 'receivers' => ['customer'], 'layout' => 'builtin' ],
+                    [ 'id' => 'giftcard.status_active', 'name' => 'Gift card delivered (card active)', 'receivers' => ['customer'],
+                      'hint' => 'Sent to the recipient when a digital gift card is created active, bought in the store, or re-sent from Growth → Gift Cards; the "Gift Card" template.' ],
                 ],
             ];
         }
@@ -191,10 +198,10 @@ class NotificationsController {
             $groups[] = [
                 'group' => 'Returns',
                 'events' => [
-                    [ 'id' => 'return.requested',        'name' => 'Return was requested',              'receivers' => ['customer','admin'], 'layout' => 'builtin', 'hint' => 'Admin: also needs "Notify admin" under Extensions → RMA.' ],
-                    [ 'id' => 'return.status_approved',  'name' => 'Return status changed to Approved',  'receivers' => ['customer'], 'layout' => 'builtin' ],
-                    [ 'id' => 'return.status_declined',  'name' => 'Return status changed to Declined',  'receivers' => ['customer'], 'layout' => 'builtin' ],
-                    [ 'id' => 'return.status_completed', 'name' => 'Return status changed to Completed', 'receivers' => ['customer'], 'layout' => 'builtin' ],
+                    [ 'id' => 'return.requested',        'name' => 'Return was requested',              'receivers' => ['customer','admin'], 'hint' => 'Admin: goes to the site-administrator address and also needs "Email admin on new return request" under Extensions → RMA.' ],
+                    [ 'id' => 'return.status_approved',  'name' => 'Return status changed to Approved',  'receivers' => ['customer'] ],
+                    [ 'id' => 'return.status_declined',  'name' => 'Return status changed to Declined',  'receivers' => ['customer'] ],
+                    [ 'id' => 'return.status_completed', 'name' => 'Return status changed to Completed', 'receivers' => ['customer'] ],
                 ],
             ];
         }
@@ -204,6 +211,17 @@ class NotificationsController {
                 [ 'id' => 'review.new_posted', 'name' => 'New review posted', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ] ],
             ],
         ];
+        // B80 (S544): System — only where live carrier rates exist (the carrier
+        // classes are a Pro file set), sent FROM and TO the site administrator.
+        if ( class_exists( \TitanCart\Modules\Shipping\Carriers\CarrierBase::class ) ) {
+            $groups[] = [
+                'group' => 'System',
+                'events' => [
+                    [ 'id' => 'system.shipping_error', 'name' => 'Live shipping rates failed', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ], 'from' => 'admin',
+                      'hint' => 'Sent when a carrier (USPS, UPS, FedEx) rejects a live-rate request — wrong credentials, an API outage. At most one e-mail per carrier per hour; every failure is also listed under Settings → System Logs. Off until you switch it on.' ],
+                ],
+            ];
+        }
 
         return $groups;
     }
@@ -402,11 +420,14 @@ class NotificationsController {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template not found.' ], 404 );
             }
             // B79 (S543): the order tokens carry HTML (items table, addresses …) — pass the raw keys.
-            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens( $to ), \TitanCart\Modules\Orders\Mailer::RAW_TOKENS, [ 'payment_instructions' ] );
+            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens( $to ), self::sample_raw_keys(), [ 'payment_instructions' ] );
             if ( ! $rendered ) {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template could not be rendered.' ], 500 );
             }
-            $sent = wp_mail( $to, '[Test] ' . $rendered['subject'], $rendered['html'], $mailer->header_lines() );
+            // B80 (S544): the test goes out with the headers the live mail would carry (department From, support Reply-To).
+            $event   = self::template_event( (string) $row['slug'], (string) $row['receiver'] ) ?? 'order.placed';
+            $headers = \TitanCart\Services\TemplateMailer::headers_for( $event === 'order.status_*' ? 'order.placed' : $event, (string) $row['receiver'] );
+            $sent    = wp_mail( $to, '[Test] ' . $rendered['subject'], $rendered['html'], $headers );
             return new \WP_REST_Response( [ 'success' => (bool) $sent, 'message' => $sent ? 'Test e-mail sent to ' . $to . '.' : 'wp_mail() returned false. Check the server mail log.' ], $sent ? 200 : 500 );
         }
         $result = $mailer->send_test( $type, $to );
@@ -749,15 +770,17 @@ class NotificationsController {
             $rows[] = [ 'slug' => 'order_status_' . $handle, 'receiver' => 'customer',
                 'name' => 'Order status changed: ' . $s['name'], 'subject' => 'Order {order_number} — {order_status}',
                 'body' => $status_customer( $s['customer'] ) ];
+            // B80 (S544): the admin subject differs from the customer's — both land in
+            // one inbox on a one-person store and Gmail threaded them (S543 §F.2).
             $rows[] = [ 'slug' => 'order_status_' . $handle, 'receiver' => 'admin',
-                'name' => 'Order status changed: ' . $s['name'], 'subject' => 'Order {order_number} — {order_status}',
+                'name' => 'Order status changed: ' . $s['name'], 'subject' => self::ADMIN_STATUS_SUBJECT,
                 'body' => $status_admin( $s['admin'] ) ];
         }
         $rows[] = [ 'slug' => \TitanCart\Modules\Orders\Mailer::GENERIC_STATUS_SLUG, 'receiver' => 'customer',
             'name' => 'Order status changed: other statuses', 'subject' => 'Order {order_number} — {order_status}',
             'body' => $status_customer( 'The status of your order is now <strong>{order_status}</strong>.' ) ];
         $rows[] = [ 'slug' => \TitanCart\Modules\Orders\Mailer::GENERIC_STATUS_SLUG, 'receiver' => 'admin',
-            'name' => 'Order status changed: other statuses', 'subject' => 'Order {order_number} — {order_status}',
+            'name' => 'Order status changed: other statuses', 'subject' => self::ADMIN_STATUS_SUBJECT,
             'body' => $status_admin( 'The order status is now <strong>{order_status}</strong>.' ) ];
 
         /* ── Download links ── */
@@ -951,18 +974,20 @@ class NotificationsController {
         }
     }
 
-    private function seed_default_templates(): void {
-
+    /**
+     * The non-order rows exactly as the seeder wrote them from S105 to 0.2.64
+     * (the generic black wrapper), as the row array. Kept byte-for-byte: Migration
+     * 78 compares a stored row against these to tell an untouched seed from a
+     * merchant's edit (#961), and the orphan rows (no sender anywhere, hidden in
+     * the tab) are still seeded from here so a fresh install matches an old one.
+     *
+     * @return array<int, array{slug:string, receiver:string, name:string, subject:string, body:string}>
+     */
+    private function legacy_default_rows(): array {
         $btn = function( $url, $label, $bg = '#171717' ) { return $this->btn( $url, $label, $bg ); };
         $od  = $this->order_details_block();
 
-        // B79 (S543): the ORDER rows (order_placed both receivers, order_status_<handle>
-        // per TitanCart status + the generic pair, the authorised / payment-review and
-        // downloads variants) come from order_template_seeds(). The rows below are the
-        // rest of the catalogue, unchanged.
-        $defaults = $this->order_template_seeds();
-
-        $defaults = array_merge( $defaults, [
+        return [
             /* ═══════════════════════════════════════════════════════════
              * CUSTOMER TEMPLATES
              * ═══════════════════════════════════════════════════════════ */
@@ -1211,7 +1236,28 @@ class NotificationsController {
                 . '<p style="margin:0;font-size:13px;color:#6b7280;">Go to Customers in your admin panel to activate this account.</p>'
               ),
             ],
-        ] );
+        ];
+    }
+
+    /**
+     * Slugs of the legacy rows that have NO sender anywhere (hidden in the tab,
+     * the row stays). Still seeded on a fresh install so an old and a new store
+     * hold the same catalogue; everything else in legacy_default_rows() moved to
+     * misc_template_seeds() in B80 (branded wrapper, real tokens).
+     */
+    private const ORPHAN_SLUGS = [ 'password_recovery', 'group_activation', 'group_deactivation', 'review_reply', 'promo_coupon', 'loyalty_points', 'group_request' ];
+
+    /**
+     * Seed the whole catalogue: the order rows (B79), the rest of the mails
+     * (B80) and the legacy orphan rows. Only runs on an empty table.
+     */
+    private function seed_default_templates(): void {
+        $defaults = array_merge( $this->order_template_seeds(), $this->misc_template_seeds() );
+        foreach ( $this->legacy_default_rows() as $row ) {
+            if ( in_array( $row['slug'], self::ORPHAN_SLUGS, true ) ) {
+                $defaults[] = $row;
+            }
+        }
 
         global $wpdb;
         $table = $wpdb->prefix . 'tc_email_templates';
@@ -1225,6 +1271,472 @@ class NotificationsController {
                 'status'    => 'active',
             ]);
         }
+    }
+
+    /**
+     * The legacy bodies Migration 78 compares against, keyed "slug|receiver":
+     * every legacy row that misc_template_seeds() now provides.
+     *
+     * @return array<string, string>
+     */
+    public function legacy_misc_seed_bodies(): array {
+        $out = [];
+        foreach ( $this->legacy_default_rows() as $row ) {
+            if ( ! in_array( $row['slug'], self::ORPHAN_SLUGS, true ) ) {
+                $out[ $row['slug'] . '|' . $row['receiver'] ] = $row['body'];
+            }
+        }
+        return $out;
+    }
+
+    /** A status pill (the order status mails' look) around a token. */
+    private function pill( string $label, string $token ): string {
+        return '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:16px 0 24px;text-align:center;">'
+            . '<div style="font-size:12px;color:#5A6270;margin-bottom:6px;">' . $label . '</div>'
+            . '<div style="display:inline-block;font-size:14px;font-weight:600;padding:6px 16px;border-radius:12px;background:#E8F0FD;color:{accent_color};">' . $token . '</div>'
+            . '</div>';
+    }
+
+    /** A two-column label / value table for a handful of facts. */
+    private function facts_table( array $rows ): string {
+        $html = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;border:1px solid #E1E5EA;border-radius:8px;overflow:hidden;">';
+        $i    = 0;
+        foreach ( $rows as $label => $value ) {
+            $top   = $i++ === 0 ? '' : 'border-top:1px solid #E1E5EA;';
+            $html .= '<tr><td style="padding:10px 16px;font-size:13px;color:#5A6270;' . $top . '">' . $label . '</td>'
+                . '<td style="padding:10px 16px;font-size:13px;font-weight:600;text-align:right;' . $top . '">' . $value . '</td></tr>';
+        }
+        return $html . '</table>';
+    }
+
+    /**
+     * The non-order template seeds — B80 (S544): shipment, gift card, shipping
+     * error, returns, account-updated, and the account / product / review rows
+     * re-wrapped in the branded wrapper (same tokens as before, same sentences).
+     * Same row shape as order_template_seeds().
+     *
+     * @return array<int, array{slug:string, receiver:string, name:string, subject:string, body:string}>
+     */
+    public function misc_template_seeds(): array {
+        $cust_footer  = 'You received this email because you have an account or an order with us.';
+        $admin_footer = 'Sent by {site_name} to the store administrator.';
+        $questions    = $this->order_footer_note( 'Questions? Reply to this email or contact {support_email}.' );
+        $ship_to      = '<div style="background:#F6F8FB;border-radius:8px;padding:16px;font-size:13px;line-height:1.7;"><strong>Shipping to:</strong><br>{shipping_address}</div>';
+
+        $rows = [];
+
+        /* ── Shipments (customer) ── */
+        $tracking_box = '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:16px 0 24px;">'
+            . '<p style="margin:0;font-size:13px;line-height:1.9;">'
+            . $this->order_meta_line( 'Carrier:', '{carrier}' )
+            . $this->order_meta_line( 'Tracking number:', '{tracking_number}' )
+            . $this->order_meta_line( 'Shipped:', '{shipped_at}' )
+            . $this->order_meta_line( 'Shipping method:', '{shipping_method}' )
+            . '</p></div>';
+        $shipment_body = function ( string $h1, string $lead ) use ( $tracking_box, $questions, $ship_to, $cust_footer ): string {
+            return $this->order_wrap(
+                $this->order_h1( $h1 )
+                . $this->order_lead( $lead )
+                . $tracking_box
+                . '{tracking_button}'
+                . '{shipment_note}'
+                . $this->order_divider()
+                . $this->order_h2( 'Items in this shipment' )
+                . '{shipment_items}'
+                . '<div style="margin:24px 0 0;">' . $this->order_btn( '{order_url}', 'View Your Order' ) . '</div>'
+                . $ship_to
+                . $this->order_footer_note( 'Delivery times vary by destination and shipping method. Questions? Reply to this email or contact {support_email}.' ),
+                'You received this email because you placed an order with us.'
+            );
+        };
+        $rows[] = [ 'slug' => 'order_shipped', 'receiver' => 'customer',
+            'name' => 'Order Shipped', 'subject' => 'Your order {order_number} has shipped — {site_name}',
+            'body' => $shipment_body( 'Your order is on its way, {customer_first_name}!', 'Order <strong>{order_number}</strong> has shipped. Here are the details:' ) ];
+        $rows[] = [ 'slug' => 'order_tracking', 'receiver' => 'customer',
+            'name' => 'Tracking information updated', 'subject' => 'Tracking update for order {order_number} — {site_name}',
+            'body' => $shipment_body( 'Tracking update', 'The tracking information for order <strong>{order_number}</strong> has changed. Here are the new details:' ) ];
+
+        /* ── Gift card (customer) ── */
+        $rows[] = [ 'slug' => 'gift_card', 'receiver' => 'customer',
+            'name'    => 'Gift Card',
+            'subject' => '{gift_card_sender} sent you a {gift_card_amount} gift card from {site_name}',
+            'body'    => $this->order_wrap(
+                '<h1 style="margin:0 0 6px;font-size:24px;font-weight:700;color:#0E2B53;text-align:center;">&#127873; You received a {gift_card_amount} gift card!</h1>'
+                . '<p style="margin:0 0 28px;color:#5A6270;font-size:14px;text-align:center;">From <strong>{gift_card_sender}</strong></p>'
+                . '{gift_card_message}'
+                . '<div style="background:{accent_color};border-radius:12px;padding:32px;text-align:center;margin:0 0 28px;">'
+                . '<p style="margin:0 0 8px;color:#ffffff;font-size:12px;text-transform:uppercase;letter-spacing:1px;">Your gift card code</p>'
+                . '<p style="margin:0;color:#ffffff;font-size:28px;font-weight:700;letter-spacing:3px;font-family:\'Courier New\',monospace;">{gift_card_code}</p>'
+                . '<p style="margin:16px 0 0;color:#ffffff;font-size:18px;font-weight:700;">Value: {gift_card_amount}</p>'
+                . '</div>'
+                . '<p style="margin:0 0 20px;text-align:center;font-size:13px;color:#5A6270;">Enter this code at checkout to apply your gift card balance.</p>'
+                . '<table role="presentation" align="center" cellpadding="0" cellspacing="0" style="margin:0 auto 28px;"><tr>'
+                . '<td style="background:{accent_color};border-radius:8px;padding:12px 28px;text-align:center;">'
+                . '<a href="{shop_url}" style="color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;letter-spacing:.2px;">Start Shopping</a>'
+                . '</td></tr></table>'
+                . '{gift_card_expiry_note}',
+                'You received this email because someone sent you a gift card from {site_name}.'
+            ),
+        ];
+
+        /* ── Returns ── */
+        $return_footer = 'You received this email because you requested a return on {site_name}.';
+        $rows[] = [ 'slug' => 'return_requested', 'receiver' => 'customer',
+            'name'    => 'Return Requested',
+            'subject' => 'Return request #{return_id} received — order {order_number}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Return request received' )
+                . $this->order_lead( 'Your return request <strong>#{return_id}</strong> for order <strong>{order_number}</strong> has been submitted and is awaiting review.' )
+                . $this->pill( 'Return status', '{return_status}' )
+                . $this->facts_table( [ 'Requested action' => '{return_action}', 'Reason' => '{return_reason}', 'Refund value' => '{refund_amount}' ] )
+                . $this->order_h2( 'Items' )
+                . '{return_items}'
+                . '<div style="margin:24px 0 0;">{customer_comment}</div>'
+                . $this->order_btn( '{return_url}', 'View Return' )
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">We will review your request and get back to you shortly.</p>'
+                . $questions,
+                $return_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'return_requested', 'receiver' => 'admin',
+            'name'    => 'New Return Request',
+            'subject' => '[{site_name}] New return request #{return_id} for order {order_number}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'New Return Request' )
+                . $this->order_lead( 'A customer submitted a return request that needs your review.' )
+                . $this->facts_table( [
+                    'Return'           => '#{return_id}',
+                    'Order'            => '{order_number}',
+                    'Customer'         => '{customer_name}<br><a href="mailto:{customer_email}" style="color:{accent_color};font-weight:400;">{customer_email}</a>',
+                    'Requested action' => '{return_action}',
+                    'Reason'           => '{return_reason}',
+                    'Refund value'     => '{refund_amount}',
+                ] )
+                . $this->order_btn( '{return_admin_url}', 'Review Return in Admin' )
+                . $this->order_h2( 'Items' )
+                . '{return_items}'
+                . '<div style="margin:24px 0 0;">{customer_comment}</div>',
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'return_approved', 'receiver' => 'customer',
+            'name'    => 'Return Approved',
+            'subject' => 'Return #{return_id} approved — order {order_number}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Your return is approved' )
+                . $this->order_lead( 'Good news — your return request <strong>#{return_id}</strong> for order <strong>{order_number}</strong> has been approved.' )
+                . $this->pill( 'Return status', '{return_status}' )
+                . '{admin_note}'
+                . $this->order_h2( 'Items approved for return' )
+                . '{return_items}'
+                . '<p style="margin:16px 0 24px;font-size:14px;text-align:right;"><strong>Refund value: {refund_amount}</strong></p>'
+                . $this->order_h2( 'Next steps' )
+                . '{next_steps}'
+                . $this->order_btn( '{return_url}', 'View Return Details' )
+                . $questions,
+                $return_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'return_declined', 'receiver' => 'customer',
+            'name'    => 'Return Declined',
+            'subject' => 'Update on return #{return_id} — order {order_number}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Return request update' )
+                . $this->order_lead( 'We have reviewed your return request <strong>#{return_id}</strong> for order <strong>{order_number}</strong>.' )
+                . $this->pill( 'Return status', '{return_status}' )
+                . '{admin_note}'
+                . '<p style="margin:0 0 24px;font-size:13px;line-height:1.7;">Unfortunately we are unable to accept this return. If you believe this is an error or have questions, write to <a href="mailto:{support_email}" style="color:{accent_color};">{support_email}</a>.</p>'
+                . $this->order_btn( '{return_url}', 'View Return Details' ),
+                $return_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'return_completed', 'receiver' => 'customer',
+            'name'    => 'Return Completed',
+            'subject' => 'Return #{return_id} completed — order {order_number}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Your return is complete' )
+                . $this->order_lead( 'Your return request <strong>#{return_id}</strong> for order <strong>{order_number}</strong> has been completed.' )
+                . $this->pill( 'Return status', '{return_status}' )
+                . '<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:20px 24px;margin:0 0 28px;text-align:center;">'
+                . '<div style="font-size:12px;color:#5A6270;margin-bottom:4px;">Your {return_action}</div>'
+                . '<div style="font-size:24px;font-weight:700;color:#15803D;">{refund_amount}</div>'
+                . '</div>'
+                . '{next_steps}'
+                . '{admin_note}'
+                . $this->order_btn( '{return_url}', 'View Return Details' )
+                . $questions,
+                $return_footer
+            ),
+        ];
+
+        /* ── Shipping rate error (admin, System) ── */
+        $rows[] = [ 'slug' => 'shipping_error', 'receiver' => 'admin',
+            'name'    => 'Shipping Request Error',
+            'subject' => '[{site_name}] Live shipping rates failed: {carrier}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Live shipping rates failed' )
+                . $this->order_lead( '<strong>{carrier}</strong> rejected a rate request for the shipping method <strong>{shipping_method}</strong> at {error_time}. Shoppers saw the checkout without this carrier\'s live rates.' )
+                . '<div style="margin:16px 0 24px;padding:16px;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;font-size:13px;font-family:monospace;color:#991B1B;word-break:break-word;">{error_message}</div>'
+                . '<p style="margin:0 0 24px;font-size:13px;line-height:1.7;">Check the carrier\'s credentials and settings under Shipping. You get at most one of these e-mails per carrier per hour; every failure is listed under System Logs.</p>'
+                . $this->order_btn( '{shipping_admin_url}', 'Open Shipping Settings' )
+                . '<p style="margin:-16px 0 0;font-size:13px;"><a href="{logs_admin_url}" style="color:{accent_color};text-decoration:none;">Open System Logs &rarr;</a></p>',
+                $admin_footer
+            ),
+        ];
+
+        /* ── Account details updated ── */
+        $rows[] = [ 'slug' => 'account_updated', 'receiver' => 'customer',
+            'name'    => 'Account Details Updated',
+            'subject' => 'Your {site_name} account details were updated',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Your account details were updated' )
+                . $this->order_lead( 'Hi {customer_first_name}, the following details of your account were changed on {updated_at}:' )
+                . '<div style="background:#F6F8FB;border-radius:10px;padding:16px 20px;margin:16px 0 24px;font-size:14px;"><strong>{changed_fields}</strong></div>'
+                . '<p style="margin:0 0 24px;font-size:13px;line-height:1.7;">If you made this change, no action is needed. If you did not, change your password now and write to <a href="mailto:{support_email}" style="color:{accent_color};">{support_email}</a>.</p>'
+                . $this->order_btn( '{account_url}', 'Open My Account' ),
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_updated', 'receiver' => 'admin',
+            'name'    => 'Customer Account Updated',
+            'subject' => '[{site_name}] {customer_name} updated their account details',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Customer account updated' )
+                . $this->order_lead( 'A customer changed their own account details under My Account.' )
+                . $this->facts_table( [
+                    'Customer' => '{customer_name}',
+                    'E-mail'   => '<a href="mailto:{customer_email}" style="color:{accent_color};">{customer_email}</a>',
+                    'Changed'  => '{changed_fields}',
+                    'When'     => '{updated_at}',
+                ] )
+                . $this->order_btn( '{customer_admin_url}', 'Open Customer' ),
+                $admin_footer
+            ),
+        ];
+
+        /* ── Re-wrapped account / product / review rows (same tokens and sentences as before) ── */
+        $rows[] = [ 'slug' => 'account_welcome', 'receiver' => 'customer',
+            'name'    => 'Account Welcome',
+            'subject' => 'Welcome to {site_name}!',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Welcome, {customer_first_name}!' )
+                . $this->order_lead( 'Your account at <strong>{site_name}</strong> has been created. Here is what you can do:' )
+                . '<ul style="margin:16px 0 24px;padding-left:20px;font-size:14px;line-height:1.8;">'
+                . '<li>Track your orders</li>'
+                . '<li>Save your favourite products to your wishlist</li>'
+                . '<li>Speed through checkout with saved addresses</li>'
+                . '</ul>'
+                . $this->order_btn( '{site_url}', 'Start Shopping' )
+                . $questions,
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_activation', 'receiver' => 'customer',
+            'name'    => 'Account Activation',
+            'subject' => 'Your account has been activated',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Your account is active' )
+                . $this->order_lead( 'Hi {customer_first_name}, your account at <strong>{site_name}</strong> has been activated. You can now sign in and start shopping.' )
+                . '<div style="margin:24px 0 0;">' . $this->order_btn( '{account_url}', 'Sign In' ) . '</div>'
+                . $questions,
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_deactivation', 'receiver' => 'customer',
+            'name'    => 'Account Deactivation',
+            'subject' => 'Your account has been deactivated',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Your account has been deactivated' )
+                . $this->order_lead( 'Hi {customer_first_name}, your account at <strong>{site_name}</strong> has been deactivated.' )
+                . '<p style="margin:16px 0 0;font-size:13px;line-height:1.7;">If you believe this is an error, write to <a href="mailto:{support_email}" style="color:{accent_color};">{support_email}</a>.</p>',
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'back_in_stock', 'receiver' => 'customer',
+            'name'    => 'Back in Stock Notification',
+            'subject' => '{product_name} is back in stock!',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Good news, {customer_first_name}!' )
+                . $this->order_lead( '<strong>{product_name}</strong> is back in stock and available for purchase. Popular items can sell out fast.' )
+                . '<div style="margin:24px 0 0;">' . $this->order_btn( '{product_url}', 'Shop Now' ) . '</div>'
+                . $this->order_footer_note( 'You received this email because you asked to be told when this product is back in stock.' ),
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'low_stock', 'receiver' => 'admin',
+            'name'    => 'Product Low Stock Notification',
+            'subject' => 'Low stock alert: {product_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Low stock alert' )
+                . $this->order_lead( 'The following product is running low on stock:' )
+                . $this->facts_table( [ 'Product' => '{product_name}', 'Product Code' => '{product_code}', 'Current stock' => '<span style="color:#DC2626;">{stock_amount}</span>' ] )
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">Restock this item to avoid losing sales.</p>',
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'new_review', 'receiver' => 'admin',
+            'name'    => 'New Review Posted',
+            'subject' => 'New product review on {site_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'New product review' )
+                . $this->order_lead( 'A review has been submitted on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Product' => '{product_name}', 'Rating' => '{review_rating} / 5', 'By' => '{reviewer_name}' ] )
+                . '<div style="margin:0 0 24px;padding:16px 20px;background:#F6F8FB;border-radius:8px;font-size:14px;line-height:1.7;">{review_text}</div>'
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">Review this submission under Products &rarr; Product Reviews to approve or reject it.</p>',
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_created', 'receiver' => 'admin',
+            'name'    => 'User Account Creation',
+            'subject' => 'New customer account created',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'New customer account' )
+                . $this->order_lead( 'A new customer account has been created on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Name' => '{customer_name}', 'E-mail' => '<a href="mailto:{customer_email}" style="color:{accent_color};">{customer_email}</a>' ] )
+                . $this->order_btn( '{customer_admin_url}', 'Open Customer' ),
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_activation', 'receiver' => 'admin',
+            'name'    => 'User Account Activation',
+            'subject' => 'Customer account activated',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Customer account activated' )
+                . $this->order_lead( 'A customer account has been activated on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Customer' => '{customer_name}', 'E-mail' => '{customer_email}' ] ),
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'account_deactivation', 'receiver' => 'admin',
+            'name'    => 'User Account Deactivation',
+            'subject' => 'Customer account deactivated',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Customer account deactivated' )
+                . $this->order_lead( 'A customer account has been deactivated on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Customer' => '{customer_name}', 'E-mail' => '{customer_email}' ] ),
+                $admin_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'requires_activation', 'receiver' => 'admin',
+            'name'    => 'Account Requires Activation',
+            'subject' => 'Customer account requires activation',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Account awaiting activation' )
+                . $this->order_lead( 'A new customer account requires manual activation on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Name' => '{customer_name}', 'E-mail' => '<a href="mailto:{customer_email}" style="color:{accent_color};">{customer_email}</a>' ] )
+                . $this->order_btn( '{customer_admin_url}', 'Open Customer' )
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">Set the account to Active under Customers to let them sign in.</p>',
+                $admin_footer
+            ),
+        ];
+
+        return $rows;
+    }
+
+    /** The admin status rows' subject before B80 (Migration 78 step 3 compares against it). */
+    public const LEGACY_ADMIN_STATUS_SUBJECT = 'Order {order_number} — {order_status}';
+
+    /** The admin status rows' subject since B80 — distinct from the customer's so Gmail does not thread them. */
+    public const ADMIN_STATUS_SUBJECT = '[{site_name}] Order {order_number} moved to {order_status}';
+
+    /**
+     * Migration 78 (B80, S544): bring an upgraded store's remaining template rows
+     * to the 0.2.65 catalogue without losing a merchant's edits.
+     *
+     *   1. For every row misc_template_seeds() provides that is still the OLD seed
+     *      — exactly, as wp_kses_post() left it after a pre-0.2.60 save, or without
+     *      its DOCTYPE, whitespace-normalised — write the NEW seed (name, subject,
+     *      body). A customised body is left alone: the senders append the blocks a
+     *      body lacks (admin note, customer comment, gift-card message).
+     *   2. INSERT every row that does not exist yet (the five return rows, the two
+     *      account-updated rows on an upgraded store).
+     *   3. The ADMIN order-status rows whose subject is still the pre-B80 one AND
+     *      whose body is the untouched seed get the new, distinct subject (Gmail
+     *      threaded the admin copy under the customer's mail — S543 §F.2).
+     *
+     * An empty table is left alone — the lazy seeder writes the new set whole.
+     * Re-entry safe. Returns counters for the migration log.
+     *
+     * @return array{replaced:int, inserted:int, kept:int, resubjected:int}
+     */
+    public function migrate_misc_templates(): array {
+        global $wpdb;
+        $table = $wpdb->prefix . 'tc_email_templates';
+        $out   = [ 'replaced' => 0, 'inserted' => 0, 'kept' => 0, 'resubjected' => 0 ];
+
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- $table is $wpdb->prefix + a constant
+        $count = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" );
+        if ( $count === 0 ) {
+            return $out;
+        }
+
+        $legacy    = $this->legacy_misc_seed_bodies();
+        $normalise = static fn( string $html ): string => trim( (string) preg_replace( '/\s+/', ' ', $html ) );
+        // The 0.2.64 FIRST build's seeds carried `rgba(0,0,0,0.06)` on the card
+        // shadow; the third build (what shipped) uses the hex `#E1E5EA` because
+        // kses drops an rgba() value on save (#958). A store whose Migration 77 ran
+        // on the first build (demoxpert, Lite — S543) holds the rgba variant: still
+        // an untouched seed, so it is recognised and refreshed to the hex one.
+        $variant   = static fn( string $html ): string => str_replace( 'rgba(0,0,0,0.06)', '#E1E5EA', $html );
+        $untouched = static function ( string $stored, string $seed ) use ( $normalise, $variant ): bool {
+            $stored = $normalise( $stored );
+            return $stored === $normalise( $seed )
+                || $variant( $stored ) === $normalise( $seed )
+                || $stored === $normalise( wp_kses_post( $seed ) )
+                || $stored === $normalise( (string) preg_replace( '/^\s*<!DOCTYPE[^>]*>/i', '', $seed ) );
+        };
+
+        // 1 + 2. Replace untouched seeds, insert missing rows.
+        foreach ( $this->misc_template_seeds() as $seed ) {
+            $key = $seed['slug'] . '|' . $seed['receiver'];
+            $row = $wpdb->get_row( $wpdb->prepare( "SELECT id, body_html FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $seed['slug'], $seed['receiver'] ), ARRAY_A );
+
+            if ( ! $row ) {
+                $wpdb->insert( $table, [
+                    'slug'      => $seed['slug'],
+                    'receiver'  => $seed['receiver'],
+                    'name'      => $seed['name'],
+                    'subject'   => $seed['subject'],
+                    'body_html' => $seed['body'],
+                    'status'    => 'active',
+                ] );
+                $out['inserted']++;
+                continue;
+            }
+
+            $legacy_body = $legacy[ $key ] ?? null;
+            if ( $legacy_body !== null && $untouched( (string) $row['body_html'], $legacy_body ) ) {
+                $wpdb->update( $table, [ 'name' => $seed['name'], 'subject' => $seed['subject'], 'body_html' => $seed['body'] ], [ 'id' => (int) $row['id'] ] );
+                $out['replaced']++;
+            } else {
+                $out['kept']++;
+            }
+        }
+
+        // 3. Order rows: an untouched seed in the first-build (rgba) variant is
+        //    refreshed to the shipped seed body (so a later save keeps its shadow);
+        //    an untouched ADMIN status row gets the new, distinct subject.
+        foreach ( $this->order_template_seeds() as $seed ) {
+            $row = $wpdb->get_row( $wpdb->prepare( "SELECT id, subject, body_html FROM {$table} WHERE slug = %s AND receiver = %s LIMIT 1", $seed['slug'], $seed['receiver'] ), ARRAY_A );
+            if ( ! $row || ! $untouched( (string) $row['body_html'], $seed['body'] ) ) {
+                continue;
+            }
+            $update = [];
+            if ( $normalise( (string) $row['body_html'] ) !== $normalise( $seed['body'] ) ) {
+                $update['body_html'] = $seed['body'];
+                $out['replaced']++;
+            }
+            if ( $seed['receiver'] === 'admin' && str_starts_with( $seed['slug'], 'order_status_' ) && (string) $row['subject'] === self::LEGACY_ADMIN_STATUS_SUBJECT ) {
+                $update['subject'] = $seed['subject'];
+                $out['resubjected']++;
+            }
+            if ( $update ) {
+                $wpdb->update( $table, $update, [ 'id' => (int) $row['id'] ] );
+            }
+        }
+        // phpcs:enable
+
+        return $out;
     }
 
     /* ──────────────────────────────────────────────────────────────────────
@@ -1250,12 +1762,35 @@ class NotificationsController {
                         $l = $ev['layout'] ?? 'template';
                         $layouts[ $r ]  = is_array( $l ) ? (string) ( $l[ $r ] ?? 'template' ) : (string) $l;
                     }
-                    $index[ (string) $ev['id'] ] = [ 'receivers' => $receivers, 'default' => $defaults, 'layout' => $layouts, 'name' => (string) ( $ev['name'] ?? $ev['id'] ) ];
+                    $index[ (string) $ev['id'] ] = [ 'receivers' => $receivers, 'default' => $defaults, 'layout' => $layouts, 'name' => (string) ( $ev['name'] ?? $ev['id'] ), 'from' => (string) ( $ev['from'] ?? 'orders' ) ];
                 }
             }
             self::$event_index = $index;
         }
         return self::$event_index;
+    }
+
+    /**
+     * The department whose address is the From of an event's mails (B80, S544):
+     * 'orders' (default), 'users' (the Account / Customers groups), 'admin' (System).
+     * The pseudo-event `order.status_*` and unknown events are 'orders'.
+     */
+    public static function event_from( string $event_id ): string {
+        $ev   = self::event_index()[ $event_id ] ?? null;
+        $from = (string) ( $ev['from'] ?? 'orders' );
+        return in_array( $from, [ 'orders', 'users', 'admin' ], true ) ? $from : 'orders';
+    }
+
+    /** Raw-HTML token keys across every family, for the Templates tab's "Send test" (render()). */
+    private static function sample_raw_keys(): array {
+        $raw = \TitanCart\Modules\Orders\Mailer::RAW_TOKENS;
+        if ( class_exists( '\TitanCart\Modules\Rma\RmaMailer' ) ) {
+            $raw = array_merge( $raw, \TitanCart\Modules\Rma\RmaMailer::RAW_TOKENS );
+        }
+        if ( class_exists( '\TitanCart\Modules\GiftCards\GiftCardManager' ) ) {
+            $raw = array_merge( $raw, \TitanCart\Modules\GiftCards\GiftCardManager::RAW_TOKENS );
+        }
+        return array_values( array_unique( $raw ) );
     }
 
     /**
@@ -1295,8 +1830,8 @@ class NotificationsController {
             'order_payment_review'     => 'order.placed',          // customer only (B79)
             'order_downloads_ready'    => 'order.downloads_ready', // B79
             'order_downloads_resent'   => 'order.downloads_ready', // B79
-            'order_shipped'            => null, // no shipment mail yet (slice 3)
-            'order_tracking'           => null, // no shipment mail yet (slice 3)
+            'order_shipped'            => 'order.shipped',          // B80: a new shipment with the box ticked
+            'order_tracking'           => 'order.shipped',          // B80: a changed tracking number with the box ticked
             'back_in_stock'            => 'product.back_in_stock',
             'low_stock'                => 'product.low_stock',
             'gift_card'                => 'giftcard.status_active',
@@ -1304,8 +1839,14 @@ class NotificationsController {
             'account_created'          => 'account.created',
             'account_activation'       => 'account.activated',
             'account_deactivation'     => 'account.deactivated',
+            'account_updated'          => 'account.updated',        // B80
             'requires_activation'      => 'customer.requires_activation',
             'new_review'               => 'review.new_posted',
+            'return_requested'         => 'return.requested',       // B80 (customer + admin)
+            'return_approved'          => 'return.status_approved', // B80
+            'return_declined'          => 'return.status_declined', // B80
+            'return_completed'         => 'return.status_completed',// B80
+            'shipping_error'           => 'system.shipping_error',  // B80 (Pro — the event exists only with the carrier classes)
             'password_recovery'        => null, // WordPress core sends its own
             'group_activation'         => null,
             'group_deactivation'       => null,
@@ -1313,7 +1854,6 @@ class NotificationsController {
             'review_reply'             => null,
             'promo_coupon'             => null,
             'loyalty_points'           => null,
-            'shipping_error'           => null,
         ];
         $event = $map[ $slug ] ?? null;
         if ( $event === null ) {
@@ -1377,15 +1917,26 @@ class NotificationsController {
      * flat samples (mirrors the SPA's placeholder preview).
      */
     private static function sample_tokens( string $to = '' ): array {
-        $order = ( new \TitanCart\Modules\Orders\Mailer() )->sample_order_tokens( $to )['tokens'];
-        return $order + [
+        $mailer   = new \TitanCart\Modules\Orders\Mailer();
+        $order    = $mailer->sample_order_tokens( $to )['tokens'];
+        $shipment = $mailer->sample_shipment_tokens(); // B80: carrier / tracking / shipment_items / tracking_button / shipment_note
+        $return   = class_exists( '\TitanCart\Modules\Rma\RmaMailer' ) ? \TitanCart\Modules\Rma\RmaMailer::sample( $to ) : [];
+        $gift     = class_exists( '\TitanCart\Modules\GiftCards\GiftCardManager' ) ? \TitanCart\Modules\GiftCards\GiftCardManager::sample( $to ) : [];
+
+        // Left wins in `+`: the shipment's tracking tokens over the order's "latest
+        // shipment" ones, the order's customer tokens over the return's / gift card's.
+        return $shipment + $order + $return + $gift + [
             'reset_url' => home_url( '/' ), 'product_name' => 'Wireless Headphones Pro', 'product_url' => home_url( '/shop/' ),
-            'product_code' => 'WHP-001', 'stock_amount' => '3', 'tracking_number' => '1Z999AA10123456784',
-            'tracking_url' => 'https://www.ups.com/track?tracknum=1Z999AA10123456784', 'shipping_method' => 'UPS Ground',
-            'gift_card_amount' => '$50.00', 'gift_card_code' => 'GIFT-X7K9-M2PQ', 'group_name' => 'Wholesale',
+            'product_code' => 'WHP-001', 'stock_amount' => '3', 'group_name' => 'Wholesale',
             'review_rating' => '5', 'reviewer_name' => 'James Cooper', 'review_text' => 'Absolutely love these headphones!',
             'reply_text' => 'Thank you for your kind review!', 'discount_amount' => '15%', 'coupon_code' => 'SAVE15NOW',
-            'points_earned' => '142', 'points_balance' => '1,350', 'error_message' => 'USPS API: Rate request timeout.',
+            'points_earned' => '142', 'points_balance' => '1,350',
+            // system.shipping_error (B80)
+            'carrier' => $shipment['carrier'] ?? 'UPS', 'error_message' => 'USPS Priority Mail rate request: cURL error 28: Operation timed out after 15001 milliseconds',
+            'error_time' => titancart_format_datetime( gmdate( 'Y-m-d H:i:s' ) ),
+            'shipping_admin_url' => admin_url( 'admin.php?page=titancart#/shipping' ), 'logs_admin_url' => admin_url( 'admin.php?page=titancart#/logs' ),
+            // account.updated (B80)
+            'changed_fields' => 'E-mail address, Phone', 'updated_at' => titancart_format_datetime( gmdate( 'Y-m-d H:i:s' ) ),
             'customer_admin_url' => admin_url( 'admin.php?page=titancart#/customers' ), 'account_url' => home_url( '/my-account/' ),
         ];
     }

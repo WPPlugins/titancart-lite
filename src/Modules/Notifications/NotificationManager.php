@@ -336,9 +336,11 @@ class NotificationManager {
 		if ( ! $row ) {
 			return [];
 		}
-		$name = trim( (string) ( $row['first_name'] ?? '' ) . ' ' . (string) ( $row['last_name'] ?? '' ) );
+		$name  = trim( (string) ( $row['first_name'] ?? '' ) . ' ' . (string) ( $row['last_name'] ?? '' ) );
+		$first = trim( (string) ( $row['first_name'] ?? '' ) );
 		return [
-			'customer_name'      => $name !== '' ? $name : (string) ( $row['email'] ?? '' ),
+			'customer_name'       => $name !== '' ? $name : (string) ( $row['email'] ?? '' ),
+			'customer_first_name' => $first !== '' ? $first : ( $name !== '' ? $name : (string) ( $row['email'] ?? '' ) ),
 			'customer_email'     => (string) ( $row['email'] ?? '' ),
 			'customer_status'    => (string) ( $row['status'] ?? '' ),
 			'customer_admin_url' => admin_url( 'admin.php?page=titancart#/customers/' . $customer_id ),
@@ -390,6 +392,63 @@ class NotificationManager {
 			\TitanCart\Services\TemplateMailer::send( $event, $slug, 'admin', \TitanCart\Modules\Orders\Mailer::get_admin_email(), $tokens );
 		} catch ( \Throwable $e ) {
 			titancart_log( '[TitanCart Notifications] on_customer_status_changed failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * titancart_customer_profile_updated → account.updated (B80, S544): the
+	 * customer changed their own details under My Account (source 'customer').
+	 * An administrator's edit (source 'admin', CustomersController) is silent —
+	 * "your details were changed" would be the wrong sentence, and the admin
+	 * copy of the admin's own edit is noise. Both receivers are opt-in (schema
+	 * default 0). {changed_fields} lists what changed, in words.
+	 *
+	 * @param array $data The fields the update carried (keys name the fields).
+	 */
+	public static function on_customer_profile_updated( int $customer_id, array $data = [], string $source = 'customer' ): void {
+		if ( $source !== 'customer' ) {
+			return;
+		}
+		try {
+			$tokens = self::customer_tokens( $customer_id );
+			if ( empty( $tokens['customer_email'] ) ) {
+				return;
+			}
+			$labels = [
+				'first_name'    => __( 'First name', 'titancart-lite' ),
+				'last_name'     => __( 'Last name', 'titancart-lite' ),
+				'email'         => __( 'E-mail address', 'titancart-lite' ),
+				'phone'         => __( 'Phone', 'titancart-lite' ),
+				'date_of_birth' => __( 'Date of birth', 'titancart-lite' ),
+				'language'      => __( 'Language', 'titancart-lite' ),
+				'currency'      => __( 'Currency', 'titancart-lite' ),
+				'password'      => __( 'Password', 'titancart-lite' ),
+			];
+			$changed = [];
+			foreach ( $labels as $key => $label ) {
+				if ( array_key_exists( $key, $data ) && (string) $data[ $key ] !== '' ) {
+					$changed[] = $label;
+				}
+			}
+			$custom = 0;
+			if ( ! empty( $data['custom_fields'] ) && is_array( $data['custom_fields'] ) ) {
+				$custom = count( $data['custom_fields'] );
+			}
+			foreach ( array_keys( $data ) as $key ) {
+				if ( is_string( $key ) && str_starts_with( $key, 'tc_cf_' ) ) {
+					$custom++;
+				}
+			}
+			if ( $custom > 0 ) {
+				$changed[] = __( 'Additional profile fields', 'titancart-lite' );
+			}
+			$tokens['changed_fields'] = $changed ? implode( ', ', $changed ) : __( 'Account details', 'titancart-lite' );
+			$tokens['updated_at']     = titancart_format_datetime( gmdate( 'Y-m-d H:i:s' ) );
+
+			\TitanCart\Services\TemplateMailer::send( 'account.updated', 'account_updated', 'customer', $tokens['customer_email'], $tokens );
+			\TitanCart\Services\TemplateMailer::send( 'account.updated', 'account_updated', 'admin', \TitanCart\Modules\Orders\Mailer::get_admin_email(), $tokens );
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_customer_profile_updated failed: ' . $e->getMessage() );
 		}
 	}
 

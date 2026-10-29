@@ -201,12 +201,41 @@ class ShipmentController {
             'object_id'   => $shipment_id,
         ] );
 
+        // B80 (S544): "E-mail the customer about this shipment" on the Fulfillment
+        // form (ticked by default for a new shipment). API callers that do not
+        // send the flag behave as before — no mail.
+        if ( rest_sanitize_boolean( $request->get_param( 'notify_customer' ) ) ) {
+            $this->notify_customer( (int) $shipment_id, 'order_shipped' );
+        }
+
         return new WP_REST_Response( $this->manager->get_shipment( $shipment_id ), 201 );
     }
 
+    /**
+     * Send the shipment mail for a shipment (B80, S544): `order_shipped` for a new
+     * shipment, `order_tracking` for a changed tracking number. Never throws —
+     * a mail problem must not fail the shipment the administrator just saved.
+     */
+    private function notify_customer( int $shipment_id, string $slug ): void {
+        try {
+            $shipment = $this->manager->get_shipment( $shipment_id );
+            if ( ! $shipment ) {
+                return;
+            }
+            $order = ( new \TitanCart\Modules\Orders\OrderManager() )->get_order( (int) $shipment['order_id'] );
+            if ( ! $order ) {
+                return;
+            }
+            ( new \TitanCart\Modules\Orders\Mailer() )->send_shipment( $order, $shipment, $slug );
+        } catch ( \Throwable $e ) {
+            titancart_log( '[TitanCart] shipment mail failed for shipment #' . $shipment_id . ': ' . $e->getMessage() );
+        }
+    }
+
     public function update_shipment( WP_REST_Request $request ): WP_REST_Response|WP_Error {
-        $id = (int) $request['id'];
-        if ( ! $this->manager->get_shipment( $id ) ) {
+        $id       = (int) $request['id'];
+        $existing = $this->manager->get_shipment( $id );
+        if ( ! $existing ) {
             return new WP_Error( 'tc_not_found', 'Shipment not found.', [ 'status' => 404 ] );
         }
 
@@ -225,6 +254,14 @@ class ShipmentController {
             'object_type' => 'shipment',
             'object_id'   => $id,
         ] );
+
+        // B80 (S544): with the box ticked, a CHANGED, non-empty tracking number
+        // sends the "Tracking information updated" mail; any other edit is silent.
+        $old_tracking = trim( (string) ( $existing['tracking_number'] ?? '' ) );
+        $new_tracking = array_key_exists( 'tracking_number', $data ) ? trim( sanitize_text_field( (string) $data['tracking_number'] ) ) : $old_tracking;
+        if ( rest_sanitize_boolean( $request->get_param( 'notify_customer' ) ) && $new_tracking !== '' && $new_tracking !== $old_tracking ) {
+            $this->notify_customer( $id, 'order_tracking' );
+        }
 
         return new WP_REST_Response( $this->manager->get_shipment( $id ) );
     }
