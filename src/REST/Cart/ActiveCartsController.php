@@ -150,7 +150,7 @@ class ActiveCartsController {
         $cart['items'] = $this->db->getArray(
             "SELECT ci.*,
                     pd.name AS product_name,
-                    p.product_code
+                    p.sku AS product_code
              FROM {$this->db->table('cart_items')} ci
              LEFT JOIN {$this->db->table('products')} p ON p.id = ci.product_id
              LEFT JOIN {$this->db->table('product_translations')} pd

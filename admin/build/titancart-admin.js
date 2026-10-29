@@ -21712,7 +21712,7 @@
                 !loading && carts.map(function(c, i) {
                     var custName = c.customer_id
                         ? [c.first_name, c.last_name].filter(Boolean).join(' ') || c.email || 'Customer #' + c.customer_id
-                        : (c.session_id ? 'Session ' + c.session_id.substring(0, 8) : '');
+                        : (c.session_key ? 'Session ' + c.session_key.substring(0, 8) : '');
                     var isGuest = !c.customer_id;
                     return h('div', { key:c.id,
                         style:{ display:'grid', gridTemplateColumns:colGrid, padding:'12px '+S.xl+'px', borderBottom: i<carts.length-1 ? '1px solid '+borderColor : 'none', alignItems:'center', cursor:'pointer', transition:'background .12s' },

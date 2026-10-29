@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.67
+Stable tag: 0.2.68
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,10 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.68 =
+* Fixed: Sales → Active Carts → opening a cart showed "Cart Items (0)" and a $0 subtotal for every cart; the detail page now lists the cart's items with their product codes.
+* Fixed: guest rows on Sales → Active Carts had no label; they now read "Session" followed by the session's short id.
 
 = 0.2.67 =
 * Fixed: every TitanCart page (shop, product, cart, checkout, account, search) told WordPress it was the blog index — the page carried the "blog" body class, and on a store whose homepage shows the latest posts, themes showed the blog header and SEO plugins printed the homepage title on every product page. TitanCart pages are now plain pages to WordPress.
