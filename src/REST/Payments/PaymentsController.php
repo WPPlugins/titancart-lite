@@ -649,6 +649,31 @@ class PaymentsController extends WP_REST_Controller {
             );
         }
 
+        // 0.2.69 second build (S549 item 9 find): the guard above is per REQUEST —
+        // two partial refunds that together exceed the total passed it, and only a
+        // card gateway refused the second one. Offline orders (refundable since
+        // 0.2.69) have no gateway to refuse, so check the REMAINING balance here.
+        $already_refunded = (float) $db->getField(
+            "SELECT COALESCE(SUM(amount), 0) FROM {$db->table('payment_transactions')}
+             WHERE order_id = ?i AND type = 'refund' AND status = 'completed'",
+            $order_id
+        );
+        $refundable = max( 0.0, (float) $order['total'] - $already_refunded );
+        if ( $amount > $refundable + 0.005 ) {
+            return new WP_Error(
+                'tc_refund_too_large',
+                sprintf(
+                    /* translators: 1: refundable amount, 2: currency, 3: order total, 4: already refunded */
+                    __( 'Refund amount exceeds the remaining refundable balance of %1$s %2$s (order total %3$s, already refunded %4$s).', 'titancart-lite' ),
+                    number_format( $refundable, 2 ),
+                    strtoupper( (string) ( $order['currency'] ?? 'USD' ) ),
+                    number_format( (float) $order['total'], 2 ),
+                    number_format( $already_refunded, 2 )
+                ),
+                [ 'status' => 422, 'refundable' => $refundable, 'refunded' => $already_refunded ]
+            );
+        }
+
         // ── S195: optional line_items validation ─────────────────────────────
         //
         // When admin / API client provides line-item targeting, validate that
@@ -817,6 +842,29 @@ class PaymentsController extends WP_REST_Controller {
             'type'      => 'internal',
             'author_id' => get_current_user_id(),
         ] );
+
+        // 0.2.69 (B85): System Logs rows under the "Refunds" (orders) and "Refund
+        // processed" (payments) toggles — both existed in Settings → System Logs
+        // with nothing writing to them.
+        $log_ctx = [
+            'object_type'    => 'order',
+            'object_id'      => $order_id,
+            'order_number'   => (string) ( $order['order_number'] ?? '' ),
+            'amount'         => $amount,
+            'currency'       => strtoupper( (string) ( $order['currency'] ?? 'USD' ) ),
+            'refund_id'      => (string) $result['refund_id'],
+            'gateway'        => (string) ( $txn['gateway'] ?? '' ),
+            'transaction_id' => (string) $txn['transaction_id'],
+            'reason'         => $reason,
+        ];
+        LogService::info( 'orders', 'refund', sprintf(
+            'Refund of %1$s %2$s issued for order %3$s (refund %4$s)',
+            number_format( $amount, 2 ), $log_ctx['currency'], $log_ctx['order_number'] ?: ( '#' . $order_id ), $log_ctx['refund_id']
+        ), $log_ctx );
+        LogService::info( 'payments', 'refund', sprintf(
+            '%1$s refund %2$s processed against transaction %3$s',
+            $log_ctx['gateway'] ?: 'Gateway', $log_ctx['refund_id'], $log_ctx['transaction_id']
+        ), $log_ctx );
 
         /**
          * Fires after a refund has been issued.

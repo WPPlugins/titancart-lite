@@ -58,9 +58,17 @@ class PaymentsModule {
 
         // 4. Reconcile order + charge transaction state after a successful refund.
         //    Fires from PaymentsController::issue_refund() once the gateway returns
-        //    success. Idempotent — offline gateways already set status inside their
-        //    refund() method, so this short-circuits when status is already 'refunded'.
+        //    success. Idempotent — short-circuits when the order is already 'refunded'.
         add_action( 'titancart_refund_issued', [ $instance, 'handle_refund_issued' ], 10, 4 );
+
+        // 4b. 0.2.69 (KI-159): an offline payment (Check, Bank Transfer, Cash on
+        //     Delivery) logs its charge row 'pending' at placement and nothing ever
+        //     promoted it, so get_latest_charge() found no completed payment and the
+        //     Refund button answered "No completed payment found" on every offline
+        //     order. The merchant's "payment received" signal is the move into
+        //     Processing or Completed — mark the charge completed there. Priority 9:
+        //     before the stock / notify listeners, after nothing that needs it.
+        add_action( 'titancart_order_status_changed', [ $instance, 'maybe_complete_offline_charge' ], 9, 4 );
 
         // 5. Inject the real payment surcharge into the checkout totals.
         add_filter( 'titancart_payment_surcharge', [ $instance, 'calculate_surcharge' ], 10, 3 );
@@ -567,6 +575,54 @@ class PaymentsModule {
      * @param array  $result     Raw gateway refund result (reserved for future use).
      * @return void
      */
+    /**
+     * Gateway slugs whose "charge" is money the merchant collects outside TitanCart.
+     * Kept here (not on the gateway classes) so the listener needs no instance and
+     * the Lite build, which ships all three, reads the same list.
+     */
+    public const OFFLINE_GATEWAYS = [ 'cod', 'check', 'bank_transfer' ];
+
+    /**
+     * 0.2.69 (KI-159): when an order paid by an offline method enters Processing
+     * or Completed, promote its 'pending' charge row to 'completed' so the refund
+     * path (and the Payment card) see a real payment. Idempotent — a second move
+     * finds no pending row. Never touches card gateways: their rows are promoted
+     * by the gateway itself when the money is actually taken.
+     *
+     * @param int    $order_id
+     * @param string $new_handle
+     * @param string $old_handle
+     * @param bool   $notify
+     */
+    public function maybe_complete_offline_charge( int $order_id, string $new_handle, string $old_handle, bool $notify ): void {
+        if ( ! in_array( $new_handle, [ 'processing', 'completed' ], true ) ) {
+            return;
+        }
+
+        $db  = titancart_db();
+        $row = $db->getRow(
+            "SELECT id, gateway FROM {$db->table('payment_transactions')}
+             WHERE order_id = ?i AND type = 'charge' AND status = 'pending'
+             ORDER BY id DESC LIMIT 1",
+            $order_id
+        );
+        if ( ! $row || ! in_array( (string) $row['gateway'], self::OFFLINE_GATEWAYS, true ) ) {
+            return;
+        }
+
+        $db->update( 'payment_transactions', [ 'status' => 'completed' ], [ 'id' => (int) $row['id'] ] );
+
+        ( new OrderManager() )->add_note(
+            $order_id,
+            sprintf(
+                /* translators: %s: offline payment method slug (cod, check, bank_transfer) */
+                __( 'Offline payment marked as received (%s) — the order entered a paid status.', 'titancart-lite' ),
+                (string) $row['gateway']
+            ),
+            'system'
+        );
+    }
+
     public function handle_refund_issued( int $order_id, float $amount, string $refund_id, array $result ): void {
         $db = titancart_db();
 
@@ -583,8 +639,10 @@ class PaymentsModule {
             return;
         }
 
-        // Offline gateways flip the status themselves — short-circuit to avoid
-        // double-noting and redundant state changes.
+        // Already refunded (a second refund request that slipped past the UI, or
+        // an admin who moved the order to Refunded by hand first) — nothing to do.
+        // Until 0.2.69 the offline gateways set Refunded inside refund(); they no
+        // longer do (KI-159), so full vs partial is decided here for every gateway.
         if ( ( $order['status_handle'] ?? '' ) === 'refunded' ) {
             return;
         }

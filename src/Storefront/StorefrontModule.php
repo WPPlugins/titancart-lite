@@ -2007,7 +2007,7 @@ class StorefrontModule {
                 if ( $order && ! empty( $order['status_id'] ) ) {
                     $db    = titancart_db();
                     $srow  = $db->getRow(
-                        "SELECT os.handle, COALESCE(ost.name, os.handle) AS status_name
+                        "SELECT os.handle, os.color, COALESCE(ost.name, os.handle) AS status_name
                          FROM {$db->table('order_statuses')} os
                          LEFT JOIN {$db->table('order_status_translations')} ost
                            ON ost.status_id = os.id AND ost.language_code = ?s
@@ -2015,8 +2015,12 @@ class StorefrontModule {
                         $lang,
                         (int) $order['status_id']
                     );
-                    $order['status']      = $srow['handle']      ?? 'pending';
-                    $order['status_name'] = $srow['status_name'] ?? ucfirst( $order['status'] );
+                    $order['status']       = $srow['handle']      ?? 'pending';
+                    $order['status_name']  = $srow['status_name'] ?? ucfirst( $order['status'] );
+                    // 0.2.69 (B84): the admin's colour too — the template used to carry
+                    // its own label / colour map keyed by handle (wrong for renamed and
+                    // custom statuses; My Account and the e-mails already use these).
+                    $order['status_color'] = sanitize_hex_color( (string) ( $srow['color'] ?? '' ) ) ?: '#71797E';
                 }
 
                 return [ 'order' => $order ?: [], 'items' => $items ];

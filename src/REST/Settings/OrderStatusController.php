@@ -27,8 +27,25 @@ class OrderStatusController {
     private string $namespace = 'titancart/v1';
     private Database $db;
 
+    /**
+     * 0.2.69 (KI-160 / F41): the seeded handles TitanCart's own transitions use
+     * (gateways, refund listener, unpaid cleanup, Fulfillment queue, reports,
+     * the fulfillment default). Rename and recolour freely; deleting one leaves
+     * the automation with nowhere to move an order, so delete is refused.
+     */
+    public const PROTECTED_HANDLES = [
+        'pending', 'processing', 'on_hold', 'completed', 'cancelled', 'refunded', 'failed',
+        'ff_pending',
+    ];
+
     public function __construct() {
         $this->db = titancart_db();
+    }
+
+    /** Add the computed `protected` flag to a status row (REST shape). */
+    private function decorate( array $row ): array {
+        $row['protected'] = in_array( (string) ( $row['handle'] ?? '' ), self::PROTECTED_HANDLES, true ) ? 1 : 0;
+        return $row;
     }
 
     public function register_routes(): void {
@@ -80,7 +97,7 @@ class OrderStatusController {
              ORDER BY os.position ASC, os.id ASC",
             ...$args
         );
-        return new WP_REST_Response( $rows );
+        return new WP_REST_Response( array_map( [ $this, 'decorate' ], $rows ) );
     }
 
     /** POST /order-statuses */
@@ -105,18 +122,30 @@ class OrderStatusController {
             return new WP_Error( 'tc_duplicate', __( 'A status with this handle already exists.', 'titancart-lite' ), [ 'status' => 422 ] );
         }
 
-        $max_pos = (int) $this->db->getField(
-            "SELECT MAX(position) FROM {$this->db->table('order_statuses')}"
-        );
+        // 0.2.69 (B84): honour a Position the editor sent; otherwise append.
+        $position = (int) ( $body['position'] ?? 0 );
+        if ( $position <= 0 ) {
+            $max_pos  = (int) $this->db->getField(
+                "SELECT MAX(position) FROM {$this->db->table('order_statuses')}"
+            );
+            $position = $max_pos + 10;
+        }
+
+        // 0.2.69 (B84): 'reduce' has had no consumer since Migration 52 — stock is
+        // deducted once at payment commit — so it is no longer accepted.
+        $stock_action = (string) ( $body['stock_action'] ?? 'none' );
+        if ( $stock_action === 'reduce' ) {
+            return new WP_Error( 'tc_invalid', __( 'Reduce is not an inventory action: stock is deducted when payment is taken. Choose None or Restore.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
 
         $this->db->insert( 'order_statuses', [
             'handle'          => $handle,
             'type'            => $type,
             'color'           => sanitize_hex_color( $body['color'] ?? '#71797E' ) ?: '#71797E',
-            'position'        => $max_pos + 10,
+            'position'        => $position,
             'is_default'      => 0,
             'notify_customer' => ! empty( $body['notify_customer'] ) ? 1 : 0,
-            'stock_action'    => in_array( $body['stock_action'] ?? '', [ 'none', 'reduce', 'restore' ] ) ? $body['stock_action'] : 'none',
+            'stock_action'    => in_array( $stock_action, [ 'none', 'restore' ], true ) ? $stock_action : 'none',
         ] );
 
         $id = $this->db->lastInsertId();
@@ -157,8 +186,13 @@ class OrderStatusController {
         if ( isset( $body['color'] ) )           $set['color']           = sanitize_hex_color( $body['color'] ) ?: '#71797E';
         if ( isset( $body['position'] ) )        $set['position']        = (int) $body['position'];
         if ( isset( $body['notify_customer'] ) ) $set['notify_customer'] = ! empty( $body['notify_customer'] ) ? 1 : 0;
-        if ( isset( $body['stock_action'] ) && in_array( $body['stock_action'], [ 'none', 'reduce', 'restore' ] ) ) {
-            $set['stock_action'] = $body['stock_action'];
+        if ( isset( $body['stock_action'] ) ) {
+            if ( $body['stock_action'] === 'reduce' ) {
+                return new WP_Error( 'tc_invalid', __( 'Reduce is not an inventory action: stock is deducted when payment is taken. Choose None or Restore.', 'titancart-lite' ), [ 'status' => 422 ] );
+            }
+            if ( in_array( $body['stock_action'], [ 'none', 'restore' ], true ) ) {
+                $set['stock_action'] = $body['stock_action'];
+            }
         }
 
         if ( ! empty( $set ) ) {
@@ -203,18 +237,38 @@ class OrderStatusController {
         if ( (int) $row['is_default'] === 1 ) {
             return new WP_Error( 'tc_forbidden', __( 'Cannot delete the default order status.', 'titancart-lite' ), [ 'status' => 422 ] );
         }
+        // 0.2.69 (KI-160 / F41): the seeded handles drive TitanCart's own transitions.
+        if ( in_array( (string) $row['handle'], self::PROTECTED_HANDLES, true ) ) {
+            return new WP_Error( 'tc_forbidden', __( 'This built-in status is used by TitanCart\'s own order handling and cannot be deleted. Rename or recolour it instead.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
 
-        // Check if any orders use this status.
-        $in_use = $this->db->getField(
-            "SELECT COUNT(*) FROM {$this->db->table('orders')} WHERE status = ?s LIMIT 1",
-            $row['handle']
-        );
-        if ( (int) $in_use > 0 ) {
-            return new WP_Error( 'tc_in_use', sprintf(
-                /* translators: %d: number of orders currently using this status. */
-                __( 'Cannot delete — %d order(s) currently use this status. Change their status first.', 'titancart-lite' ),
-                (int) $in_use
-            ), [ 'status' => 422 ] );
+        // Refuse while anything still points at the row. 0.2.69 (KI-160): the
+        // check used to read a `status` column that tc_orders never had, so the
+        // query errored, the count read 0 and every status deleted "cleanly".
+        if ( $row['type'] === 'fulfillment' ) {
+            $in_use = $this->db->getField(
+                "SELECT COUNT(*) FROM {$this->db->table('shipments')} WHERE status_id = ?i",
+                $id
+            );
+            if ( (int) $in_use > 0 ) {
+                return new WP_Error( 'tc_in_use', sprintf(
+                    /* translators: %d: number of shipments currently using this status. */
+                    __( 'Cannot delete — %d shipment(s) currently use this status. Change their status first.', 'titancart-lite' ),
+                    (int) $in_use
+                ), [ 'status' => 422 ] );
+            }
+        } else {
+            $in_use = $this->db->getField(
+                "SELECT COUNT(*) FROM {$this->db->table('orders')} WHERE status_id = ?i",
+                $id
+            );
+            if ( (int) $in_use > 0 ) {
+                return new WP_Error( 'tc_in_use', sprintf(
+                    /* translators: %d: number of orders currently using this status. */
+                    __( 'Cannot delete — %d order(s) currently use this status. Change their status first.', 'titancart-lite' ),
+                    (int) $in_use
+                ), [ 'status' => 422 ] );
+            }
         }
 
         $this->db->query( "DELETE FROM {$this->db->table('order_status_translations')} WHERE status_id = ?i", $id );
@@ -232,7 +286,7 @@ class OrderStatusController {
     // ══════════════════════════════════════════════════════════════════════════
 
     private function get_single( int $id ): array {
-        return $this->db->getRow(
+        $row = $this->db->getRow(
             "SELECT os.*, COALESCE(ost.name, os.handle) AS name, ost.description
              FROM {$this->db->table('order_statuses')} os
              LEFT JOIN {$this->db->table('order_status_translations')} ost
@@ -240,6 +294,7 @@ class OrderStatusController {
              WHERE os.id = ?i LIMIT 1",
             $id
         ) ?: [];
+        return $row ? $this->decorate( $row ) : [];
     }
 
     public function admin_permission(): bool {

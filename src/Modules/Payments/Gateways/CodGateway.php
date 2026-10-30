@@ -108,12 +108,11 @@ class CodGateway extends AbstractGateway {
             [ 'note' => 'Manual COD refund recorded.' ]
         );
 
-        $this->set_order_status(
-            $order_id,
-            'refunded',
-            __( 'Cash on delivery refund recorded manually.', 'titancart-lite' ),
-            true
-        );
+        // 0.2.69 (KI-159): the order status is NOT set here any more. Core's
+        // refund listener (PaymentsModule::handle_refund_issued) decides full vs
+        // partial from the refund rows — a partial refund must leave the order
+        // open, and before 0.2.69 this path was unreachable anyway (the placement
+        // charge stayed 'pending', see PaymentsModule::maybe_complete_offline_charge).
 
         return [
             'success'   => true,

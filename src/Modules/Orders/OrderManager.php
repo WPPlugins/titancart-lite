@@ -53,12 +53,12 @@ class OrderManager {
      * Keys   = handle, Values = [ label, color, notify_customer, stock_action, position ]
      */
     const DEFAULT_STATUSES = [
-        'pending'    => [ 'Pending',    '#D9A441', 0, 'none',    10 ],
+        'pending'    => [ 'Pending Payment', '#D9A441', 0, 'none', 10 ],
         'processing' => [ 'Processing', '#1F6AE1', 1, 'none',    20 ],
         'on_hold'    => [ 'On Hold',    '#71797E', 0, 'none',    30 ],
         'completed'  => [ 'Completed',  '#1F8A70', 1, 'none',    40 ],
         'cancelled'  => [ 'Cancelled',  '#C84646', 1, 'restore', 50 ],
-        'refunded'   => [ 'Refunded',   '#9B59B6', 1, 'restore', 60 ],
+        'refunded'   => [ 'Refunded',   '#C84646', 1, 'restore', 60 ],
         'failed'     => [ 'Failed',     '#C84646', 0, 'none',    70 ],
     ];
 
@@ -145,10 +145,19 @@ class OrderManager {
             $where[] = 'o.id IN (' . implode( ',', $ids_filter ) . ')';
         }
 
-        // Status filter.
+        // Status filter — one handle, or several comma-separated (0.2.69, B83:
+        // the Create Shipment picker searches every fulfillable status at once).
         if ( ! empty( $args['status'] ) ) {
-            $where[]  = 'os.handle = ?s';
-            $params[] = sanitize_key( $args['status'] );
+            $handles = array_values( array_filter( array_map( 'sanitize_key', explode( ',', (string) $args['status'] ) ) ) );
+            if ( count( $handles ) === 1 ) {
+                $where[]  = 'os.handle = ?s';
+                $params[] = $handles[0];
+            } elseif ( $handles ) {
+                $where[] = 'os.handle IN (' . implode( ',', array_fill( 0, count( $handles ), '?s' ) ) . ')';
+                foreach ( $handles as $h ) {
+                    $params[] = $h;
+                }
+            }
         }
 
         // Full-text search.

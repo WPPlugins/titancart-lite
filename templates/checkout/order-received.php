@@ -124,31 +124,13 @@ if ( empty( $order ) || empty( $order['id'] ) ) {
 $currency = apply_filters( 'titancart_currency_symbol', '$' );
 $status   = $order['status'] ?? 'pending';
 
-$status_labels = [
-    'pending'    => __( 'Pending payment', 'titancart-lite' ),
-    'processing' => __( 'Processing', 'titancart-lite' ),
-    'on_hold'    => __( 'On hold', 'titancart-lite' ),
-    'paid'       => __( 'Paid', 'titancart-lite' ),
-    'completed'  => __( 'Completed', 'titancart-lite' ),
-    'shipped'    => __( 'Shipped', 'titancart-lite' ),
-    'cancelled'  => __( 'Cancelled', 'titancart-lite' ),
-    'refunded'   => __( 'Refunded', 'titancart-lite' ),
-    'failed'     => __( 'Failed', 'titancart-lite' ),
-];
-
-$status_colors = [
-    'pending'    => [ '#fff7ed', '#f97316', '#fed7aa' ],
-    'processing' => [ '#eff6ff', '#2563eb', '#bfdbfe' ],
-    'paid'       => [ '#f0fdf4', '#16a34a', '#bbf7d0' ],
-    'on_hold'    => [ '#fff7ed', '#d97706', '#fed7aa' ],
-    'completed'  => [ '#f0fdf4', '#16a34a', '#bbf7d0' ],
-    'shipped'    => [ '#eff6ff', '#2563eb', '#bfdbfe' ],
-    'cancelled'  => [ '#fef2f2', '#dc2626', '#fecaca' ],
-    'refunded'   => [ '#fef2f2', '#dc2626', '#fecaca' ],
-    'failed'     => [ '#fef2f2', '#dc2626', '#fecaca' ],
-];
-
-$sc = $status_colors[ $status ] ?? [ '#f5f5f5', '#737373', '#e5e5e5' ];
+// 0.2.69 (B84): the badge reads the status NAME and COLOUR the merchant set under
+// Settings → Order Statuses (resolved by StorefrontModule), the same way My Account
+// and the e-mails do — a renamed or custom status no longer shows its raw handle.
+// The tint / border are the admin colour at ~10 % and ~25 % opacity (8-digit hex).
+$status_label = (string) ( $order['status_name'] ?? ucfirst( str_replace( '_', ' ', $status ) ) );
+$status_hex   = sanitize_hex_color( (string) ( $order['status_color'] ?? '' ) ) ?: '#71797E';
+$sc           = [ $status_hex . '1A', $status_hex, $status_hex . '40' ];
 
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
 ?>
@@ -212,7 +194,7 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
             <strong class="tc-order-received__detail-value">
                 <span class="tc-order-received__status-badge"
                       style="background:<?php echo esc_attr( $sc[0] ); ?>;color:<?php echo esc_attr( $sc[1] ); ?>;border:1px solid <?php echo esc_attr( $sc[2] ); ?>;">
-                    <?php echo esc_html( $status_labels[ $status ] ?? ucfirst( $status ) ); ?>
+                    <?php echo esc_html( $status_label ); ?>
                 </span>
             </strong>
         </div>

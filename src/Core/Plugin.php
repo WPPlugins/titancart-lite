@@ -845,7 +845,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 79;
+    public const MIGRATION_LATEST = 80;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3698,7 +3698,49 @@ JS;
                     titancart_log( sprintf( '[TitanCart] Migration 79: e-mail templates — %d inserted (low_stock_digest).', $tc_m79 ) );
                 }
                 update_option( 'titancart_migration_version', 79, false );
-                // ⚠️ Adding Migration 80+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 80 (0.2.69, KI-159 + B85).
+            // ─────────────────────────────────────────────────────────────
+            // (1) Offline payments (Check, Bank Transfer, Cash on Delivery) logged
+            //     their charge 'pending' at placement and nothing promoted it, so
+            //     the Refund button never found a completed payment. 0.2.69 marks
+            //     the charge completed when the order enters Processing / Completed;
+            //     this backfills the orders that already got there: pending offline
+            //     charge + order in processing / completed → completed; order
+            //     already refunded → refunded. On Hold / Cancelled / Pending untouched.
+            // (2) The Cancelled customer e-mail promised a refund that Cancel Order
+            //     never makes; an UNTOUCHED seed is reworded, an edited one kept.
+            // Both re-entry safe.
+            if ( $migration_version < 80 ) {
+                global $wpdb; // declared per block — the `< 1` branch's declaration never runs on an upgraded store
+                $pfx      = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+                $orders   = $pfx . 'orders';
+                $statuses = $pfx . 'order_statuses';
+                $txns     = $pfx . 'payment_transactions';
+                $has_txns = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $txns ) );
+                if ( $has_txns ) {
+                    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table names are prefix . constant; every value is a literal.
+                    $tc_m80_done = (int) $wpdb->query(
+                        "UPDATE {$txns} t
+                           JOIN {$orders} o ON o.id = t.order_id
+                           JOIN {$statuses} os ON os.id = o.status_id
+                            SET t.status = CASE WHEN os.handle = 'refunded' THEN 'refunded' ELSE 'completed' END
+                          WHERE t.type = 'charge'
+                            AND t.status = 'pending'
+                            AND t.gateway IN ('cod','check','bank_transfer')
+                            AND os.handle IN ('processing','completed','refunded')"
+                    );
+                    // phpcs:enable
+                    titancart_log( sprintf( '[TitanCart] Migration 80: %d offline charge row(s) marked completed / refunded (KI-159).', $tc_m80_done ) );
+                }
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m80 = ( new \TitanCart\REST\Settings\NotificationsController() )->migrate_status_sentences();
+                    titancart_log( sprintf( '[TitanCart] Migration 80: Cancelled status e-mail — %d replaced (untouched seed), %d kept (customised).', $tc_m80['replaced'], $tc_m80['kept'] ) );
+                }
+                update_option( 'titancart_migration_version', 80, false );
+                // ⚠️ Adding Migration 81+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

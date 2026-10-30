@@ -422,7 +422,7 @@ class Mailer {
      * THIS shipment's carrier / number / date / comments, and `{shipment_items}` —
      * only the lines in this shipment, with the quantity shipped (an order can
      * ship in several parcels). `{tracking_button}` is the Track button, or ''
-     * when the carrier has no tracking URL (DHL / Other), so a template never
+     * when the carrier has no tracking URL (carrier "Other"), so a template never
      * shows a dead button.
      *
      * @param array  $order     Full order row with items (OrderManager::get_order()).

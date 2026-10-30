@@ -597,13 +597,99 @@ class NotificationsController {
      *
      * @return array<string, array{name:string, customer:string, admin:string}>
      */
+    /**
+     * The customer "Order status changed" body around one sentence — the seed
+     * for every `order_status_<handle>` customer row (0.2.64+). A method, not a
+     * closure, so Migration 80 can rebuild the PREVIOUS seed from the previous
+     * sentence and recognise an untouched row.
+     */
+    private function status_customer_body( string $sentence ): string {
+        $cust_footer = 'You received this email because you placed an order with us.';
+        $questions   = $this->order_footer_note( 'Questions? Reply to this email or contact {company_email}.' );
+        return $this->order_wrap(
+            $this->order_h1( 'Order Update' )
+            . $this->order_lead( 'There is an update on your order <strong>{order_number}</strong>.' )
+            . '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:16px 0 24px;text-align:center;">'
+            . '<div style="font-size:12px;color:#5A6270;margin-bottom:6px;">Order Status</div>'
+            . '<div style="display:inline-block;font-size:14px;font-weight:600;padding:6px 16px;border-radius:12px;background:#E8F0FD;color:{accent_color};">{order_status}</div>'
+            . '</div>'
+            . '<p style="margin:0 0 24px;">' . $sentence . '</p>'
+            . $this->order_btn( '{order_url}', 'View Order' )
+            . $this->order_divider()
+            . $this->order_h2( 'Order Summary' )
+            . '<p style="margin:0 0 16px;font-size:13px;">'
+            . $this->order_meta_line( 'Order:', '{order_number}' )
+            . $this->order_meta_line( 'Placed:', '{order_date}' )
+            . $this->order_meta_line( 'Total:', '{order_total}' )
+            . '</p>'
+            . '<div style="background:#F6F8FB;border-radius:8px;padding:16px;font-size:13px;line-height:1.7;"><strong>Shipping to:</strong><br>{shipping_address}</div>'
+            . $questions,
+            $cust_footer
+        );
+    }
+
+    /**
+     * Sentences a status seed carried BEFORE the current one — keyed by handle.
+     * Migration 80 rebuilds each previous body with status_customer_body() and
+     * replaces a stored row only when it still equals one of them (an untouched
+     * seed); a merchant's edit is kept. Add a line here whenever a sentence in
+     * status_sentences() changes.
+     */
+    private const PREVIOUS_STATUS_SENTENCES = [
+        // 0.2.64 – 0.2.68: promised a refund that Cancel Order never makes (B85).
+        'cancelled' => [ 'Your order has been cancelled. If a payment was made, the refund will reach you within 5–10 business days.' ],
+    ];
+
+    /**
+     * Migration 80 (0.2.69, B85): refresh customer status rows whose body is an
+     * untouched PREVIOUS seed to the current seed. Returns replaced / kept counts.
+     *
+     * @return array{replaced:int, kept:int}
+     */
+    public function migrate_status_sentences(): array {
+        global $wpdb;
+        $table = $wpdb->prefix . 'tc_email_templates';
+        $out   = [ 'replaced' => 0, 'kept' => 0 ];
+        $normalise = static fn( string $html ): string => trim( (string) preg_replace( '/\s+/', ' ', $html ) );
+
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+        foreach ( self::PREVIOUS_STATUS_SENTENCES as $handle => $old_sentences ) {
+            $current = self::status_sentences()[ $handle ]['customer'] ?? null;
+            if ( $current === null ) {
+                continue;
+            }
+            $row = $wpdb->get_row( $wpdb->prepare( "SELECT id, body_html FROM {$table} WHERE slug = %s AND receiver = 'customer' LIMIT 1", 'order_status_' . $handle ), ARRAY_A );
+            if ( ! $row ) {
+                continue; // the lazy seeder / insert_missing_templates() owns missing rows
+            }
+            $stored    = $normalise( (string) $row['body_html'] );
+            $untouched = false;
+            foreach ( $old_sentences as $old ) {
+                $old_body = $this->status_customer_body( $old );
+                if ( $stored === $normalise( $old_body ) || $stored === $normalise( wp_kses_post( $old_body ) ) ) {
+                    $untouched = true;
+                    break;
+                }
+            }
+            if ( $untouched ) {
+                $wpdb->update( $table, [ 'body_html' => $this->status_customer_body( $current ) ], [ 'id' => (int) $row['id'] ] );
+                $out['replaced']++;
+            } else {
+                $out['kept']++;
+            }
+        }
+        // phpcs:enable
+
+        return $out;
+    }
+
     private static function status_sentences(): array {
         return [
             'pending'    => [ 'name' => 'Pending',    'customer' => 'Your order is awaiting payment. Please complete your payment to proceed.', 'admin' => 'The order is awaiting payment.' ],
             'processing' => [ 'name' => 'Processing', 'customer' => 'We have received your payment and your order is now being prepared.', 'admin' => 'Payment has been received and the order is being prepared.' ],
             'on_hold'    => [ 'name' => 'On Hold',    'customer' => 'Your order is on hold while we check a detail. We will be in touch if we need anything from you.', 'admin' => 'The order has been placed on hold.' ],
             'completed'  => [ 'name' => 'Completed',  'customer' => 'Your order is complete. We hope you enjoy your purchase!', 'admin' => 'The order has been marked as completed.' ],
-            'cancelled'  => [ 'name' => 'Cancelled',  'customer' => 'Your order has been cancelled. If a payment was made, the refund will reach you within 5–10 business days.', 'admin' => 'The order has been cancelled.' ],
+            'cancelled'  => [ 'name' => 'Cancelled',  'customer' => 'Your order has been cancelled. If you have already paid, we will be in touch about your refund.', 'admin' => 'The order has been cancelled.' ],
             'refunded'   => [ 'name' => 'Refunded',   'customer' => 'Your order has been refunded. Depending on your bank, the money can take 5–10 business days to appear.', 'admin' => 'The order has been refunded.' ],
             'failed'     => [ 'name' => 'Failed',     'customer' => 'Unfortunately the payment for your order could not be processed. Please try again or use a different payment method.', 'admin' => 'Payment has failed for the order.' ],
         ];
@@ -728,28 +814,7 @@ class NotificationsController {
         ];
 
         /* ── Order status changed — one row per TitanCart status, both receivers, plus the generic pair ── */
-        $status_customer = function ( string $sentence ) use ( $cust_footer, $questions ): string {
-            return $this->order_wrap(
-                $this->order_h1( 'Order Update' )
-                . $this->order_lead( 'There is an update on your order <strong>{order_number}</strong>.' )
-                . '<div style="background:#F6F8FB;border-radius:10px;padding:20px 24px;margin:16px 0 24px;text-align:center;">'
-                . '<div style="font-size:12px;color:#5A6270;margin-bottom:6px;">Order Status</div>'
-                . '<div style="display:inline-block;font-size:14px;font-weight:600;padding:6px 16px;border-radius:12px;background:#E8F0FD;color:{accent_color};">{order_status}</div>'
-                . '</div>'
-                . '<p style="margin:0 0 24px;">' . $sentence . '</p>'
-                . $this->order_btn( '{order_url}', 'View Order' )
-                . $this->order_divider()
-                . $this->order_h2( 'Order Summary' )
-                . '<p style="margin:0 0 16px;font-size:13px;">'
-                . $this->order_meta_line( 'Order:', '{order_number}' )
-                . $this->order_meta_line( 'Placed:', '{order_date}' )
-                . $this->order_meta_line( 'Total:', '{order_total}' )
-                . '</p>'
-                . '<div style="background:#F6F8FB;border-radius:8px;padding:16px;font-size:13px;line-height:1.7;"><strong>Shipping to:</strong><br>{shipping_address}</div>'
-                . $questions,
-                $cust_footer
-            );
-        };
+        $status_customer = fn( string $sentence ): string => $this->status_customer_body( $sentence );
         $status_admin = function ( string $sentence ) use ( $admin_footer ): string {
             return $this->order_wrap(
                 $this->order_h1( 'Order Status Changed' )

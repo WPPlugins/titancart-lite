@@ -112,6 +112,18 @@ class ShipmentController {
             ],
         ] );
 
+        // GET /shipments/fulfillable-order-statuses — 0.2.69 (B83): the order
+        // status handles the Needs Fulfillment queue honours (filter
+        // titancart_fulfillable_order_statuses), so the Create Shipment picker
+        // searches the same set instead of a hard-coded "processing".
+        register_rest_route( $this->namespace, '/shipments/fulfillable-order-statuses', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'get_fulfillable_order_statuses' ],
+                'permission_callback' => [ $this, 'admin_permission' ],
+            ],
+        ] );
+
         // GET /shipments/carriers
         register_rest_route( $this->namespace, '/shipments/carriers', [
             [
@@ -292,6 +304,9 @@ class ShipmentController {
         $om    = new OrderManager();
         $items = $om->get_items( $order_id );
         $shipped = $this->manager->get_shipped_quantities( $order_id );
+        // 0.2.69 (B83): flag the lines the queue counts, so the picker can hide
+        // digital products and e-mailed gift cards the way Needs Fulfillment does.
+        $shippable = $this->manager->shippable_item_ids( $order_id );
 
         $unshipped = [];
         foreach ( $items as $item ) {
@@ -309,6 +324,7 @@ class ShipmentController {
                 'ordered'       => $ordered,
                 'shipped'       => $shipped_q,
                 'remaining'     => max( 0, $remaining ),
+                'requires_shipping' => isset( $shippable[ $oi_id ] ),
             ];
         }
 
@@ -321,6 +337,10 @@ class ShipmentController {
 
     public function get_carriers( WP_REST_Request $request ): WP_REST_Response {
         return new WP_REST_Response( $this->manager->get_carriers() );
+    }
+
+    public function get_fulfillable_order_statuses( WP_REST_Request $request ): WP_REST_Response {
+        return new WP_REST_Response( $this->manager->fulfillable_order_statuses() );
     }
 
     /**

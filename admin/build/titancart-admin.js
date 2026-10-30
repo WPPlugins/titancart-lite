@@ -11094,16 +11094,36 @@
      */
     function RefundModal({ order, orderId, onClose, onSuccess, dark, cardBg, textColor, mutedColor, borderColor }) {
         var orderTotal = parseFloat(order && order.total || 0);
+        // 0.2.69 (B85): the order's currency, not a hard-coded "$" / "USD".
+        var curCode = (order && order.currency) ? String(order.currency).toUpperCase() : '';
+        function fmt(v) { return tcFmtMoney(v, order && order.currency); }
         const [amount,     setAmount]     = useState(orderTotal.toFixed(2));
         const [reason,     setReason]     = useState('');
         const [err,        setErr]        = useState('');
         const [submitting, setSubmitting] = useState(false);
+        // 0.2.69 second build: what is still refundable = total − completed refunds
+        // (the Payment card's rows). Pre-fills the amount and caps it; the server
+        // checks the same balance (PaymentsController::issue_refund).
+        const [refunded,   setRefunded]   = useState(null);
+        var refundable = refunded === null ? orderTotal : Math.max(0, orderTotal - refunded);
+        useEffect(function() {
+            var alive = true;
+            apiFetch('/orders/' + orderId + '/transactions').then(function(rows) {
+                if (!alive) return;
+                var list = Array.isArray(rows) ? rows : (rows && (rows.transactions || rows.items)) || [];
+                var sum = 0;
+                list.forEach(function(r) { if (r.type === 'refund' && r.status === 'completed') sum += parseFloat(r.amount || 0); });
+                setRefunded(sum);
+                setAmount(Math.max(0, orderTotal - sum).toFixed(2));
+            }).catch(function() { if (alive) setRefunded(0); });
+            return function() { alive = false; };
+        }, [orderId]);
 
         function submit() {
             setErr('');
             var n = parseFloat(amount);
             if (isNaN(n) || n <= 0) { setErr('Please enter a valid positive amount.'); return; }
-            if (n > orderTotal + 0.005) { setErr('Refund amount cannot exceed the order total of $' + orderTotal.toFixed(2) + '.'); return; }
+            if (n > refundable + 0.005) { setErr(refunded ? 'Refund amount cannot exceed the remaining refundable balance of ' + fmt(refundable) + ' (' + fmt(refunded) + ' of ' + fmt(orderTotal) + ' already refunded).' : 'Refund amount cannot exceed the order total of ' + fmt(orderTotal) + '.'); return; }
 
             setSubmitting(true);
             apiFetch('/orders/' + orderId + '/refund', {
@@ -11174,16 +11194,24 @@
                         ),
                         h('div', { style:{ display:'flex', justifyContent:'space-between' } },
                             h('span', { style:{ color:mutedColor } }, 'Order total'),
-                            h('span', { style:{ fontWeight:600 } }, '$' + orderTotal.toFixed(2))
+                            h('span', { style:{ fontWeight:600 } }, fmt(orderTotal))
+                        ),
+                        refunded > 0 && h('div', { style:{ display:'flex', justifyContent:'space-between', marginTop:4 } },
+                            h('span', { style:{ color:mutedColor } }, 'Already refunded'),
+                            h('span', { style:{ fontWeight:500 } }, fmt(refunded))
+                        ),
+                        refunded > 0 && h('div', { style:{ display:'flex', justifyContent:'space-between', marginTop:4 } },
+                            h('span', { style:{ color:mutedColor } }, 'Refundable'),
+                            h('span', { style:{ fontWeight:600, color:TC.accent } }, fmt(refundable))
                         )
                     ),
 
                     // Amount field
                     h('div', null,
-                        h('label', { style:labelSt }, 'Refund amount (USD)'),
+                        h('label', { style:labelSt }, 'Refund amount' + (curCode ? ' (' + curCode + ')' : '')),
                         h('div', { style:{ display:'flex', gap:S.sm } },
                             h('input', {
-                                type:'number', step:'0.01', min:'0.01', max: orderTotal.toFixed(2),
+                                type:'number', step:'0.01', min:'0.01', max: refundable.toFixed(2),
                                 value: amount,
                                 onChange: function(e) { setAmount(e.target.value); setErr(''); },
                                 disabled: submitting,
@@ -11192,9 +11220,9 @@
                             }),
                             h('button', {
                                 type:'button',
-                                onClick: function() { setAmount(orderTotal.toFixed(2)); setErr(''); },
+                                onClick: function() { setAmount(refundable.toFixed(2)); setErr(''); },
                                 disabled: submitting,
-                                title: 'Fill full order total',
+                                title: refunded ? 'Fill the remaining refundable balance' : 'Fill full order total',
                                 style: { padding:'0 14px', borderRadius:8,
                                     border:'1px solid '+borderColor, background:'transparent',
                                     color:mutedColor, fontSize:12, fontWeight:500,
@@ -14301,6 +14329,10 @@
         var [msg,       setMsg]       = useState(null);
         var [statuses,  setStatuses]  = useState([]);
         var [carriers,  setCarriers]  = useState([]);
+        // 0.2.69 (B83): the order statuses the Needs Fulfillment queue honours
+        // (filter titancart_fulfillable_order_statuses) — the picker searches the
+        // same set instead of a hard-coded "processing".
+        var [fulfillable, setFulfillable] = useState(['processing']);
 
         // Shipment form
         var [form, setForm] = useState({
@@ -14338,6 +14370,7 @@
         useEffect(function() {
             apiFetch('/shipments/statuses').then(function(d) { setStatuses(Array.isArray(d)?d:[]); }).catch(function(){});
             apiFetch('/shipments/carriers').then(function(d) { setCarriers(Array.isArray(d)?d:[]); }).catch(function(){});
+            apiFetch('/shipments/fulfillable-order-statuses').then(function(d) { if (Array.isArray(d) && d.length) setFulfillable(d); }).catch(function(){});
 
             if (shipmentId) {
                 setLoading(true);
@@ -14379,9 +14412,12 @@
             if (!oid) { setUnshipped([]); return; }
             setLoadingItems(true);
             apiFetch('/orders/' + oid + '/unshipped').then(function(d) {
-                setUnshipped(Array.isArray(d) ? d : []);
+                // 0.2.69 (B83): the same rule as the Needs Fulfillment queue — digital
+                // products and e-mailed gift cards never ship, so they are not offered.
+                var rows = (Array.isArray(d) ? d : []).filter(function(item) { return item.requires_shipping !== false; });
+                setUnshipped(rows);
                 var qtys = {};
-                (Array.isArray(d) ? d : []).forEach(function(item) { qtys[item.order_item_id] = item.remaining; });
+                rows.forEach(function(item) { qtys[item.order_item_id] = item.remaining; });
                 setItemQtys(qtys);
                 setLoadingItems(false);
             }).catch(function(){ setLoadingItems(false); setUnshipped([]); });
@@ -14394,7 +14430,7 @@
             if (!q.trim()) { setOrderBusy(false); setOrderRes([]); return; }
             setOrderBusy(true);
             orderTimer.current = setTimeout(function(){
-                var qs = new URLSearchParams({ search:q, status:'processing', per_page:10 });
+                var qs = new URLSearchParams({ search:q, status:fulfillable.join(','), per_page:10 });
                 apiFetch('/orders?' + qs).then(function(d){
                     var rows = Array.isArray(d) ? d : (d.orders || d.items || []);
                     setOrderRes(rows);
@@ -14518,7 +14554,7 @@
                                 (orderBusy || orderRes.length > 0 || (orderQ.trim() && !orderBusy)) && h('div', {
                                     style:{ position:'absolute', zIndex:30, top:'100%', left:0, right:0, marginTop:2, background:cardBg||'#fff', border:'1px solid '+borderColor, borderRadius:6, maxHeight:260, overflowY:'auto', boxShadow:'0 6px 18px rgba(0,0,0,.14)' } },
                                     orderBusy && h('div', { style:{ padding:'8px 10px', fontSize:12, color:mutedColor } }, 'Searching\u2026'),
-                                    !orderBusy && orderRes.length === 0 && orderQ.trim() && h('div', { style:{ padding:'8px 10px', fontSize:12, color:mutedColor } }, 'No processing orders match.'),
+                                    !orderBusy && orderRes.length === 0 && orderQ.trim() && h('div', { style:{ padding:'8px 10px', fontSize:12, color:mutedColor } }, 'No orders ready to fulfill match.'),
                                     !orderBusy && orderRes.map(function(o){
                                         return h('div', { key:o.id,
                                             onClick:function(){ pickOrder(o); },
@@ -14538,7 +14574,7 @@
                                 )
                             ),
 
-                            h('div', { style:{ fontSize:11, color:mutedColor, marginTop:6 } }, 'Showing orders ready to fulfill (Processing). Select one to load its unshipped items.')
+                            h('div', { style:{ fontSize:11, color:mutedColor, marginTop:6 } }, 'Showing orders ready to fulfill (' + (fulfillable.length === 1 && fulfillable[0] === 'processing' ? 'Processing' : fulfillable.join(', ')) + '). Select one to load its unshipped items.')
                         ),
 
                         // New mode: item selection
@@ -14567,7 +14603,7 @@
                         ),
 
                         isNew && loadingItems && h(Spinner, { mutedColor }),
-                        isNew && orderId && !loadingItems && unshipped.length === 0 && h('div', { style:{ padding:S.lg, textAlign:'center', color:mutedColor, fontSize:13 } }, 'No unshipped items found for this order.'),
+                        isNew && orderId && !loadingItems && unshipped.length === 0 && h('div', { style:{ padding:S.lg, textAlign:'center', color:mutedColor, fontSize:13 } }, 'Nothing left to ship on this order \u2014 every physical item is already in a shipment, or the order is digital only.'),
 
                         // Edit mode: show shipped items (read-only)
                         !isNew && shipment && Array.isArray(shipment.items) && h('div', null,
@@ -14592,8 +14628,10 @@
 
                     // ── Comments card
                     h(Card, { cardBg, borderColor, dark },
-                        h('h3', { style:{ fontSize:14, fontWeight:600, marginBottom:S.md } }, 'Shipment Comments'),
-                        h('textarea', { value:form.comments, onChange:function(e){ upd('comments', e.target.value); }, rows:4, placeholder:'Internal notes about this shipment…',
+                        // 0.2.69 (B83): the text is e-mailed to the customer as "Note from the store" —
+                        // the box used to say "Internal notes…". Internal remarks belong in a Staff Note on the order.
+                        h('h3', { style:{ fontSize:14, fontWeight:600, marginBottom:S.md } }, 'Note to the customer'),
+                        h('textarea', { value:form.comments, onChange:function(e){ upd('comments', e.target.value); }, rows:4, placeholder:'Included in the shipment e-mail under \u201CNote from the store\u201D. Leave blank for none. (Internal remarks go in a Staff Note on the order.)',
                             style:Object.assign({},fs,{ width:'100%', resize:'vertical' }) })
                     )
                 ),
@@ -24020,7 +24058,7 @@
         useEffect(refresh, [tab]);
 
         function openNew() {
-            setForm({ name:'', handle:'', color:'#71797E', stock_action:'none', notify_customer:false, position:'0', description:'' });
+            setForm({ name:'', handle:'', color:'#71797E', stock_action:'none', notify_customer:false, position:'0' });
             setEditId(null);
             setModal(true);
         }
@@ -24028,7 +24066,7 @@
             setForm({
                 name: s.name || '', handle: s.handle || '', color: s.color || '#71797E',
                 stock_action: s.stock_action || 'none', notify_customer: Number(s.notify_customer) === 1,
-                position: String(s.position || 0), description: s.description || ''
+                position: String(s.position || 0)
             });
             setEditId(Number(s.id));
             setModal(true);
@@ -24038,7 +24076,7 @@
             var body = {
                 name: form.name, handle: form.handle, color: form.color, type: tab,
                 stock_action: form.stock_action, notify_customer: form.notify_customer ? 1 : 0,
-                position: parseInt(form.position) || 0, description: form.description || ''
+                position: parseInt(form.position) || 0
             };
             var url = editId ? '/order-statuses/' + editId : '/order-statuses';
             var method = editId ? 'PUT' : 'POST';
@@ -24048,6 +24086,8 @@
         }
         function deleteStatus(s) {
             if (Number(s.is_default)) { alert('Cannot delete the default status.'); return; }
+            // 0.2.69 (KI-160 / F41): the seeded handles drive TitanCart's own transitions.
+            if (Number(s.protected)) { alert('This built-in status is used by TitanCart\u2019s own order handling and cannot be deleted. Rename or recolour it instead.'); return; }
             if (!confirm('Delete status "' + (s.name || s.handle) + '"?')) return;
             apiFetch('/order-statuses/' + s.id, { method:'DELETE' }).then(refresh).catch(function(err){ alert(err.message); });
         }
@@ -24157,8 +24197,9 @@
             h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 h('div', { style:{ display:'flex', borderBottom:'1px solid '+borderColor } },
                     h('div', { style:tabSty('order'), onClick:function(){ setTab('order'); } }, 'Order Statuses'),
-                    h('div', { style:tabSty('fulfillment'), onClick:function(){ setTab('fulfillment'); } }, 'Fulfillment Statuses'),
-                    h('div', { style:tabSty('gift_card'), onClick:function(){ setTab('gift_card'); } }, 'Gift Card Statuses')
+                    h('div', { style:tabSty('fulfillment'), onClick:function(){ setTab('fulfillment'); } }, 'Fulfillment Statuses')
+                    // 0.2.69 (B84): the "Gift Card Statuses" tab is gone — gift cards track
+                    // their own state (tc_gift_cards.status) and nothing read these rows.
                 ),
 
                 h('div', { style:{ padding:0 } },
@@ -24170,6 +24211,7 @@
 
                     !loading && list.length > 0 && list.map(function(s, idx) {
                         var isDef = Number(s.is_default) === 1;
+                        var isProtected = Number(s.protected) === 1;   // 0.2.69 (KI-160): built-ins rename, never delete
                         return h('div', { key:s.id, onClick:function(){ openEdit(s); }, style:{
                             display:'flex', alignItems:'center', justifyContent:'space-between', padding:'14px '+S.xl+'px',
                             borderBottom: idx < list.length - 1 ? '1px solid '+borderColor : 'none',
@@ -24188,7 +24230,7 @@
                                 )
                             ),
                             h('div', { style:{ display:'flex', gap:S.sm }, onClick:function(e){ e.stopPropagation(); } },
-                                !isDef && h('button', { onClick:function(){ deleteStatus(s); }, title:'Delete',
+                                !isDef && !isProtected && h('button', { onClick:function(){ deleteStatus(s); }, title:'Delete',
                                     style:{ padding:'4px 10px', borderRadius:6, fontSize:11, cursor:'pointer',
                                         border:'1px solid '+(dark?'rgba(220,38,38,0.2)':'rgba(220,38,38,0.15)'), background:'transparent', color:TC.error } },
                                     'Delete')
@@ -26603,7 +26645,8 @@
                 h('div', { style:{ flex:1, minWidth:0 } },
                     h('div', { style:{ display:'flex', alignItems:'center', gap:8, marginBottom:3 } },
                         h('span', { style:{ fontSize:14, fontWeight:600, color:textColor } }, ext.name),
-                        h('span', { style:{ fontSize:11, color:mutedColor, fontWeight:400 } }, 'v'+ext.version),
+                        // 0.2.69 (B82): no version on built-ins — they are parts of core, the
+                        // "v1.0.0" every row showed was a constant.
                     ),
                     h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:1.5, whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis', maxWidth:500 } }, ext.desc)
                 ),
@@ -27047,10 +27090,18 @@
                                 h('div', null,
                                     h('div', { style:{ fontSize:16, fontWeight:700, color:textColor } }, 'TitanCart'),
                                     h('div', { style:{ fontSize:13, color:mutedColor, marginTop:2 } }, 'Version ' + (Config.version || '1.0.0')),
-                                    h('div', { style:{ display:'flex', alignItems:'center', gap:6, marginTop:6 } },
-                                        h('div', { style:{ width:8, height:8, borderRadius:4, background:TC.success } }),
-                                        h('span', { style:{ fontSize:12, color:TC.success, fontWeight:500 } }, 'Up to date')
-                                    )
+                                    // 0.2.69 (B82): the dot reads the last "Check for Updates" result for the
+                                    // core row instead of a permanent green "Up to date" that nothing computed.
+                                    (function(){
+                                        var core = updates.filter(function(u){ return u.slug === 'titancart'; })[0];
+                                        var st = updates.length === 0 ? { c:mutedColor, t:'Not checked yet \u2014 click Check for Updates' }
+                                               : (core && core.update_available) ? { c:TC.amber, t:'Version ' + core.new_version + ' available \u2014 update from WordPress \u2192 Plugins' }
+                                               : { c:TC.success, t:'Up to date at the last check' };
+                                        return h('div', { style:{ display:'flex', alignItems:'center', gap:6, marginTop:6 } },
+                                            h('div', { style:{ width:8, height:8, borderRadius:4, background:st.c } }),
+                                            h('span', { style:{ fontSize:12, color:st.c, fontWeight:500 } }, st.t)
+                                        );
+                                    })()
                                 )
                             ),
                             h('button', { onClick:checkForUpdates, disabled:checkingUpdates,
@@ -27103,7 +27154,13 @@
                                             u.changelog && h('div', { style:{ fontSize:12, color:mutedColor, marginTop:2,
                                                 overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap', maxWidth:400 } }, u.changelog)
                                         ),
-                                        h('button', { onClick:function(){ doUpdate(u.slug); }, disabled:isUpdating || !!updatingSlug,
+                                        // 0.2.69 (B82): TitanCart itself is listed too, but core is not replaced from
+                                        // inside a request core is serving — WordPress → Plugins does that.
+                                        u.slug === 'titancart'
+                                            ? h('a', { href:String(Config.adminUrl || '/wp-admin/admin.php').replace(/admin\.php.*$/, '') + 'plugins.php',
+                                                style:{ padding:'7px 16px', borderRadius:7, border:'1px solid '+borderColor, fontSize:12, fontWeight:600,
+                                                    color:TC.accent, textDecoration:'none', whiteSpace:'nowrap' } }, 'Update from WordPress \u2192 Plugins')
+                                            : h('button', { onClick:function(){ doUpdate(u.slug); }, disabled:isUpdating || !!updatingSlug,
                                             style:{ padding:'7px 16px', borderRadius:7, border:'none', fontSize:12, fontWeight:600,
                                                 background:isUpdating?mutedColor:TC.accent, color:'#fff', cursor:isUpdating?'default':'pointer',
                                                 display:'flex', alignItems:'center', gap:6, whiteSpace:'nowrap',
@@ -27131,31 +27188,8 @@
                                 })
                             );
                         })()
-                    ),
-
-                    /* Update history card */
-                    h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0, style:{ marginTop:20 } },
-                        h('div', { style:{ padding:'16px 20px', borderBottom:'1px solid '+borderColor } },
-                            h('div', { style:{ fontSize:14, fontWeight:600, color:textColor } }, 'Update History'),
-                            h('div', { style:{ fontSize:12, color:mutedColor, marginTop:2 } }, 'Recent updates applied to your store')
-                        ),
-                        h('div', { style:{ padding:'14px 20px' } },
-                            [
-                                { name:'TitanCart Core', from:'0.9.0', to:'1.0.0', date:'Mar 20, 2026' },
-                            ].map(function(u, i) {
-                                return h('div', { key:i, style:{ display:'flex', alignItems:'center', gap:12, padding:'10px 0',
-                                    borderBottom:i < 0 ? '1px solid '+borderColor : 'none' } },
-                                    h('div', { style:{ width:32, height:32, borderRadius:8, background:dark?TC.success+'18':TC.successBg,
-                                        display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0, color:TC.success, fontSize:14 } }, '✓'),
-                                    h('div', { style:{ flex:1 } },
-                                        h('div', { style:{ fontSize:13, fontWeight:500, color:textColor } }, u.name),
-                                        h('div', { style:{ fontSize:12, color:mutedColor, marginTop:1 } }, u.from + ' → ' + u.to)
-                                    ),
-                                    h('span', { style:{ fontSize:12, color:mutedColor } }, u.date)
-                                );
-                            })
-                        )
                     )
+                    // 0.2.69 (B82): the "Update History" card is gone — it rendered one hard-coded fake row; nothing records update history.
                 )
             )
         );
@@ -29723,14 +29757,14 @@
                             ['{shipping_address}','Shipping address (HTML)'],
                             ['{payment_method}',  'Payment method'],
                             ['{shipping_method}', 'Shipping method'],
-                            ['{tracking_number}', 'Tracking number (latest shipment)'],
+                            ['{tracking_number}', 'Tracking number (this shipment)'],
                             ['{tracking_url}',    'Tracking link'],
                             ['{authorized_amount}', 'Amount authorised (card authorised mail)'],
                             ['{capture_by}',      'Authorisation lapses on'],
                             ['{capture_notice}',  'Authorisation-lapses sentence (HTML)'],
                             ['{product_name}',    'Product name'],
                             ['{product_url}',     'Product link'],
-                            ['{product_code}',    'Product SKU'],
+                            ['{product_code}',    'Product code'],
                             ['{stock_amount}',    'Stock quantity'],
                             ['{count}',           'Number of products (low-stock digest)'],
                             ['{threshold}',       'Low-stock threshold'],

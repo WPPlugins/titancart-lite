@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.68
+Stable tag: 0.2.69
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,18 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.69 =
+* Fixed: orders paid by Check, Bank Transfer or Cash on Delivery could not be refunded from the order page ("No completed payment found for this order"). The payment is now recorded as received when the order enters Processing or Completed, and existing paid offline orders are updated on upgrade.
+* Fixed: a refund of part of an offline-paid order no longer moves the order to Refunded; only a refund of the full total does, as with card payments.
+* Fixed: Settings → Order Statuses let a status be deleted while orders still used it (the check read a column that does not exist). The seven built-in order statuses and the default fulfillment status can be renamed and recoloured but no longer deleted; a status in use by orders or shipments is refused with the count.
+* Fixed: the Position typed when creating a status was ignored; the Gift Card Statuses tab, which nothing read, is gone; the retired "Reduce" inventory action is no longer accepted.
+* Fixed: the order-received page after checkout showed built-in status names and colours of its own and the raw handle for a custom status; it now shows the name and colour set under Settings → Order Statuses.
+* Fixed: Extensions → Updates showed a permanent "Up to date" and a fictitious update-history entry; the indicator now reflects the last check, the history card is gone, TitanCart itself is updated from WordPress → Plugins, and core no longer lists itself under Purchased Extensions.
+* Fixed: on Sales → Fulfillment the shipment note was labelled as internal although it is e-mailed to the customer; it is now "Note to the customer". The Shipping Method shown on a shipment falls back to the order's method, the Create Shipment search covers every status the Needs Fulfillment queue uses, and digital items are no longer offered for shipping.
+* Fixed: the Issue Refund window showed "$" and "USD" for every store; it now uses the order's currency, and Square refunds are requested in the order's currency.
+* Fixed: the System Logs toggles "Refunds" and "Refund processed" never produced a row; every refund is now logged under both.
+* Changed: the Cancelled e-mail no longer promises a refund within 5–10 business days (cancelling an order does not move money); stores that never edited that template receive the new wording on upgrade.
 
 = 0.2.68 =
 * Fixed: Sales → Active Carts → opening a cart showed "Cart Items (0)" and a $0 subtotal for every cart; the detail page now lists the cart's items with their product codes.

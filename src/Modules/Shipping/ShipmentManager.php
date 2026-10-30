@@ -92,12 +92,14 @@ class ShipmentManager {
                     COALESCE(os.handle, '') AS status_handle,
                     COALESCE(os.color,  '#71797E') AS status_color,
                     COALESCE(ost.name,  os.handle, 'Pending') AS status_label,
-                    COALESCE(smt.name,  '') AS shipping_method_name
+                    COALESCE(smt.name, osmt.name, '') AS shipping_method_name
              FROM {$this->db->table('shipments')} s
              LEFT JOIN {$this->db->table('orders')} o ON o.id = s.order_id
              LEFT JOIN {$this->db->table('order_statuses')} os ON os.id = s.status_id
              LEFT JOIN {$this->db->table('order_status_translations')} ost
                  ON ost.status_id = os.id AND ost.language_code = 'en'
+             LEFT JOIN {$this->db->table('shipping_method_translations')} osmt
+                 ON osmt.method_id = o.shipping_method_id AND osmt.language_code = 'en'
              LEFT JOIN {$this->db->table('shipping_method_translations')} smt
                  ON smt.method_id = s.shipping_method_id AND smt.language_code = 'en'
              {$where_sql}
@@ -146,7 +148,7 @@ class ShipmentManager {
                     COALESCE(os.handle, '') AS status_handle,
                     COALESCE(os.color,  '#71797E') AS status_color,
                     COALESCE(ost.name,  os.handle, 'Pending') AS status_label,
-                    COALESCE(smt.name, '') AS shipping_method_name
+                    COALESCE(smt.name, osmt.name, '') AS shipping_method_name
              FROM {$this->db->table('shipments')} s
              LEFT JOIN {$this->db->table('orders')} o ON o.id = s.order_id
              LEFT JOIN {$this->db->table('order_statuses')} os ON os.id = s.status_id
@@ -154,6 +156,8 @@ class ShipmentManager {
                  ON ost.status_id = os.id AND ost.language_code = 'en'
              LEFT JOIN {$this->db->table('shipping_method_translations')} smt
                  ON smt.method_id = s.shipping_method_id AND smt.language_code = 'en'
+             LEFT JOIN {$this->db->table('shipping_method_translations')} osmt
+                 ON osmt.method_id = o.shipping_method_id AND osmt.language_code = 'en'
              WHERE s.id = ?i LIMIT 1",
             $id
         );
@@ -467,6 +471,30 @@ class ShipmentManager {
      *
      * @return string[]  Non-empty, sanitised status handles.
      */
+    /**
+     * 0.2.69 (B83): which of an order's lines need shipping — the same rule the
+     * Needs Fulfillment queue applies (needs_fulfillment_agg_sql): a product with
+     * requires_shipping = 1, or a MAILED gift card line (product_id 0, meta marker).
+     *
+     * @return array<int, true>  order_item_id => true for every shippable line.
+     */
+    public function shippable_item_ids( int $order_id ): array {
+        $rows = $this->db->getArray(
+            "SELECT oi.id
+             FROM {$this->db->table('order_items')} oi
+             LEFT JOIN {$this->db->table('products')} p
+                 ON p.id = oi.product_id AND p.requires_shipping = 1
+             WHERE oi.order_id = ?i
+               AND ( p.id IS NOT NULL OR oi.meta LIKE '%\"gc_delivery\":\"mail\"%' )",
+            $order_id
+        );
+        $out = [];
+        foreach ( $rows as $r ) {
+            $out[ (int) $r['id'] ] = true;
+        }
+        return $out;
+    }
+
     public function fulfillable_order_statuses(): array {
         $statuses = apply_filters( 'titancart_fulfillable_order_statuses', [ 'processing' ] );
 
