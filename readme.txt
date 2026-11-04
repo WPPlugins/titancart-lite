@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.69
+Stable tag: 0.2.71
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,14 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.71 =
+* Fixed: the "Save your details for next time" card shown after a guest checkout failed with "reCAPTCHA verification failed" on stores where reCAPTCHA protects registration, because the card did not show the reCAPTCHA check. The card now carries it, so the account is created in place.
+
+= 0.2.70 =
+* Fixed: a shopper who had checked out as a guest and later created an account with the same e-mail address (including from the "Save your details for next time" card after checkout) got an account TitanCart could not load: My Account greeted "Hello, there!" with no orders, and Customers kept a second, unlinked record. The guest record is now attached to the new account, so earlier guest orders, addresses and totals appear under it. The same applies when such a shopper signs in for the first time or an administrator creates the account from Customers → Add Customer.
+* Fixed: the account page built from the [titancart_account] shortcode stopped with a PHP error when General Settings → Customers → "Allow customer to sign up for customer group" was on (the template called a database method that does not exist and read a column that does not exist). The Customer Group dropdown now lists the same groups as the My Account page: active groups except Guest and groups granted by a subscription plan.
+* Fixed: on that shortcode page the Customer Group dropdown was hidden until the setting had been saved once; it now follows the setting's default (on).
 
 = 0.2.69 =
 * Fixed: orders paid by Check, Bank Transfer or Cash on Delivery could not be refunded from the order page ("No completed payment found for this order"). The payment is now recorded as received when the order enters Processing or Completed, and existing paid offline orders are updated on upgrade.

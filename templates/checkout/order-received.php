@@ -357,6 +357,12 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
             <input type="hidden" name="tc_reg_email" value="<?php echo esc_attr( $order['billing_email'] ); ?>">
             <input type="hidden" name="tc_reg_first" value="<?php echo esc_attr( $order['billing_first_name'] ?? '' ); ?>">
             <input type="hidden" name="tc_reg_last" value="<?php echo esc_attr( $order['billing_last_name'] ?? '' ); ?>">
+            <?php
+            // KI-166: the handler at dashboard.php gates this POST with
+            // RecaptchaExtension::passes( 'register' ); without the widget the
+            // card failed on every store protecting registration.
+            do_action( 'titancart_recaptcha_field', 'register' );
+            ?>
             <div class="tc-order-received__reg-fields">
                 <div>
                     <label class="tc-order-received__reg-label"><?php esc_html_e( 'Choose a password', 'titancart-lite' ); ?></label>

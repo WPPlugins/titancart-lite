@@ -212,10 +212,15 @@ class AccountManager {
                 'first_name'    => $fname,
                 'last_name'     => $lname,
                 'phone'         => $phone,
-                'status'        => $initial_status,
                 'referral_code' => $own_referral_code,
                 'updated_at'    => current_time( 'mysql' ),
             ];
+            // The row may be an adopted guest record (KI-164). An admin who
+            // disabled or banned that guest keeps the decision; otherwise the
+            // usual activation rule applies.
+            if ( ( $existing['status'] ?? 'active' ) === 'active' ) {
+                $update['status'] = $initial_status;
+            }
             if ( $referred_by !== null ) {
                 $update['referred_by'] = $referred_by;
             }
@@ -267,8 +272,10 @@ class AccountManager {
         // Assign to customer group if selected during registration.
         if ( $group_id > 0 ) {
             $db = titancart_db();
+            // Guest is never a sign-up choice (neither template offers it) —
+            // refuse it server-side too (KI-163 / B87, 0.2.70).
             $exists = $db->getField(
-                "SELECT id FROM {$db->table('usergroups')} WHERE id = ?i AND status = 'active' LIMIT 1",
+                "SELECT id FROM {$db->table('usergroups')} WHERE id = ?i AND status = 'active' AND handle <> 'guest' LIMIT 1",
                 $group_id
             );
             if ( $exists ) {

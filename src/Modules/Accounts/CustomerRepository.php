@@ -146,8 +146,10 @@ class CustomerRepository {
      * block any subsequent INSERT for that email — $wpdb->insert returns
      * false, $wpdb->insert_id stays at 0, and callers walk away with a
      * customer_id of 0 (a broken account state). Active rows (deleted_at
-     * IS NULL) are intentionally NOT touched here — that's a real conflict
-     * that should be surfaced to the caller via insert_id=0.
+     * IS NULL) are NOT anonymised here — that's a real conflict that should
+     * be surfaced to the caller via insert_id=0 — with ONE exception: a live
+     * GUEST row (wp_user_id NULL) is adopted when the caller supplies a
+     * wp_user_id (KI-164, see the body).
      *
      * Stale rows arrive in this state from two paths:
      *
@@ -167,7 +169,51 @@ class CustomerRepository {
 
         $email = isset( $data['email'] ) ? (string) $data['email'] : '';
         if ( $email !== '' ) {
-            $db    = titancart_db();
+            $db = titancart_db();
+
+            // KI-164 (0.2.70): a guest who placed an order earlier already owns a
+            // LIVE row for this e-mail (wp_user_id NULL — created by
+            // CheckoutManager::resolve_customer_id at order placement). When the
+            // caller is attaching a WordPress user (registration, the
+            // order-received "Save your details" card, first login, the admin
+            // Add Customer form), adopt that row instead of inserting a second
+            // one that UNIQUE(email) would reject with insert_id 0. The guest's
+            // orders, addresses and counters stay with the new account.
+            $wp_user_id = (int) ( $data['wp_user_id'] ?? 0 );
+            if ( $wp_user_id > 0 ) {
+                $guest = $db->getRow(
+                    "SELECT id, first_name, last_name, phone, status
+                     FROM {$db->table('customers')}
+                     WHERE email = ?s AND wp_user_id IS NULL AND deleted_at IS NULL
+                     LIMIT 1",
+                    $email
+                );
+                if ( $guest ) {
+                    $adopt = [ 'wp_user_id' => $wp_user_id ];
+                    foreach ( $data as $col => $val ) {
+                        if ( in_array( $col, [ 'id', 'email', 'wp_user_id', 'created_at', 'total_orders', 'total_spent', 'last_ordered_at', 'deleted_at', 'erasure_scheduled_at' ], true ) ) {
+                            continue;
+                        }
+                        // Names and phone: keep what the guest typed at checkout
+                        // unless the caller actually has a value and the row is empty.
+                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone' ], true ) ) {
+                            if ( (string) ( $guest[ $col ] ?? '' ) === '' && (string) $val !== '' ) {
+                                $adopt[ $col ] = $val;
+                            }
+                            continue;
+                        }
+                        // Status: an admin who disabled or banned the guest row keeps that.
+                        if ( $col === 'status' && ( $guest['status'] ?? 'active' ) !== 'active' ) {
+                            continue;
+                        }
+                        $adopt[ $col ] = $val;
+                    }
+                    $adopt['updated_at'] = current_time( 'mysql' );
+                    $db->update( 'customers', $adopt, [ 'id' => (int) $guest['id'] ] );
+                    return (int) $guest['id'];
+                }
+            }
+
             $stale = $db->getRow(
                 "SELECT id FROM {$db->table('customers')}
                  WHERE email = ?s AND deleted_at IS NOT NULL

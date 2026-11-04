@@ -37,28 +37,33 @@ $reg_success = '';
 
 // Registration form settings.
 $_quick_reg     = \TitanCart\Services\SettingsService::bool( 'general', 'customers_quick_registration', true );
-$_allow_group   = \TitanCart\Services\SettingsService::bool( 'general', 'customers_allow_group_signup', false );
+// Default TRUE — the schema seeds the setting on, and dashboard.php reads it the
+// same way; a different default here hid the dropdown until first save (KI-163).
+$_allow_group   = \TitanCart\Services\SettingsService::bool( 'general', 'customers_allow_group_signup', true );
 $_signup_groups = [];
 if ( $_allow_group ) {
     $db = titancart_db();
-    // Get active groups, excluding subscription-gated groups (those linked to a plan).
-    $_all_groups = $db->getAll(
-        "SELECT g.id, g.name FROM {$db->table('usergroups')} g WHERE g.status = 'active' ORDER BY g.name"
-    );
-    // Check if subscription plugin tables exist and filter gated groups.
-    $sub_table = $db->table('subscription_plans');
-    $has_sub   = $db->getField( "SHOW TABLES LIKE ?s", $sub_table );
+    // Same query as dashboard.php (KI-163, 0.2.70): names live in
+    // tc_usergroup_translations, Guest is never offered, and groups a paid
+    // subscription plan grants are excluded when the Subscriptions extension is active.
     $_gated_ids = [];
-    if ( $has_sub ) {
-        $_gated_ids = array_column( $db->getAll(
-            "SELECT DISTINCT usergroup_id FROM {$sub_table} WHERE usergroup_id IS NOT NULL AND usergroup_id > 0 AND status = 'active'"
-        ) ?: [], 'usergroup_id' );
+    if ( defined( 'TCS_VERSION' ) ) {
+        $_gated_ids = array_map( 'intval', $db->getColumn(
+            "SELECT DISTINCT usergroup_id FROM {$db->table('subscription_plans')}
+             WHERE usergroup_id IS NOT NULL AND usergroup_id > 0 AND status = 'active'"
+        ) );
     }
-    foreach ( $_all_groups ?: [] as $g ) {
-        if ( ! in_array( $g['id'], $_gated_ids, false ) ) {
-            $_signup_groups[] = $g;
-        }
-    }
+    $_exclude_sql = ! empty( $_gated_ids )
+        ? " AND g.id NOT IN (" . implode( ',', $_gated_ids ) . ")"
+        : '';
+    $_signup_groups = $db->getArray(
+        "SELECT g.id, COALESCE(t.name, g.handle) AS name
+         FROM {$db->table('usergroups')} g
+         LEFT JOIN {$db->table('usergroup_translations')} t
+             ON t.group_id = g.id AND t.language_code = 'en'
+         WHERE g.status = 'active' AND g.handle <> 'guest'{$_exclude_sql}
+         ORDER BY g.id"
+    );
 }
 
 // Custom contact-section fields configured via Customer Fields admin page
