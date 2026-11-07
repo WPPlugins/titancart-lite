@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 83;
+    public const MIGRATION_LATEST = 84;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3864,7 +3864,29 @@ JS;
 
                 titancart_log( '[TitanCart] Migration 83: group sign-up modes, Customer-group back-fill, API rate counter, import cancel, password-length floor (F49 / B33 / B96 / B97 / B98).' );
                 update_option( 'titancart_migration_version', 83, false );
-                // ⚠️ Adding Migration 84+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 84 (0.2.76, S557 / B101): customer-group link rows whose
+            // customer is gone (deleted before 0.2.74 cleaned links) or soft-deleted
+            // (the storefront Delete My Account never cleaned them). They counted
+            // as "members" in the delete-in-use check while every visible count
+            // joined live customers.
+            if ( $migration_version < 84 ) {
+                global $wpdb;
+                $tc_p    = $wpdb->prefix . 'tc_';
+                $tc_link = $tc_p . 'customer_usergroups';
+                $tc_cust = $tc_p . 'customers';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_link ) )
+                     && $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_cust ) ) ) {
+                    $tc_removed = $wpdb->query(
+                        "DELETE cu FROM {$tc_link} cu
+                         LEFT JOIN {$tc_cust} c ON c.id = cu.customer_id
+                         WHERE c.id IS NULL OR c.deleted_at IS NOT NULL"
+                    );
+                    titancart_log( '[TitanCart] Migration 84: ' . (int) $tc_removed . ' customer-group link row(s) removed (customer missing or deleted — B101).' );
+                }
+                update_option( 'titancart_migration_version', 84, false );
+                // ⚠️ Adding Migration 85+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

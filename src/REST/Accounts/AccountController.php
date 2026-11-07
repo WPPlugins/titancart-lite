@@ -519,6 +519,14 @@ class AccountController extends WP_REST_Controller {
             $customer_id
         );
 
+        // 3b. Remove customer-group membership rows (B101, 0.2.76) — the admin
+        //     delete has done this since 0.2.74; this path never did, and the
+        //     leftover ACTIVE rows blocked deleting the group.
+        $db->query(
+            "DELETE FROM {$db->table('customer_usergroups')} WHERE customer_id = ?i",
+            $customer_id
+        );
+
         // 4. Clear active cart.
         $db->query(
             "DELETE ci FROM {$db->table('cart_items')} ci

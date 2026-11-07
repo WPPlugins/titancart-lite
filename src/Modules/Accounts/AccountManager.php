@@ -208,13 +208,17 @@ class AccountManager {
 
         if ( $existing ) {
             $customer_id = (int) $existing['id'];
+            // B102 (0.2.76): the row may be an adopted guest record whose phone
+            // came from checkout; a form without a phone box (Quick registration,
+            // the order-received card) must not blank it. Write a field only
+            // when the form actually carried a value.
             $update = [
-                'first_name'    => $fname,
-                'last_name'     => $lname,
-                'phone'         => $phone,
                 'referral_code' => $own_referral_code,
                 'updated_at'    => current_time( 'mysql' ),
             ];
+            if ( $fname !== '' ) { $update['first_name'] = $fname; }
+            if ( $lname !== '' ) { $update['last_name']  = $lname; }
+            if ( $phone !== '' ) { $update['phone']      = $phone; }
             // The row may be an adopted guest record (KI-164). An admin who
             // disabled or banned that guest keeps the decision; otherwise the
             // usual activation rule applies.

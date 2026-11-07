@@ -978,7 +978,14 @@ class CustomersController {
         $in_use = [];
         // F49 (S556): only ACTIVE rows are members (the Members column counts
         // the same); pending / declined applications go with the group.
-        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('customer_usergroups')} WHERE group_id = ?i AND status = 'active'", $id );
+        // B101 (0.2.76): the same join the Members column uses — rows of
+        // soft-deleted customers must not refuse the delete.
+        $n = (int) $db->getField(
+            "SELECT COUNT(*) FROM {$db->table('customer_usergroups')} cu
+             INNER JOIN {$db->table('customers')} c ON c.id = cu.customer_id AND c.deleted_at IS NULL
+             WHERE cu.group_id = ?i AND cu.status = 'active'",
+            $id
+        );
         if ( $n ) { $in_use[] = sprintf( _n( '%d member', '%d members', $n, 'titancart-lite' ), $n ); }
         $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('product_prices')} WHERE usergroup_id = ?i", $id );
         if ( $n ) { $in_use[] = sprintf( _n( '%d Bulk Buys price tier', '%d Bulk Buys price tiers', $n, 'titancart-lite' ), $n ); }

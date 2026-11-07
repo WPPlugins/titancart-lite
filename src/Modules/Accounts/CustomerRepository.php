@@ -190,6 +190,41 @@ class CustomerRepository {
             // one that UNIQUE(email) would reject with insert_id 0. The guest's
             // orders, addresses and counters stay with the new account.
             $wp_user_id = (int) ( $data['wp_user_id'] ?? 0 );
+
+            // KI-169 (0.2.76): wp_insert_user() fires `user_register` →
+            // AccountsModule::on_user_register() → create() BEFORE the caller's
+            // own create() runs, so a live row carrying this wp_user_id may
+            // already exist (admin Add Customer, social sign-up, any future
+            // caller — #1039). Inserting again hit UNIQUE(email), returned 0,
+            // and the caller's status / phone / notes / address were lost while
+            // the SPA stayed on the form. Adopt that row: the caller's non-empty
+            // values win, empty ones keep what the hook wrote. Status: the hook
+            // writes 'active' — unless it adopted a guest row an admin had
+            // disabled or banned (KI-164 branch below keeps that), so the
+            // caller's status is written only over an 'active' row.
+            if ( $wp_user_id > 0 ) {
+                $own = $this->find_by_wp_user( $wp_user_id );
+                if ( $own ) {
+                    $update = [];
+                    foreach ( $data as $col => $val ) {
+                        if ( in_array( $col, [ 'id', 'email', 'wp_user_id', 'created_at', 'total_orders', 'total_spent', 'last_ordered_at', 'deleted_at', 'erasure_scheduled_at' ], true ) ) {
+                            continue;
+                        }
+                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone' ], true ) && (string) $val === '' ) {
+                            continue;
+                        }
+                        if ( $col === 'status' && ( $own['status'] ?? 'active' ) !== 'active' ) {
+                            continue;
+                        }
+                        $update[ $col ] = $val;
+                    }
+                    $update['updated_at'] = current_time( 'mysql' );
+                    $db->update( 'customers', $update, [ 'id' => (int) $own['id'] ] );
+                    ( new UsergroupRepository() )->ensure_customer_group( (int) $own['id'] );
+                    return (int) $own['id'];
+                }
+            }
+
             if ( $wp_user_id > 0 ) {
                 $guest = $db->getRow(
                     "SELECT id, first_name, last_name, phone, status

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.75
+Stable tag: 0.2.76
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,13 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.76 =
+* Fixed: Customers → + Add Customer with a password saved the login but not the record — the Status, phone, date of birth, notes and address typed on the form were lost, no welcome e-mail went out, and the form stayed open ("A customer with this email already exists." on a second Save). The record is now saved in full and opens after Save.
+* Fixed: on a store installed fresh, the Wholesale customer group was offered on the registration form (sign-up mode Open); new installs now start with Customer = Open, Wholesale = Apply, Guest = Closed, as updated stores already do.
+* Fixed: a customer who deleted their own account under My Account kept their customer-group memberships, and those invisible rows could stop you deleting the group ("still used by N members" with an empty Members page). The self-delete now removes them and the check counts only live customers.
+* Fixed: a guest who later registered with the same e-mail lost the phone number from their order when the registration form had no phone box.
+* Database: Migration 84 — removes customer-group membership rows whose customer no longer exists or was deleted.
 
 = 0.2.75 =
 * New: Customers → Customer Groups — membership is administered at last. Each group has a Members list (add a customer by name or e-mail, set a row to Active / Pending / Declined, remove), the customer's own page has a Customer Groups card, and a Requests tab lists pending applications with Approve / Decline.

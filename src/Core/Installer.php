@@ -289,14 +289,17 @@ class Installer {
         }
 
         // ── Default usergroups ────────────────────────────────────────────────
+        // B100 (0.2.76): seed the F49 sign-up mode too — Migration 83 set these
+        // on updated stores, but a fresh install stamps MIGRATION_LATEST and
+        // never runs it, so Wholesale sat 'open' on the registration form.
         $usergroups = [
-            [ 'handle' => 'guest',    'name' => 'Guest' ],
-            [ 'handle' => 'customer', 'name' => 'Customer' ],
-            [ 'handle' => 'wholesale','name' => 'Wholesale' ],
+            [ 'handle' => 'guest',    'name' => 'Guest',     'signup' => 'closed' ],
+            [ 'handle' => 'customer', 'name' => 'Customer',  'signup' => 'open'   ],
+            [ 'handle' => 'wholesale','name' => 'Wholesale', 'signup' => 'apply'  ],
         ];
 
         foreach ( $usergroups as $group ) {
-            $wpdb->insert( $p . 'usergroups', [ 'handle' => $group['handle'], 'status' => 'active' ] );
+            $wpdb->insert( $p . 'usergroups', [ 'handle' => $group['handle'], 'status' => 'active', 'signup' => $group['signup'] ] );
             $group_id = $wpdb->insert_id;
             $wpdb->insert( $p . 'usergroup_translations', [
                 'group_id'      => $group_id,
