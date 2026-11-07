@@ -96,7 +96,7 @@ class AccountsModule {
         $sub_page = get_query_var( 'tc_account_page', '' )
             ?: sanitize_key( $_GET['tc_account_page'] ?? 'dashboard' );
 
-        $allowed = [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile' ];
+        $allowed = [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile', 'groups' ]; // F49 (S556): Customer Groups
         if ( ! in_array( $sub_page, $allowed, true ) ) {
             $sub_page = 'dashboard';
         }
@@ -155,9 +155,11 @@ class AccountsModule {
                 // (logged_in, orders, totals, addresses…) so the shortcode shows
                 // the real dashboard, not the login panel. is_shortcode skips the
                 // template's get_header()/get_footer() — the host page has them.
+                // F49 (S556): ?tc_account_page=groups renders the Customer Groups
+                // section inside the same dashboard template.
                 $dash_data = StorefrontModule::build_template_data( 'tc_account' );
                 TemplateLoader::get( 'account/dashboard.php', array_merge( $dash_data, [
-                    'section'      => 'dashboard',
+                    'section'      => $sub_page === 'groups' ? 'groups' : 'dashboard',
                     'is_shortcode' => true,
                 ] ) );
                 break;

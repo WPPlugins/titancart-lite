@@ -14,6 +14,9 @@
  */
 defined( 'ABSPATH' ) || exit;
 
+// B96 (S556): the password forms read Settings → Security → Minimum password length (floor 6) instead of a hard-coded 6.
+$_tc_min_pw = max( 6, \TitanCart\Services\SettingsService::int( 'security', 'min_password_length', 6 ) );
+
 // Resolve redirect target. Caller (AccountsModule::render_account) normally
 // passes a validated $redirect; if this template is loaded by some other
 // surface, fall back to the same query-string contract before settling on
@@ -42,28 +45,11 @@ $_quick_reg     = \TitanCart\Services\SettingsService::bool( 'general', 'custome
 $_allow_group   = \TitanCart\Services\SettingsService::bool( 'general', 'customers_allow_group_signup', true );
 $_signup_groups = [];
 if ( $_allow_group ) {
-    $db = titancart_db();
-    // Same query as dashboard.php (KI-163, 0.2.70): names live in
-    // tc_usergroup_translations, Guest is never offered, and groups a paid
-    // subscription plan grants are excluded when the Subscriptions extension is active.
-    $_gated_ids = [];
-    if ( defined( 'TCS_VERSION' ) ) {
-        $_gated_ids = array_map( 'intval', $db->getColumn(
-            "SELECT DISTINCT usergroup_id FROM {$db->table('subscription_plans')}
-             WHERE usergroup_id IS NOT NULL AND usergroup_id > 0 AND status = 'active'"
-        ) );
-    }
-    $_exclude_sql = ! empty( $_gated_ids )
-        ? " AND g.id NOT IN (" . implode( ',', $_gated_ids ) . ")"
-        : '';
-    $_signup_groups = $db->getArray(
-        "SELECT g.id, COALESCE(t.name, g.handle) AS name
-         FROM {$db->table('usergroups')} g
-         LEFT JOIN {$db->table('usergroup_translations')} t
-             ON t.group_id = g.id AND t.language_code = 'en'
-         WHERE g.status = 'active' AND g.handle <> 'guest'{$_exclude_sql}
-         ORDER BY g.id"
-    );
+    // F49 (S556): one query for both register forms AND AccountManager::register()
+    // — active groups whose sign-up mode is 'open', never Guest / Vendors, never a
+    // group a paid subscription plan grants. Apply-for groups live under
+    // My Account → Customer Groups once the customer is signed in.
+    $_signup_groups = ( new \TitanCart\Modules\Accounts\UsergroupRepository() )->signup_groups();
 }
 
 // Custom contact-section fields configured via Customer Fields admin page
@@ -117,7 +103,7 @@ if ( $tc_lr_reg_ok ) {
     $result = $manager->register( $reg_data );
 
     if ( is_wp_error( $result ) ) {
-        $reg_error = $result->get_error_message();
+        $reg_error = wp_strip_all_tags( $result->get_error_message() ); // B99 (S556): WP core wraps "Error:" in <strong>
     } else {
         // Auto-login and redirect.
         $user       = get_user_by( 'email', sanitize_email( wp_unslash( $_POST['reg_email'] ?? '' ) ) );
@@ -133,7 +119,7 @@ if ( $tc_lr_reg_ok ) {
         if ( $tc_blocked && $tc_blocked->get_error_code() === 'tc_account_disabled' ) {
             $reg_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
         } elseif ( $tc_blocked ) {
-            $reg_error = $tc_blocked->get_error_message();
+            $reg_error = wp_strip_all_tags( $tc_blocked->get_error_message() ); // B99 (S556)
         } else {
             $reg_success = __( 'Account created! You can now log in.', 'titancart-lite' );
         }
@@ -251,9 +237,9 @@ if ( $tc_lr_reg_ok ) {
                        name="reg_password"
                        autocomplete="new-password"
                        class="tc-input"
-                       minlength="6"
+                       minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>"
                        required />
-                <span class="tc-field-hint"><?php esc_html_e( 'At least 6 characters', 'titancart-lite' ); ?></span>
+                <span class="tc-field-hint"><?php printf( esc_html__( 'At least %d characters', 'titancart-lite' ), (int) ( $_tc_min_pw ?? 6 ) ); ?></span>
             </div>
 
             <?php if ( ! $_quick_reg ) : ?>

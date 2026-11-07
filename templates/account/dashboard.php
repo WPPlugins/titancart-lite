@@ -12,6 +12,9 @@
  */
 defined( 'ABSPATH' ) || exit;
 
+// B96 (S556): the password forms read Settings → Security → Minimum password length (floor 6) instead of a hard-coded 6.
+$_tc_min_pw = max( 6, \TitanCart\Services\SettingsService::int( 'security', 'min_password_length', 6 ) );
+
 $base    = home_url( '/my-account/' );
 $section = $section ?? 'dashboard';
 $is_shortcode = $is_shortcode ?? false; // B92-1b (S555): [titancart_account] host page prints its own header/footer.
@@ -36,7 +39,7 @@ if ( $tc_login_ok ) {
         wp_safe_redirect( $base );
         exit;
     } else {
-        $login_error = $login->get_error_message();
+        $login_error = wp_strip_all_tags( $login->get_error_message() ); // B99 (S556): WP core wraps "Error:" in <strong>
     }
 }
 
@@ -161,7 +164,7 @@ if ( $tc_reg_nonce_ok ) {
                 if ( is_wp_error( $tc_signon ) && $tc_signon->get_error_code() === 'tc_account_disabled' ) {
                     $register_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
                 } elseif ( is_wp_error( $tc_signon ) ) {
-                    $register_error = $tc_signon->get_error_message();
+                    $register_error = wp_strip_all_tags( $tc_signon->get_error_message() ); // B99 (S556)
                 } else {
                     wp_safe_redirect( $base );
                     exit;
@@ -213,6 +216,47 @@ function titancart_render_order_row( $o, $base, $symbol, $show_view = true ) {
     <?php
 }
 endif;
+
+// ── Helper: one customer-group row (F49, S556) — the dashboard card and the
+// Customer Groups section share it. Guarded like the order-row helper (B92).
+if ( ! function_exists( 'titancart_render_group_row' ) ) :
+function titancart_render_group_row( array $g, bool $compact = false ) {
+    $status = (string) ( $g['status'] ?? 'none' );
+    $map    = [
+        'active'   => [ 'Member',               '#16A34A' ],
+        'pending'  => [ 'Pending approval',     '#D97706' ],
+        'declined' => [ 'Declined',             '#DC2626' ],
+        'none'     => [ 'Open to applications', '#9CA3AF' ],
+    ];
+    [ $label, $color ] = $map[ $status ] ?? $map['none'];
+    $action = '';
+    if ( empty( $g['managed'] ) && ( $g['signup'] ?? '' ) === 'apply' ) {
+        if ( $status === 'none' ) {
+            $action = [ 'apply', __( 'Apply', 'titancart-lite' ) ];
+        } elseif ( $status === 'declined' ) {
+            $action = [ 'apply', __( 'Apply again', 'titancart-lite' ) ];
+        } elseif ( $status === 'pending' ) {
+            $action = [ 'withdraw', __( 'Withdraw', 'titancart-lite' ) ];
+        }
+    }
+    ?>
+    <tr>
+        <td><strong><?php echo esc_html( $g['name'] ?? '' ); ?></strong></td>
+        <td><span class="tc-status-dot" style="--dot:<?php echo esc_attr( $color ); ?>"><?php echo esc_html( $label ); ?></span></td>
+        <?php if ( ! $compact ) : ?>
+        <td><?php echo $status === 'active' && ! empty( $g['joined_at'] ) ? esc_html( titancart_format_date( $g['joined_at'] ) ) : '—'; ?></td>
+        <?php endif; ?>
+        <td style="text-align:right">
+            <?php if ( $action ) : ?>
+            <button type="button" class="tc-btn tc-btn--outline tc-btn--sm tc-group-action" data-action="<?php echo esc_attr( $action[0] ); ?>" data-id="<?php echo (int) $g['id']; ?>"><?php echo esc_html( $action[1] ); ?></button>
+            <?php elseif ( ! empty( $g['managed'] ) ) : ?>
+            <span class="tc-muted" style="font-size:12px"><?php esc_html_e( 'Managed by the store', 'titancart-lite' ); ?></span>
+            <?php endif; ?>
+        </td>
+    </tr>
+    <?php
+}
+endif;
 ?>
 
 <?php
@@ -240,7 +284,7 @@ if ( ! empty( $logged_in ) && $section === 'rewards'
 
 <?php
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
-$_acct_section_labels = [ 'orders' => 'My Orders', 'wishlist' => 'Wishlist', 'rewards' => 'Reward Points', 'addresses' => 'Addresses', 'profile' => 'My Profile', 'subscriptions' => 'My Subscriptions' ];
+$_acct_section_labels = [ 'orders' => 'My Orders', 'wishlist' => 'Wishlist', 'rewards' => 'Reward Points', 'addresses' => 'Addresses', 'profile' => 'My Profile', 'groups' => 'Customer Groups', 'subscriptions' => 'My Subscriptions' ];
 $_acct_section_label  = ! empty( $logged_in ) && $section !== 'dashboard'
     ? ( $_acct_section_labels[ $section ] ?? ucfirst( $section ) )
     : '';
@@ -379,29 +423,9 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 </div>
                 <?php endif; ?>
                 <?php if ( $group_signup ) :
-                    $_db = titancart_db();
-                    // Exclude groups that require a paid subscription to join.
-                    $_sub_gated_ids = [];
-                    if ( defined( 'TCS_VERSION' ) ) {
-                        $_sub_rows = $_db->getArray(
-                            "SELECT DISTINCT usergroup_id FROM {$_db->table('subscription_plans')}
-                             WHERE usergroup_id IS NOT NULL AND status = 'active'"
-                        );
-                        foreach ( $_sub_rows as $_sr ) {
-                            $_sub_gated_ids[] = (int) $_sr['usergroup_id'];
-                        }
-                    }
-                    $_exclude_sql = ! empty( $_sub_gated_ids )
-                        ? " AND g.id NOT IN (" . implode( ',', array_map( 'intval', $_sub_gated_ids ) ) . ")"
-                        : '';
-                    $_groups = $_db->getArray(
-                        "SELECT g.id, COALESCE(t.name, g.handle) AS name
-                         FROM {$_db->table('usergroups')} g
-                         LEFT JOIN {$_db->table('usergroup_translations')} t
-                             ON t.group_id = g.id AND t.language_code = 'en'
-                         WHERE g.status = 'active' AND g.handle <> 'guest'{$_exclude_sql}
-                         ORDER BY g.id"
-                    );
+                    // F49 (S556): same list the login-register template and
+                    // AccountManager::register() use — open groups only.
+                    $_groups = ( new \TitanCart\Modules\Accounts\UsergroupRepository() )->signup_groups();
                     if ( ! empty( $_groups ) ) : ?>
                 <div class="tc-field">
                     <label for="tc-reg-group"><?php esc_html_e( 'Customer group', 'titancart-lite' ); ?></label>
@@ -430,14 +454,14 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <div class="tc-field">
                     <label for="tc-reg-pass">Password</label>
                     <div class="tc-field__pw-wrap">
-                        <input type="password" id="tc-reg-pass" name="tc_reg_password" required minlength="6" autocomplete="new-password">
+                        <input type="password" id="tc-reg-pass" name="tc_reg_password" required minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" autocomplete="new-password">
                         <button type="button" class="tc-pw-toggle" aria-label="Show password"><i class="bi bi-eye-slash"></i></button>
                     </div>
                 </div>
                 <div class="tc-field">
                     <label for="tc-reg-confirm">Confirm password</label>
                     <div class="tc-field__pw-wrap">
-                        <input type="password" id="tc-reg-confirm" name="tc_reg_confirm" required minlength="6" autocomplete="new-password">
+                        <input type="password" id="tc-reg-confirm" name="tc_reg_confirm" required minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" autocomplete="new-password">
                         <button type="button" class="tc-pw-toggle" aria-label="Show password"><i class="bi bi-eye-slash"></i></button>
                     </div>
                 </div>
@@ -525,7 +549,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <a href="<?php echo esc_url( $base ); ?>">My Account</a>
                 <span class="tc-sep">›</span>
                 <span><?php
-                    $labels = [ 'orders' => 'My Orders', 'wishlist' => 'Wishlist', 'addresses' => 'Addresses', 'profile' => 'My Profile', 'subscriptions' => 'My Subscriptions' ];
+                    $labels = [ 'orders' => 'My Orders', 'wishlist' => 'Wishlist', 'addresses' => 'Addresses', 'profile' => 'My Profile', 'groups' => 'Customer Groups', 'subscriptions' => 'My Subscriptions' ];
                     echo esc_html( $labels[ $section ] ?? ucfirst( $section ) );
                 ?></span>
             <?php else : ?>
@@ -558,6 +582,10 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 'addresses' => [ 'label' => 'Addresses',  'icon' => 'bi-geo-alt', 'group' => 'account' ],
                 'profile'   => [ 'label' => 'My Profile', 'icon' => 'bi-person-square', 'group' => 'account' ],
             ];
+            // F49 (S556): the groups the customer holds + the ones open to applications.
+            if ( ! empty( $customer_groups ) ) {
+                $nav_tail['groups'] = [ 'label' => 'Customer Groups', 'icon' => 'bi-people', 'group' => 'account' ];
+            }
             if ( $_wishlist_on ) {
                 $nav['wishlist'] = [ 'label' => 'Wishlist', 'icon' => 'bi-heart', 'group' => 'account' ];
             }
@@ -681,6 +709,23 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <i class="bi bi-bag-x"></i>
                 <p>You haven't placed any orders yet.</p>
                 <a href="<?php echo esc_url( titancart_shop_url() ); ?>" class="tc-btn tc-btn--primary">Start Shopping</a>
+            </div>
+            <?php endif; ?>
+
+            <?php if ( ! empty( $customer_groups ) ) : // F49 (S556): membership at a glance; the section has the detail. ?>
+            <div class="tc-dash__section">
+                <div class="tc-dash__section-head">
+                    <h3><?php esc_html_e( 'Customer Groups', 'titancart-lite' ); ?></h3>
+                    <a href="<?php echo esc_url( empty( $is_shortcode ) ? $base . 'groups/' : add_query_arg( 'tc_account_page', 'groups' ) ); ?>" class="tc-link"><?php esc_html_e( 'Manage →', 'titancart-lite' ); ?></a>
+                </div>
+                <div class="tc-orders-table-wrap">
+                    <table class="tc-orders-table">
+                        <thead><tr><th><?php esc_html_e( 'Group', 'titancart-lite' ); ?></th><th><?php esc_html_e( 'Status', 'titancart-lite' ); ?></th><th></th></tr></thead>
+                        <tbody>
+                            <?php foreach ( array_slice( $customer_groups, 0, 5 ) as $_cg ) { titancart_render_group_row( $_cg, true ); } ?>
+                        </tbody>
+                    </table>
+                </div>
             </div>
             <?php endif; ?>
         </div>
@@ -1254,14 +1299,14 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                         <div class="tc-field">
                             <label for="tc-pw-new">New password</label>
                             <div class="tc-field__pw-wrap">
-                                <input type="password" id="tc-pw-new" name="new_password" minlength="6" autocomplete="new-password">
+                                <input type="password" id="tc-pw-new" name="new_password" minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" autocomplete="new-password">
                                 <button type="button" class="tc-pw-toggle" aria-label="Show password"><i class="bi bi-eye-slash"></i></button>
                             </div>
                         </div>
                         <div class="tc-field">
                             <label for="tc-pw-confirm">Confirm new password</label>
                             <div class="tc-field__pw-wrap">
-                                <input type="password" id="tc-pw-confirm" name="confirm_password" minlength="6" autocomplete="new-password">
+                                <input type="password" id="tc-pw-confirm" name="confirm_password" minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" autocomplete="new-password">
                                 <button type="button" class="tc-pw-toggle" aria-label="Show password"><i class="bi bi-eye-slash"></i></button>
                             </div>
                         </div>
@@ -1474,6 +1519,90 @@ JS;
             </div>
             <?php endif; ?>
         </div>
+
+    <?php
+    // ══════════════════════════════════════════════════════════════════════
+    //  SECTION: Customer Groups (F49, S556)
+    // ══════════════════════════════════════════════════════════════════════
+    elseif ( $section === 'groups' ) :
+        $_cg_rows = is_array( $customer_groups ?? null ) ? $customer_groups : [];
+    ?>
+        <div class="tc-myorders">
+            <div class="tc-dash__section-head">
+                <h3><?php esc_html_e( 'Customer Groups', 'titancart-lite' ); ?></h3>
+            </div>
+            <p class="tc-muted" style="margin:0 0 16px;font-size:14px;"><?php esc_html_e( 'Groups you belong to, and groups you can apply to join. An application is reviewed by the store; you will be e-mailed when it is approved.', 'titancart-lite' ); ?></p>
+            <div id="tc-groups-msg" class="tc-auth-msg" style="display:none;margin-bottom:12px"></div>
+            <?php if ( empty( $_cg_rows ) ) : ?>
+            <div class="tc-dash__empty">
+                <i class="bi bi-people"></i>
+                <p><?php esc_html_e( 'There are no customer groups to show.', 'titancart-lite' ); ?></p>
+            </div>
+            <?php else : ?>
+            <div class="tc-orders-table-wrap">
+                <table class="tc-orders-table" id="tc-groups-table">
+                    <thead><tr><th><?php esc_html_e( 'Group', 'titancart-lite' ); ?></th><th><?php esc_html_e( 'Status', 'titancart-lite' ); ?></th><th><?php esc_html_e( 'Member since', 'titancart-lite' ); ?></th><th></th></tr></thead>
+                    <tbody>
+                        <?php foreach ( $_cg_rows as $_cg ) { titancart_render_group_row( $_cg, false ); } ?>
+                    </tbody>
+                </table>
+            </div>
+            <?php endif; ?>
+        </div>
+        <?php
+        // Apply / Withdraw buttons → POST / DELETE /account/groups/{id}/apply, then
+        // reload so the server-rendered rows show the new state. NOWDOC on the
+        // footer stub handle (WP.org R2), same as the export / delete buttons.
+        $tc_groups_js = <<<'JS'
+        (function(){
+            var table = document.getElementById('tc-groups-table');
+            var msg   = document.getElementById('tc-groups-msg');
+            if (!table || !window.TitancartAccount) return;
+            table.addEventListener('click', function(ev) {
+                var btn = ev.target.closest('.tc-group-action');
+                if (!btn) return;
+                var action = btn.getAttribute('data-action');
+                var id     = btn.getAttribute('data-id');
+                if (action === 'withdraw' && !confirm('Withdraw your application to this group?')) return;
+                btn.disabled = true;
+                fetch(TitancartAccount.apiUrl + '/account/groups/' + id + '/apply', {
+                    method: action === 'withdraw' ? 'DELETE' : 'POST',
+                    headers: { 'X-WP-Nonce': TitancartAccount.nonce, 'Content-Type': 'application/json' }
+                }).then(function(r) { return r.json().then(function(d) { return { ok: r.ok, d: d }; }); })
+                .then(function(res) {
+                    if (!res.ok) {
+                        msg.className = 'tc-auth-msg tc-auth-msg--error';
+                        msg.textContent = (res.d && res.d.message) ? res.d.message : 'The request failed.';
+                        msg.style.display = '';
+                        btn.disabled = false;
+                        return;
+                    }
+                    var u = new URL(window.location.href);
+                    u.searchParams.set('tc_group', action === 'withdraw' ? 'withdrawn' : 'applied');
+                    window.location.href = u.toString();
+                }).catch(function() {
+                    msg.className = 'tc-auth-msg tc-auth-msg--error';
+                    msg.textContent = 'The request failed.';
+                    msg.style.display = '';
+                    btn.disabled = false;
+                });
+            });
+            var flag = new URL(window.location.href).searchParams.get('tc_group');
+            if (flag === 'applied') {
+                msg.className = 'tc-auth-msg tc-auth-msg--success';
+                msg.textContent = 'Your application has been sent. You will be e-mailed when it is reviewed.';
+                msg.style.display = '';
+            } else if (flag === 'withdrawn') {
+                msg.className = 'tc-auth-msg tc-auth-msg--success';
+                msg.textContent = 'Your application has been withdrawn.';
+                msg.style.display = '';
+            }
+        })();
+JS;
+        wp_register_script( 'titancart-account-inline', false, array(), TITANCART_VERSION, true );
+        wp_enqueue_script( 'titancart-account-inline' );
+        wp_add_inline_script( 'titancart-account-inline', $tc_groups_js );
+        ?>
 
     <?php else :
         // Allow extensions to render custom account sections (e.g. Subscriptions).

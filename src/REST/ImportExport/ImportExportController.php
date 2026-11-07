@@ -9,6 +9,7 @@
  *   POST   /import/start               Commit column map, schedule import cron
  *   GET    /import/progress/{job_id}   Poll job status and progress %
  *   GET    /import/jobs                List recent import jobs
+ *   DELETE /import/jobs/{id}           Cancel a queued/running import (B97)
  *   GET    /import/fields/{type}       Get field map for a given entity type
  *
  *   Import presets (KI-34 — Pro "Advanced Products Import", gated on
@@ -93,6 +94,17 @@ class ImportExportController {
 			'methods'             => 'GET',
 			'callback'            => [ $this, 'listJobs' ],
 			'permission_callback' => [ $this, 'adminOnly' ],
+		] );
+
+		// B97: cancel a queued/running import. adminOnly (not the Pro
+		// advanced-import gate) so Lite keeps it.
+		register_rest_route( self::NAMESPACE, '/import/jobs/(?P<id>\d+)', [
+			'methods'             => \WP_REST_Server::DELETABLE,
+			'callback'            => [ $this, 'cancelJob' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
+			'args'                => [
+				'id' => [ 'required' => true, 'type' => 'integer' ],
+			],
 		] );
 
 		register_rest_route( self::NAMESPACE, '/import/fields/(?P<type>[a-z_]+)', [
@@ -344,10 +356,35 @@ class ImportExportController {
 				'rows_read'    => $rows_read,
 				'errors'       => (int) $job->errors,
 				'percent'      => min( 100, (int) round( ( $rows_read / $total ) * 100 ) ),
+				'log'          => $job->log ?? '',
+				'started_at'   => $job->started_at ?? null,
 				'created_at'   => $job->created_at,
 				'completed_at' => $job->completed_at,
 			];
 		}, $jobs ), 200 );
+	}
+
+	/**
+	 * DELETE /import/jobs/{id} — cancel a queued/running import (B97).
+	 *
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function cancelJob( \WP_REST_Request $request ) {
+		$id   = (int) $request->get_param( 'id' );
+		$user = wp_get_current_user();
+		$who  = $user && $user->exists() ? ( $user->display_name ?: $user->user_login ) : '';
+
+		$result = ( new ImportService() )->cancelJob( $id, (string) $who );
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
+
+		LogService::info( 'general', 'update', 'Import job cancelled: #' . $id, [
+			'object_type' => 'import_job',
+			'object_id'   => $id,
+		] );
+
+		return new \WP_REST_Response( $result, 200 );
 	}
 
 	/**

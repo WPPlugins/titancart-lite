@@ -16,6 +16,9 @@
  */
 defined( 'ABSPATH' ) || exit;
 
+// B96 (S556): the password forms read Settings → Security → Minimum password length (floor 6) instead of a hard-coded 6.
+$_tc_min_pw = max( 6, \TitanCart\Services\SettingsService::int( 'security', 'min_password_length', 6 ) );
+
 $base_url = home_url( '/my-account/' );
 $back_url = add_query_arg( 'tc_account_page', 'dashboard', $base_url );
 
@@ -135,9 +138,9 @@ $message_type = ( ! empty( $message ) && str_contains( strtolower( $message ), '
                        type="password"
                        name="new_password"
                        class="tc-input"
-                       minlength="6"
+                       minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>"
                        autocomplete="new-password" />
-                <span class="tc-field-hint"><?php esc_html_e( 'At least 6 characters', 'titancart-lite' ); ?></span>
+                <span class="tc-field-hint"><?php printf( esc_html__( 'At least %d characters', 'titancart-lite' ), (int) ( $_tc_min_pw ?? 6 ) ); ?></span>
             </div>
         </fieldset>
 

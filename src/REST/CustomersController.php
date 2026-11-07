@@ -26,6 +26,7 @@ use WP_REST_Response;
 use WP_REST_Server;
 use WP_Error;
 use TitanCart\Modules\Accounts\CustomerRepository;
+use TitanCart\Modules\Accounts\UsergroupRepository;
 use TitanCart\Core\LogService;
 
 class CustomersController {
@@ -101,6 +102,40 @@ class CustomersController {
             ],
         ] );
 
+        // B33 / F49 (S556): membership is administered here — a Members list
+        // per group, pending applications across groups.
+        \register_rest_route( self::NS, '/customer-groups/requests', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'list_group_requests' ],
+                'permission_callback' => [ $this, 'can_manage' ],
+            ],
+        ] );
+        \register_rest_route( self::NS, '/customer-groups/(?P<id>[\d]+)/members', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'list_group_members' ],
+                'permission_callback' => [ $this, 'can_manage' ],
+            ],
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => [ $this, 'add_group_member' ],
+                'permission_callback' => [ $this, 'can_manage' ],
+            ],
+        ] );
+        \register_rest_route( self::NS, '/customer-groups/(?P<id>[\d]+)/members/(?P<customer_id>[\d]+)', [
+            [
+                'methods'             => 'PUT, PATCH',
+                'callback'            => [ $this, 'update_group_member' ],
+                'permission_callback' => [ $this, 'can_manage' ],
+            ],
+            [
+                'methods'             => WP_REST_Server::DELETABLE,
+                'callback'            => [ $this, 'remove_group_member' ],
+                'permission_callback' => [ $this, 'can_manage' ],
+            ],
+        ] );
+
         // ── Administrators ───────────────────────────────────────────────────
         \register_rest_route( self::NS, '/administrators', [
             [
@@ -131,6 +166,19 @@ class CustomersController {
 
     public function can_manage(): bool {
         return current_user_can( 'manage_options' );
+    }
+
+    /**
+     * B96 (S556): the admin password paths had no length rule at all while the
+     * storefront enforced Settings → Security → Minimum password length.
+     * Returns the 422 to send, or null when the password is long enough.
+     */
+    private function password_too_short( string $password ): ?WP_REST_Response {
+        $min = max( 6, \TitanCart\Services\SettingsService::int( 'security', 'min_password_length', 6 ) );
+        if ( strlen( $password ) < $min ) {
+            return new WP_REST_Response( [ 'error' => sprintf( 'Password must be at least %d characters.', $min ) ], 422 );
+        }
+        return null;
     }
 
     /**
@@ -211,6 +259,10 @@ class CustomersController {
         ) ?: [];
         $customer['recent_orders'] = $orders;
 
+        // B33 (S556): every link row (active / pending / declined) with the
+        // group's name; `managed` marks the rows TitanCart itself owns.
+        $customer['groups'] = ( new UsergroupRepository() )->groups_for_customer( (int) $customer['id'] );
+
         return new WP_REST_Response( $customer );
     }
 
@@ -257,6 +309,9 @@ class CustomersController {
         $wp_user_id = 0;
         $password   = $body['password'] ?? '';
         if ( $password ) {
+            if ( $too_short = $this->password_too_short( (string) $password ) ) {
+                return $too_short;
+            }
             if ( username_exists( $email ) || email_exists( $email ) ) {
                 return new WP_REST_Response( [ 'error' => 'A WordPress user with this email already exists.' ], 409 );
             }
@@ -319,6 +374,12 @@ class CustomersController {
         $customer = $repo->find( $id );
         if ( ! $customer ) {
             return new WP_REST_Response( [ 'error' => 'Customer not found' ], 404 );
+        }
+
+        // B96 (S556): refuse BEFORE any field is written, so a too-short password
+        // does not leave the rest of the edit half-saved.
+        if ( ! empty( $body['password'] ) && ( $too_short = $this->password_too_short( (string) $body['password'] ) ) ) {
+            return $too_short;
         }
 
         $allowed = [ 'first_name', 'last_name', 'phone', 'status', 'language', 'currency', 'notes' ];
@@ -386,6 +447,49 @@ class CustomersController {
             $tc_new_status = (string) ( $data['status'] ?? $tc_old_status );
             if ( isset( $data['status'] ) && $tc_new_status !== $tc_old_status ) {
                 do_action( 'titancart_customer_status_changed', $id, $tc_old_status, $tc_new_status );
+            }
+        }
+
+        // B33 (S556): customer groups. Body shape: groups: [ { id, status }, … ]
+        // = the FULL set the editor shows ticked — a group missing from the
+        // array is removed. Managed groups (Guest, the Marketplace's Vendors)
+        // are skipped both ways: the editor shows them read-only and the
+        // Marketplace reconciles Vendors itself.
+        if ( isset( $body['groups'] ) && is_array( $body['groups'] ) ) {
+            $wanted = [];
+            foreach ( $body['groups'] as $g ) {
+                $gid = (int) ( is_array( $g ) ? ( $g['id'] ?? 0 ) : $g );
+                if ( $gid > 0 ) {
+                    $st = is_array( $g ) ? (string) ( $g['status'] ?? 'active' ) : 'active';
+                    $wanted[ $gid ] = in_array( $st, UsergroupRepository::LINK_STATUSES, true ) ? $st : 'active';
+                }
+            }
+            $groups_repo = new UsergroupRepository();
+            $by_id       = [];
+            foreach ( $groups_repo->all() as $grp ) {
+                $by_id[ (int) $grp['id'] ] = $grp;
+            }
+            $current = [];
+            foreach ( $groups_repo->groups_for_customer( $id ) as $row ) {
+                $current[ (int) $row['id'] ] = (string) $row['status'];
+            }
+            foreach ( $wanted as $gid => $st ) {
+                $handle = (string) ( $by_id[ $gid ]['handle'] ?? '' );
+                if ( ! isset( $by_id[ $gid ] ) || UsergroupRepository::is_managed( $handle ) ) {
+                    continue;
+                }
+                if ( ( $current[ $gid ] ?? null ) !== $st ) {
+                    $this->change_link( $id, $gid, $st );
+                    $mutated = true;
+                }
+            }
+            foreach ( $current as $gid => $st ) {
+                $handle = (string) ( $by_id[ $gid ]['handle'] ?? '' );
+                if ( isset( $wanted[ $gid ] ) || UsergroupRepository::is_managed( $handle ) ) {
+                    continue;
+                }
+                $this->change_link( $id, $gid, null );
+                $mutated = true;
             }
         }
 
@@ -579,30 +683,13 @@ class CustomersController {
      * GET /customer-groups — list all groups.
      */
     public function list_groups( WP_REST_Request $request ): WP_REST_Response {
-        $db  = titancart_db();
-        $tG  = $db->table( 'usergroups' );
-        $tGT = $db->table( 'usergroup_translations' );
-
-        $rows = $db->getArray(
-            "SELECT g.id, g.handle, g.status, COALESCE( gt.name, g.handle ) AS name
-             FROM {$tG} g
-             LEFT JOIN {$tGT} gt ON gt.group_id = g.id AND gt.language_code = 'en'
-             ORDER BY g.id ASC"
-        ) ?: [];
-
+        $repo   = new UsergroupRepository();
+        $rows   = $repo->all();
         // B87 (S555): active members per group in one pass (pending / declined
-        // F49 applications are not members yet).
-        $counts = $db->getArray(
-            "SELECT group_id, COUNT(*) AS n FROM {$db->table('customer_usergroups')}
-             WHERE status = 'active' GROUP BY group_id"
-        ) ?: [];
-        $by_group = [];
-        foreach ( $counts as $c ) {
-            $by_group[ (int) $c['group_id'] ] = (int) $c['n'];
-        }
+        // F49 applications are not members yet). F49 (S556): pending count too.
+        $counts = $repo->counts();
         foreach ( $rows as &$row ) {
-            $row['member_count'] = $by_group[ (int) $row['id'] ] ?? 0;
-            $row['protected']    = in_array( (string) $row['handle'], self::PROTECTED_GROUP_HANDLES, true );
+            $row = $this->decorate_group( $row, $counts );
         }
         unset( $row );
 
@@ -613,24 +700,160 @@ class CustomersController {
      * GET /customer-groups/{id}
      */
     public function get_group( WP_REST_Request $request ): WP_REST_Response {
-        $db  = titancart_db();
-        $tG  = $db->table( 'usergroups' );
-        $tGT = $db->table( 'usergroup_translations' );
-        $id  = (int) $request->get_param( 'id' );
-
-        $row = $db->getRow(
-            "SELECT g.id, g.handle, g.status, COALESCE( gt.name, g.handle ) AS name
-             FROM {$tG} g
-             LEFT JOIN {$tGT} gt ON gt.group_id = g.id AND gt.language_code = 'en'
-             WHERE g.id = ?i",
-            $id
-        );
+        $repo = new UsergroupRepository();
+        $row  = $repo->find( (int) $request->get_param( 'id' ) );
 
         if ( ! $row ) {
             return new WP_REST_Response( [ 'error' => 'Group not found' ], 404 );
         }
 
-        return new WP_REST_Response( $row );
+        return new WP_REST_Response( $this->decorate_group( $row, $repo->counts() ) );
+    }
+
+    /** member_count / pending_count / protected / managed on a group row. */
+    private function decorate_group( array $row, array $counts ): array {
+        $id = (int) $row['id'];
+        $row['member_count']  = $counts[ $id ]['members'] ?? 0;
+        $row['pending_count'] = $counts[ $id ]['pending'] ?? 0;
+        $row['protected']     = in_array( (string) $row['handle'], self::PROTECTED_GROUP_HANDLES, true );
+        $row['managed']       = UsergroupRepository::is_managed( (string) $row['handle'] );
+        return $row;
+    }
+
+    /**
+     * Write one link change and fire the status hook. $status null = remove.
+     */
+    private function change_link( int $customer_id, int $group_id, ?string $status ): void {
+        $repo = new UsergroupRepository();
+        $old  = $repo->link_status( $customer_id, $group_id );
+        if ( $status === null ) {
+            if ( $old === null ) {
+                return;
+            }
+            $repo->remove_link( $customer_id, $group_id );
+        } else {
+            if ( $old === $status ) {
+                return;
+            }
+            $repo->set_link( $customer_id, $group_id, $status );
+        }
+        /**
+         * A customer's membership of a group changed in the admin (B33 / F49).
+         *
+         * @param int         $customer_id
+         * @param int         $group_id
+         * @param string|null $old   Previous link status, null when there was no row.
+         * @param string|null $new   New link status, null when the row was removed.
+         */
+        do_action( 'titancart_customer_group_status_changed', $customer_id, $group_id, $old, $status );
+    }
+
+    /**
+     * GET /customer-groups/requests — pending applications across every group (F49).
+     */
+    public function list_group_requests( WP_REST_Request $request ): WP_REST_Response {
+        $repo   = new UsergroupRepository();
+        $result = $repo->requests(
+            max( 1, (int) ( $request->get_param( 'page' ) ?? 1 ) ),
+            min( 100, max( 1, (int) ( $request->get_param( 'per_page' ) ?? 50 ) ) )
+        );
+        return new WP_REST_Response( [
+            'requests'    => $result['items'],
+            'total'       => $result['total'],
+            'total_pages' => $result['pages'],
+        ] );
+    }
+
+    /**
+     * GET /customer-groups/{id}/members?status=&search=&page=&per_page=
+     */
+    public function list_group_members( WP_REST_Request $request ): WP_REST_Response {
+        $repo  = new UsergroupRepository();
+        $group = $repo->find( (int) $request->get_param( 'id' ) );
+        if ( ! $group ) {
+            return new WP_REST_Response( [ 'error' => 'Group not found' ], 404 );
+        }
+        $result = $repo->members( (int) $group['id'], [
+            'status'   => sanitize_key( $request->get_param( 'status' ) ?? '' ),
+            'search'   => sanitize_text_field( $request->get_param( 'search' ) ?? '' ),
+            'page'     => (int) ( $request->get_param( 'page' ) ?? 1 ),
+            'per_page' => (int) ( $request->get_param( 'per_page' ) ?? 50 ),
+        ] );
+        return new WP_REST_Response( [
+            'group'       => $this->decorate_group( $group, $repo->counts() ),
+            'members'     => $result['items'],
+            'total'       => $result['total'],
+            'total_pages' => $result['pages'],
+        ] );
+    }
+
+    /**
+     * POST /customer-groups/{id}/members { customer_id, status? } — add (or
+     * re-status) one customer. Managed groups refuse.
+     */
+    public function add_group_member( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $repo  = new UsergroupRepository();
+        $group = $repo->find( (int) $request->get_param( 'id' ) );
+        if ( ! $group ) {
+            return new WP_REST_Response( [ 'error' => 'Group not found' ], 404 );
+        }
+        if ( UsergroupRepository::is_managed( (string) $group['handle'] ) ) {
+            return new WP_Error( 'tc_managed', __( 'TitanCart manages this group itself — its members cannot be edited here.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
+        $body        = $request->get_json_params();
+        $customer_id = (int) ( $body['customer_id'] ?? 0 );
+        $status      = (string) ( $body['status'] ?? 'active' );
+        if ( ! in_array( $status, UsergroupRepository::LINK_STATUSES, true ) ) {
+            $status = 'active';
+        }
+        if ( $customer_id <= 0 || ! ( new CustomerRepository() )->find( $customer_id ) ) {
+            return new WP_REST_Response( [ 'error' => 'Customer not found' ], 404 );
+        }
+        $this->change_link( $customer_id, (int) $group['id'], $status );
+        return new WP_REST_Response( [ 'customer_id' => $customer_id, 'group_id' => (int) $group['id'], 'status' => $status ], 201 );
+    }
+
+    /**
+     * PUT /customer-groups/{id}/members/{customer_id} { status } — approve /
+     * decline / re-activate one link row.
+     */
+    public function update_group_member( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $repo  = new UsergroupRepository();
+        $group = $repo->find( (int) $request->get_param( 'id' ) );
+        if ( ! $group ) {
+            return new WP_REST_Response( [ 'error' => 'Group not found' ], 404 );
+        }
+        if ( UsergroupRepository::is_managed( (string) $group['handle'] ) ) {
+            return new WP_Error( 'tc_managed', __( 'TitanCart manages this group itself — its members cannot be edited here.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
+        $customer_id = (int) $request->get_param( 'customer_id' );
+        $body        = $request->get_json_params();
+        $status      = (string) ( $body['status'] ?? '' );
+        if ( ! in_array( $status, UsergroupRepository::LINK_STATUSES, true ) ) {
+            return new WP_REST_Response( [ 'error' => 'Status must be active, pending or declined.' ], 400 );
+        }
+        if ( $repo->link_status( $customer_id, (int) $group['id'] ) === null ) {
+            return new WP_REST_Response( [ 'error' => 'This customer holds no row in the group.' ], 404 );
+        }
+        $this->change_link( $customer_id, (int) $group['id'], $status );
+        return new WP_REST_Response( [ 'customer_id' => $customer_id, 'group_id' => (int) $group['id'], 'status' => $status ] );
+    }
+
+    /**
+     * DELETE /customer-groups/{id}/members/{customer_id}
+     */
+    public function remove_group_member( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $repo  = new UsergroupRepository();
+        $group = $repo->find( (int) $request->get_param( 'id' ) );
+        if ( ! $group ) {
+            return new WP_REST_Response( [ 'error' => 'Group not found' ], 404 );
+        }
+        if ( UsergroupRepository::is_managed( (string) $group['handle'] ) ) {
+            return new WP_Error( 'tc_managed', __( 'TitanCart manages this group itself — its members cannot be edited here.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
+        $customer_id = (int) $request->get_param( 'customer_id' );
+        $this->change_link( $customer_id, (int) $group['id'], null );
+        return new WP_REST_Response( [ 'removed' => true, 'customer_id' => $customer_id, 'group_id' => (int) $group['id'] ] );
     }
 
     /**
@@ -662,9 +885,13 @@ class CustomersController {
         if ( $taken ) {
             return new WP_REST_Response( [ 'code' => 'tc_duplicate', 'message' => sprintf( 'A customer group named "%s" already exists.', $name ) ], 409 );
         }
+        // F49 (S556): sign-up mode — open (on the registration form), apply
+        // (My Account → Apply, an administrator approves) or closed.
+        $signup = in_array( $body['signup'] ?? '', UsergroupRepository::SIGNUP_MODES, true ) ? $body['signup'] : 'closed';
         $db->insert( 'usergroups', [
             'handle' => $handle,
             'status' => $status,
+            'signup' => $signup,
         ] );
         $group_id = (int) $db->lastInsertId();
         if ( $group_id === 0 ) {
@@ -691,6 +918,16 @@ class CustomersController {
         if ( isset( $body['status'] ) ) {
             $db->update( 'usergroups', [
                 'status' => in_array( $body['status'], [ 'active', 'disabled' ], true ) ? $body['status'] : 'active',
+            ], [ 'id' => $id ] );
+        }
+
+        // F49 (S556): sign-up mode. Guest and the Marketplace's Vendors stay
+        // closed whatever is sent — guests never hold a row, vendors are granted
+        // by the Marketplace when a vendor is approved.
+        if ( isset( $body['signup'] ) && in_array( $body['signup'], UsergroupRepository::SIGNUP_MODES, true ) ) {
+            $handle = (string) $db->getField( "SELECT handle FROM {$db->table('usergroups')} WHERE id = ?i", $id );
+            $db->update( 'usergroups', [
+                'signup' => UsergroupRepository::is_managed( $handle ) ? 'closed' : $body['signup'],
             ], [ 'id' => $id ] );
         }
 
@@ -739,7 +976,9 @@ class CustomersController {
         // orphan memberships, Bulk Buys tiers, loyalty rates and plan links,
         // which kept paying out for a group that no longer existed.
         $in_use = [];
-        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('customer_usergroups')} WHERE group_id = ?i", $id );
+        // F49 (S556): only ACTIVE rows are members (the Members column counts
+        // the same); pending / declined applications go with the group.
+        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('customer_usergroups')} WHERE group_id = ?i AND status = 'active'", $id );
         if ( $n ) { $in_use[] = sprintf( _n( '%d member', '%d members', $n, 'titancart-lite' ), $n ); }
         $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('product_prices')} WHERE usergroup_id = ?i", $id );
         if ( $n ) { $in_use[] = sprintf( _n( '%d Bulk Buys price tier', '%d Bulk Buys price tiers', $n, 'titancart-lite' ), $n ); }
@@ -763,6 +1002,7 @@ class CustomersController {
             ), [ 'status' => 422 ] );
         }
 
+        $db->delete( 'customer_usergroups', [ 'group_id' => $id ] ); // F49 (S556): pending / declined rows go with the group
         $db->delete( 'usergroup_translations', [ 'group_id' => $id ] );
         $db->delete( 'usergroups', [ 'id' => $id ] );
 
@@ -834,6 +1074,9 @@ class CustomersController {
         if ( ! $password ) {
             return new WP_REST_Response( [ 'error' => 'Password is required.' ], 400 );
         }
+        if ( $too_short = $this->password_too_short( (string) $password ) ) {
+            return $too_short;
+        }
         if ( email_exists( $email ) ) {
             return new WP_REST_Response( [ 'error' => 'A user with this email already exists.' ], 409 );
         }
@@ -884,7 +1127,12 @@ class CustomersController {
         if ( isset( $body['first_name'] ) )  $update['first_name'] = sanitize_text_field( $body['first_name'] );
         if ( isset( $body['last_name'] ) )   $update['last_name']  = sanitize_text_field( $body['last_name'] );
         if ( isset( $body['display_name'] ) ) $update['display_name'] = sanitize_text_field( $body['display_name'] );
-        if ( ! empty( $body['password'] ) )  $update['user_pass']   = $body['password'];
+        if ( ! empty( $body['password'] ) ) {
+            if ( $too_short = $this->password_too_short( (string) $body['password'] ) ) {
+                return $too_short;
+            }
+            $update['user_pass'] = $body['password'];
+        }
 
         if ( isset( $body['email'] ) ) {
             $new_email = sanitize_email( $body['email'] );

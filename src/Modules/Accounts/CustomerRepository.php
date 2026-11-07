@@ -220,6 +220,9 @@ class CustomerRepository {
                     }
                     $adopt['updated_at'] = current_time( 'mysql' );
                     $db->update( 'customers', $adopt, [ 'id' => (int) $guest['id'] ] );
+                    // F49 (S556): a row that gains a WordPress user is a registered
+                    // customer — every registered customer is in the Customer group.
+                    ( new UsergroupRepository() )->ensure_customer_group( (int) $guest['id'] );
                     return (int) $guest['id'];
                 }
             }
@@ -248,7 +251,13 @@ class CustomerRepository {
         }
 
         $wpdb->insert( $wpdb->prefix . 'tc_customers', $data );
-        return (int) $wpdb->insert_id;
+        $new_id = (int) $wpdb->insert_id;
+        // F49 (S556): registered (a WordPress user) → Customer group. Guest rows
+        // (wp_user_id NULL, created at checkout) never hold a group row.
+        if ( $new_id > 0 && (int) ( $data['wp_user_id'] ?? 0 ) > 0 ) {
+            ( new UsergroupRepository() )->ensure_customer_group( $new_id );
+        }
+        return $new_id;
     }
 
     /**

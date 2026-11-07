@@ -110,5 +110,14 @@ class ImportExportModule {
 
 	public static function runExportCleanup(): void {
 		( new ExportService() )->cleanupOldExports();
+
+		// B97: imports stuck in queued/running for 24 h (cron never fired,
+		// PHP died mid-batch) are marked failed so the SPA stops showing
+		// them as live and the next upload is not blocked by a ghost job.
+		try {
+			( new ImportService() )->failStaleJobs( 24 );
+		} catch ( \Throwable $e ) {
+			error_log( '[TitanCart] failStaleJobs: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		}
 	}
 }

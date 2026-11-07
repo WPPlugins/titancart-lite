@@ -269,6 +269,11 @@
     color: #b91c1c;
     border: 1px solid #fecaca;
 }
+#tc-account .tc-auth-msg--success { /* F49 (S556): Customer Groups apply / withdraw confirmation */
+    background: #ecfdf5;
+    color: #047857;
+    border: 1px solid #a7f3d0;
+}
 #tc-account .tc-msg--success {
     background: #f0fdf4;
     color: #166534;

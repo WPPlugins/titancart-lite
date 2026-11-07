@@ -1459,6 +1459,7 @@
             cancelled: { bg:dark?'rgba(220,38,38,.12)':TC.errorBg,    color:TC.error },
             failed:    { bg:dark?'rgba(220,38,38,.12)':TC.errorBg,    color:TC.error },
             open:      { bg:dark?'rgba(37,99,235,.12)':TC.accentBg,   color:TC.accent },
+            declined:  { bg:dark?'rgba(220,38,38,.12)':TC.errorBg,    color:TC.error }, // F49 (S556): a declined group application
         };
         const c = map[(status||'').toLowerCase()] || { bg:dark?'rgba(255,255,255,.05)':'#F5F5F5', color:TC.muted };
         return h('span', { style:{ fontSize:11, fontWeight:500, padding:'2px 8px', borderRadius:99, background:c.bg, color:c.color, display:'inline-block', width:'fit-content', whiteSpace:'nowrap', border:`1px solid ${c.color}18` } }, children || status);
@@ -12547,9 +12548,19 @@
         var _orders = useState([]),  orders = _orders[0], setOrders = _orders[1];
         var _dl = useState(false),   deleting = _dl[0], setDeleting = _dl[1];
         var _cf = useState([]),      customFields = _cf[0], setCustomFields = _cf[1];
+        // B33 (S556): the customer's group rows [{ id, status, managed, name }] and every group the store has.
+        var _gr = useState([]),      groups = _gr[0], setGroups = _gr[1];
+        var _ag = useState([]),      allGroups = _ag[0], setAllGroups = _ag[1];
         var fs = fieldSty(dark, borderColor);
         var labelSty = { fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs, color:mutedColor };
         var sectionHead = function(title) { return h('h3', { style:{ fontSize:15, fontWeight:600, marginBottom:S.md, paddingBottom:S.sm, borderBottom:'1px solid '+borderColor } }, title); };
+
+        useEffect(function() {
+            if (isNew) return;
+            apiFetch('/customer-groups').then(function(d) {
+                setAllGroups(Array.isArray(d) ? d.filter(function(g){ return g.handle !== 'guest'; }) : []);
+            }).catch(function(){});
+        }, [isNew]);
 
         useEffect(function() {
             if (isNew) return;
@@ -12565,9 +12576,21 @@
                 });
                 setOrders(c.recent_orders || []);
                 setCustomFields(Array.isArray(c.custom_fields) ? c.custom_fields : []);
+                setGroups(Array.isArray(c.groups) ? c.groups : []);
                 setLoading(false);
             }).catch(function(){ setErr('Failed to load customer'); setLoading(false); });
         }, [id]);
+
+        function groupRow(gid) { for (var i = 0; i < groups.length; i++) { if (Number(groups[i].id) === Number(gid)) return groups[i]; } return null; }
+        function toggleGroup(g) {
+            var row = groupRow(g.id);
+            if (row && row.managed) return;
+            setGroups(row ? groups.filter(function(r){ return Number(r.id) !== Number(g.id); })
+                          : groups.concat([{ id:g.id, name:g.name, status:'active', managed:false }]));
+        }
+        function setGroupStatus(gid, st) {
+            setGroups(groups.map(function(r){ return Number(r.id) === Number(gid) ? Object.assign({}, r, { status:st }) : r; }));
+        }
 
         function setField(k, v) { setForm(function(p){ return Object.assign({}, p, (function(){ var o={}; o[k]=v; return o; })()); }); }
         function setAddr(k, v) {
@@ -12596,6 +12619,8 @@
                 status:form.status, notes:form.notes, date_of_birth:form.date_of_birth }; // B88 (S555): Tax exempt / Language dropped until built
             if (form.password) body.password = form.password;
             if (form.address.address_1) body.address = form.address;
+            // B33 (S556): the full set of ticked groups — a group left out is removed; managed rows are skipped server-side.
+            if (!isNew) body.groups = groups.filter(function(r){ return !r.managed; }).map(function(r){ return { id:r.id, status:r.status||'active' }; });
             // Pack custom field values as { <field_id>: value, ... } for contact section.
             // Empty strings still UPSERT so admin can clear a previously-set Tax ID, etc.
             if (customFields.length > 0) {
@@ -12798,6 +12823,30 @@
                         sectionHead('Admin Notes'),
                         h('textarea', { value:form.notes, onChange:function(e){ setField('notes', e.target.value); }, rows:3, style:Object.assign({}, fs, { resize:'vertical' }), placeholder:'Internal notes about this customer…' })
                     ),
+                    /* B33 / F49 (S556): customer groups — tick to add, per-row status (Active / Pending / Declined); saved with Save. */
+                    !isNew && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, style:{ marginBottom:S.lg } },
+                        sectionHead('Customer Groups'),
+                        allGroups.length === 0 && h('div', { style:{ fontSize:12, color:mutedColor } }, 'No customer groups yet — create them under Customers → Customer Groups.'),
+                        allGroups.map(function(g, i) {
+                            var row = groupRow(g.id);
+                            var managed = !!(g.managed || (row && row.managed));
+                            return h('div', { key:g.id, style:{ display:'flex', alignItems:'center', gap:S.md, padding:'8px 0', borderBottom: i < allGroups.length-1 ? '1px solid '+borderColor : 'none' } },
+                                h('label', { style:{ display:'flex', alignItems:'center', gap:8, fontSize:13, cursor: managed ? 'default' : 'pointer', flex:1 } },
+                                    h('input', { type:'checkbox', checked:!!row, disabled:managed, onChange:function(){ toggleGroup(g); } }),
+                                    h('span', { style:{ fontWeight:500 } }, g.name),
+                                    g.status === 'disabled' && h('span', { style:{ fontSize:11, color:mutedColor } }, '(group disabled)')
+                                ),
+                                managed
+                                    ? h('span', { title:'Membership follows the vendor record — the Marketplace keeps it in step.', style:{ fontSize:11, color:mutedColor } }, row ? 'Member · managed by ' + (g.handle === 'vendors' ? 'Marketplace' : 'TitanCart') : 'Managed by ' + (g.handle === 'vendors' ? 'Marketplace' : 'TitanCart'))
+                                    : row && h('select', { value:row.status||'active', onChange:function(e){ setGroupStatus(g.id, e.target.value); }, style:Object.assign({}, fs, { width:130, padding:'4px 8px', fontSize:12 }) },
+                                        h('option', { value:'active' }, 'Active'),
+                                        h('option', { value:'pending' }, 'Pending'),
+                                        h('option', { value:'declined' }, 'Declined')
+                                    )
+                            );
+                        }),
+                        allGroups.length > 0 && h('div', { style:{ fontSize:11, color:mutedColor, marginTop:S.sm } }, 'Only Active rows count as membership (pricing, promotions, rewards). Pending = awaiting your approval; Declined keeps the application on record.')
+                    ),
                     /* Recent orders (edit only) */
                     !isNew && orders.length > 0 && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark },
                         sectionHead('Recent Orders'),
@@ -12826,15 +12875,195 @@
     }
 
     /* ════════════════════════════════
-     * CUSTOMER GROUPS PAGE
+     * CUSTOMER GROUPS PAGE (B33 / F49, S556)
+     * Groups tab (list + create / edit incl. the sign-up mode), Requests tab
+     * (pending applications across groups), #/customer-groups/{id} = Members.
      * ════════════════════════════════ */
-    function CustomerGroupsPage({ dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
+    var GROUP_SIGNUP = [
+        ['open',   'Open',   'Offered on the registration form — joined at once.'],
+        ['apply',  'Apply',  'Customers apply under My Account → Customer Groups; you approve or decline.'],
+        ['closed', 'Closed', 'Members are added here only.']
+    ];
+    function groupSignupLabel(v) { for (var i = 0; i < GROUP_SIGNUP.length; i++) { if (GROUP_SIGNUP[i][0] === v) return GROUP_SIGNUP[i][1]; } return 'Closed'; }
+    function customerDisplayName(c) { return (((c.first_name||'') + ' ' + (c.last_name||'')).trim()) || c.email || ('#' + (c.customer_id || c.id)); }
+
+    /* Module scope (focus-loss rule): a debounced customer search for "Add member". */
+    function CustomerPicker({ onPick, dark, borderColor, mutedColor }) {
+        var _q = useState(''),     q = _q[0],       setQ = _q[1];
+        var _r = useState([]),     results = _r[0], setResults = _r[1];
+        var _b = useState(false),  busy = _b[0],    setBusy = _b[1];
+        useEffect(function() {
+            var term = q.trim();
+            if (term.length < 2) { setResults([]); setBusy(false); return; }
+            var alive = true;
+            setBusy(true);
+            var t = setTimeout(function() {
+                // B88 (S555): name and e-mail are separate filters — route an @ to the e-mail box.
+                var param = term.indexOf('@') >= 0 ? 'email' : 'search';
+                apiFetch('/customers?' + param + '=' + encodeURIComponent(term) + '&per_page=10').then(function(d) {
+                    if (!alive) return;
+                    setResults(Array.isArray(d.customers) ? d.customers : []); setBusy(false);
+                }).catch(function(){ if (alive) { setResults([]); setBusy(false); } });
+            }, 300);
+            return function() { alive = false; clearTimeout(t); };
+        }, [q]);
+        return h('div', null,
+            h('input', { value:q, onChange:function(e){ setQ(e.target.value); }, placeholder:'Search by name or e-mail…', style:fieldSty(dark, borderColor), autoFocus:true }),
+            busy && h('div', { style:{ fontSize:12, color:mutedColor, padding:'8px 0' } }, 'Searching…'),
+            !busy && q.trim().length >= 2 && results.length === 0 && h('div', { style:{ fontSize:12, color:mutedColor, padding:'8px 0' } }, 'No customers match.'),
+            results.length > 0 && h('div', { style:{ marginTop:S.sm, border:'1px solid '+borderColor, borderRadius:8, maxHeight:220, overflowY:'auto' } },
+                results.map(function(c, i) {
+                    return h('div', { key:c.id, onClick:function(){ onPick(c); }, style:{ padding:'8px 12px', cursor:'pointer', fontSize:13, borderBottom: i < results.length-1 ? '1px solid '+borderColor : 'none' } },
+                        h('div', { style:{ fontWeight:500 } }, customerDisplayName(c)),
+                        h('div', { style:{ fontSize:11, color:mutedColor } }, c.email)
+                    );
+                })
+            )
+        );
+    }
+
+    /* #/customer-groups/{id} — the group's members (B33). */
+    function CustomerGroupMembersPage({ groupId, dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
+        var _g  = useState(null),    group = _g[0],      setGroup = _g[1];
+        var _m  = useState([]),      members = _m[0],    setMembers = _m[1];
+        var _t  = useState(0),       total = _t[0],      setTotal = _t[1];
+        var _tp = useState(1),       totalPages = _tp[0],setTotalPages = _tp[1];
+        var _pg = useState(1),       page = _pg[0],      setPage = _pg[1];
+        var _st = useState(''),      status = _st[0],    setStatus = _st[1];
+        var _se = useState(''),      search = _se[0],    setSearch = _se[1];     // the box
+        var _sq = useState(''),      term = _sq[0],      setTerm = _sq[1];       // what the list is filtered by (debounced)
+        var _ld = useState(true),    loading = _ld[0],   setLoading = _ld[1];
+        var _er = useState(''),      pageErr = _er[0],   setPageErr = _er[1];
+        var _ad = useState(false),   showAdd = _ad[0],   setShowAdd = _ad[1];
+        var _as = useState('active'),addStatus = _as[0], setAddStatus = _as[1];
+        var _rm = useState(null),    removing = _rm[0],  setRemoving = _rm[1];
+        var _bz = useState(false),   busy = _bz[0],      setBusy = _bz[1];
+        var fs = fieldSty(dark, borderColor);
+        var labelSty = { fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs, color:mutedColor };
+        function showErr(e) { setPageErr((e && e.message) ? e.message : 'The request failed.'); }
+
+        function load() {
+            setLoading(true); setPageErr('');
+            var q = new URLSearchParams({ page:String(page), per_page:String(TC_PER_PAGE) });
+            if (status) q.set('status', status);
+            if (term) q.set('search', term);
+            apiFetch('/customer-groups/' + groupId + '/members?' + q.toString()).then(function(d) {
+                setGroup(d.group || null); setMembers(Array.isArray(d.members) ? d.members : []);
+                setTotal(d.total || 0); setTotalPages(d.total_pages || 1); setLoading(false);
+            }).catch(function(e){ setLoading(false); showErr(e); });
+        }
+        useEffect(load, [groupId, page, status, term]);
+        useEffect(function() { var t = setTimeout(function(){ setTerm(search.trim()); setPage(1); }, 300); return function(){ clearTimeout(t); }; }, [search]);
+
+        function setMemberStatus(m, st) {
+            setPageErr('');
+            apiFetch('/customer-groups/' + groupId + '/members/' + m.customer_id, { method:'PUT', body:{ status:st } }).then(load).catch(showErr);
+        }
+        function doRemove() {
+            if (!removing) return;
+            setBusy(true);
+            apiFetch('/customer-groups/' + groupId + '/members/' + removing.customer_id, { method:'DELETE' })
+                .then(function(){ setBusy(false); setRemoving(null); load(); })
+                .catch(function(e){ setBusy(false); setRemoving(null); showErr(e); });
+        }
+        function addMember(c) {
+            setPageErr('');
+            apiFetch('/customer-groups/' + groupId + '/members', { method:'POST', body:{ customer_id:c.id, status:addStatus } })
+                .then(function(){ setShowAdd(false); load(); }).catch(function(e){ setShowAdd(false); showErr(e); });
+        }
+
+        var managed = !!(group && group.managed);
+        var colGrid = '1.6fr 2fr 1fr 1fr 1.4fr';
+        return h(PageWrap, { title: (group ? group.name : 'Customer Group') + ' · Members', sub: group ? (groupSignupLabel(group.signup) + ' sign-up · ' + total + ' row' + (total === 1 ? '' : 's')) : '', mutedColor:mutedColor,
+            backBtn:function(){ navigate('customer-groups'); },
+            action: !managed && h(Btn, { variant:'primary', onClick:function(){ setAddStatus('active'); setShowAdd(true); } }, '+ Add member') },
+            h(ConfirmModal, { open:!!removing, title:'Remove from group', message: removing ? 'Remove ' + customerDisplayName(removing) + ' from "' + (group ? group.name : '') + '"?' : '', detail:'Any pricing, promotions or reward rates for this group stop applying to them at once.', confirmLabel:'Remove', tone:'destructive', busy:busy, busyLabel:'Removing…', onConfirm:doRemove, onCancel:function(){ setRemoving(null); }, dark:dark, cardBg:cardBg, borderColor:borderColor, textColor:textColor, mutedColor:mutedColor }),
+            showAdd && h('div', { style:{ position:'fixed', inset:0, zIndex:9999, background:'rgba(0,0,0,0.4)', display:'flex', alignItems:'center', justifyContent:'center' } },
+                h('div', { style:{ background:cardBg, borderRadius:12, padding:S.xl, width:440, maxWidth:'90%', border:'1px solid '+borderColor } },
+                    h('h3', { style:{ fontSize:16, fontWeight:600, marginBottom:S.lg } }, 'Add a member to ' + (group ? group.name : '')),
+                    h('div', { style:{ marginBottom:S.md } },
+                        h('label', { style:labelSty }, 'Status'),
+                        h('select', { value:addStatus, onChange:function(e){ setAddStatus(e.target.value); }, style:fs },
+                            h('option', { value:'active' }, 'Active (member)'),
+                            h('option', { value:'pending' }, 'Pending'),
+                            h('option', { value:'declined' }, 'Declined')
+                        )
+                    ),
+                    h('div', { style:{ marginBottom:S.lg } },
+                        h('label', { style:labelSty }, 'Customer'),
+                        h(CustomerPicker, { onPick:addMember, dark:dark, borderColor:borderColor, mutedColor:mutedColor })
+                    ),
+                    h('div', { style:{ display:'flex', justifyContent:'flex-end' } },
+                        h(Btn, { variant:'secondary', mutedColor:mutedColor, borderColor:borderColor, onClick:function(){ setShowAdd(false); } }, 'Cancel')
+                    )
+                )
+            ),
+            pageErr && h('div', { style:{ marginBottom:S.md, padding:'10px 14px', borderRadius:8, background:dark?'rgba(220,38,38,0.12)':'#FEF2F2', border:'1px solid #FCA5A5', color:'#DC2626', fontSize:13 } }, pageErr),
+            managed && h('div', { style:{ marginBottom:S.md, padding:'10px 14px', borderRadius:8, background:dark?'rgba(217,119,6,0.12)':TC.amberBg, color:TC.amber, fontSize:13 } },
+                group.handle === 'vendors'
+                    ? 'Managed by the Marketplace: a customer is in this group while their vendor record is active. Approve or suspend vendors under Marketplace → Vendors.'
+                    : 'Managed by TitanCart: this group has no members of its own.'),
+            h('div', { style:{ display:'flex', gap:S.md, alignItems:'center', marginBottom:S.md, flexWrap:'wrap' } },
+                h(SearchBox, { value:search, onChange:setSearch, placeholder:'Search members…', borderColor:borderColor, dark:dark, mutedColor:mutedColor }),
+                h('select', { value:status, onChange:function(e){ setStatus(e.target.value); setPage(1); }, style:Object.assign({}, fs, { width:160 }) },
+                    h('option', { value:'' }, 'All statuses'),
+                    h('option', { value:'active' }, 'Active'),
+                    h('option', { value:'pending' }, 'Pending'),
+                    h('option', { value:'declined' }, 'Declined')
+                )
+            ),
+            h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
+                h('div', { style:{ display:'grid', gridTemplateColumns:colGrid, padding:S.md + 'px ' + S.xl + 'px', borderBottom:'1px solid ' + borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                    ['Customer','E-mail','Status','Since',''].map(function(col) {
+                        return h('span', { key:col||'actions', style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
+                    })
+                ),
+                loading && h(Spinner, { mutedColor:mutedColor }),
+                !loading && members.length === 0 && h(EmptyState, { mutedColor:mutedColor, icon:'👥', title:'No members', sub: managed ? '' : 'Add a customer with the button above, or tick the group on a customer\'s page.' }),
+                !loading && members.map(function(m, i) {
+                    return h('div', { key:m.customer_id,
+                        style:{ display:'grid', gridTemplateColumns:colGrid, padding:'12px ' + S.xl + 'px', borderBottom: i < members.length-1 ? '1px solid ' + borderColor : 'none', alignItems:'center' },
+                        onMouseEnter:function(e){ e.currentTarget.style.background = dark ? 'rgba(255,255,255,.02)' : '#F9FAFB'; },
+                        onMouseLeave:function(e){ e.currentTarget.style.background = 'transparent'; } },
+                        h('span', { style:{ fontSize:13, fontWeight:500, cursor:'pointer', color:TC.accent }, onClick:function(){ navigate('customers/' + m.customer_id); } }, customerDisplayName(m)),
+                        h('span', { style:{ fontSize:12, color:mutedColor, overflow:'hidden', textOverflow:'ellipsis' } }, m.email),
+                        h(Badge, { status:m.status, dark:dark }),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, tcFmtDate(m.joined_at)),
+                        h('div', { style:{ display:'flex', gap:S.sm, justifyContent:'flex-end', alignItems:'center' } },
+                            !managed && h('select', { value:m.status, onChange:function(e){ setMemberStatus(m, e.target.value); }, style:Object.assign({}, fs, { width:120, padding:'4px 8px', fontSize:12 }) },
+                                h('option', { value:'active' }, 'Active'),
+                                h('option', { value:'pending' }, 'Pending'),
+                                h('option', { value:'declined' }, 'Declined')
+                            ),
+                            !managed && h('button', { onClick:function(){ setRemoving(m); }, title:'Remove from group', style:{ background:'none', border:'none', color:TC.error, cursor:'pointer', fontSize:14 } }, '🗑')
+                        )
+                    );
+                })
+            ),
+            !loading && totalPages > 1 && h('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', marginTop:S.md } },
+                h('span', { style:{ fontSize:12, color:mutedColor } }, 'Showing ' + members.length + ' of ' + total),
+                h(Pager, { page:page, totalPages:totalPages, onPage:setPage, mutedColor:mutedColor, borderColor:borderColor })
+            )
+        );
+    }
+
+    function CustomerGroupsPage({ subId, dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
+        // #/customer-groups/requests opens the Requests tab (the admin "group application" mail links here).
+        if (subId && subId !== 'requests') return h(CustomerGroupMembersPage, { groupId:Number(subId), dark:dark, cardBg:cardBg, textColor:textColor, mutedColor:mutedColor, borderColor:borderColor, tableHeaderBg:tableHeaderBg });
+        return h(CustomerGroupsListPage, { initialTab: subId === 'requests' ? 'requests' : 'groups', dark:dark, cardBg:cardBg, textColor:textColor, mutedColor:mutedColor, borderColor:borderColor, tableHeaderBg:tableHeaderBg });
+    }
+
+    function CustomerGroupsListPage({ initialTab, dark, cardBg, textColor, mutedColor, borderColor, tableHeaderBg }) {
         var _gp = useState([]),      groups = _gp[0],    setGroups = _gp[1];
         var _ld = useState(true),    loading = _ld[0],   setLoading = _ld[1];
+        var _tb = useState(initialTab || 'groups'), tab = _tb[0], setTab = _tb[1];
+        var _rq = useState([]),      requests = _rq[0],  setRequests = _rq[1];
+        var _rl = useState(false),   reqLoading = _rl[0],setReqLoading = _rl[1];
         var _sh = useState(false),   showForm = _sh[0],  setShowForm = _sh[1];
         var _ef = useState(null),    editing = _ef[0],   setEditing = _ef[1];
         var _nm = useState(''),      name = _nm[0],      setName = _nm[1];
         var _st = useState('active'),gStatus = _st[0],   setGStatus = _st[1];
+        var _su = useState('closed'),gSignup = _su[0],   setGSignup = _su[1];
         var _sv = useState(false),   saving = _sv[0],    setSaving = _sv[1];
         var _er = useState(''),      pageErr = _er[0],   setPageErr = _er[1]; // B87 (S555): server errors were swallowed
         var fs = fieldSty(dark, borderColor);
@@ -12848,17 +13077,25 @@
             }).catch(function(e){ setLoading(false); showErr(e); });
         }
         useEffect(load, []);
+        function loadRequests() {
+            setReqLoading(true);
+            apiFetch('/customer-groups/requests?per_page=100').then(function(d) {
+                setRequests(Array.isArray(d.requests) ? d.requests : []); setReqLoading(false);
+            }).catch(function(e){ setReqLoading(false); showErr(e); });
+        }
+        useEffect(function(){ if (tab === 'requests') loadRequests(); }, [tab]);
 
-        function openAdd() { setEditing(null); setName(''); setGStatus('active'); setShowForm(true); }
-        function openEdit(g) { setEditing(g); setName(g.name||''); setGStatus(g.status||'active'); setShowForm(true); }
+        function openAdd() { setEditing(null); setName(''); setGStatus('active'); setGSignup('closed'); setPageErr(''); setShowForm(true); }
+        function openEdit(g) { setEditing(g); setName(g.name||''); setGStatus(g.status||'active'); setGSignup(g.signup||'closed'); setPageErr(''); setShowForm(true); }
         function closeForm() { setShowForm(false); setEditing(null); }
 
         function saveGroup() {
             if (!name.trim()) return;
             setSaving(true); setPageErr('');
+            var body = { name:name, status:gStatus, signup:gSignup };
             var req = editing
-                ? apiFetch('/customer-groups/' + editing.id, { method:'PUT', body:{ name:name, status:gStatus } })
-                : apiFetch('/customer-groups', { method:'POST', body:{ name:name, status:gStatus } });
+                ? apiFetch('/customer-groups/' + editing.id, { method:'PUT', body:body })
+                : apiFetch('/customer-groups', { method:'POST', body:body });
             req.then(function(){ setSaving(false); closeForm(); load(); }).catch(function(e){ setSaving(false); showErr(e); });
         }
 
@@ -12874,6 +13111,12 @@
             apiFetch('/customer-groups/' + g.id, { method:'PUT', body:{ status:newSt } }).then(load).catch(showErr);
         }
 
+        function decide(r, st) {
+            setPageErr('');
+            apiFetch('/customer-groups/' + r.group_id + '/members/' + r.customer_id, { method:'PUT', body:{ status:st } })
+                .then(function(){ loadRequests(); load(); }).catch(showErr);
+        }
+
         function statusBadge(st) {
             var isActive = (st||'active') === 'active';
             return h('span', { style:{ fontSize:11, fontWeight:500, color: isActive ? '#059669' : '#9CA3AF', cursor:'pointer', display:'inline-flex', alignItems:'center', gap:4 } },
@@ -12882,19 +13125,25 @@
             );
         }
 
-        var colGrid = '2fr 1fr 1.2fr 0.7fr';
+        var pendingTotal = groups.reduce(function(n, g){ return n + (g.pending_count || 0); }, 0);
+        var TABS = [ { id:'groups', label:'Groups' }, { id:'requests', label:'Requests' + (pendingTotal ? ' (' + pendingTotal + ')' : '') } ];
+        var errBanner = pageErr && h('div', { style:{ marginBottom:S.md, padding:'10px 14px', borderRadius:8, background:dark?'rgba(220,38,38,0.12)':'#FEF2F2', border:'1px solid #FCA5A5', color:'#DC2626', fontSize:13 } }, pageErr);
+        var editingManaged = !!(editing && editing.managed);
+        var colGrid = '2fr 1fr 1fr 1.2fr 0.7fr';
+        var reqGrid = '1.6fr 2fr 1.2fr 1fr 1.4fr';
         return h(PageWrap, { title:'Customer Groups', mutedColor:mutedColor, action:
             h(Btn, { variant:'primary', onClick:openAdd }, '+ New Customer Group')
         },
-            /* Inline modal for add/edit */
+            /* Inline modal for add/edit — the error banner renders INSIDE it (it used to sit behind the overlay). */
             showForm && h('div', { style:{ position:'fixed', inset:0, zIndex:9999, background:'rgba(0,0,0,0.4)', display:'flex', alignItems:'center', justifyContent:'center' } },
-                h('div', { style:{ background:cardBg, borderRadius:12, padding:S.xl, width:420, maxWidth:'90%', border:'1px solid '+borderColor } },
+                h('div', { style:{ background:cardBg, borderRadius:12, padding:S.xl, width:460, maxWidth:'90%', border:'1px solid '+borderColor } },
                     h('h3', { style:{ fontSize:16, fontWeight:600, marginBottom:S.lg } }, editing ? 'Edit Customer Group' : 'New Customer Group'),
+                    errBanner,
                     h('div', { style:{ marginBottom:S.md } },
                         h('label', { style:labelSty }, 'Group Name *'),
                         h('input', { value:name, onChange:function(e){ setName(e.target.value); }, style:fs, autoFocus:true })
                     ),
-                    h('div', { style:{ marginBottom:S.lg } },
+                    h('div', { style:{ marginBottom:S.md } },
                         h('label', { style:labelSty }, 'Status'),
                         h('div', { style:{ display:'flex', gap:S.lg, marginTop:4 } },
                             ['active','disabled'].map(function(s) {
@@ -12905,16 +13154,35 @@
                             })
                         )
                     ),
+                    /* F49 (S556): how a customer gets in. */
+                    h('div', { style:{ marginBottom:S.lg } },
+                        h('label', { style:labelSty }, 'Sign-up'),
+                        editingManaged
+                            ? h('div', { style:{ fontSize:12, color:mutedColor } }, 'Closed — ' + (editing.handle === 'vendors' ? 'the Marketplace adds vendors when they are approved.' : 'guests are never members.'))
+                            : GROUP_SIGNUP.map(function(opt) {
+                                return h('label', { key:opt[0], style:{ display:'flex', alignItems:'flex-start', gap:8, fontSize:13, cursor:'pointer', marginTop:6 } },
+                                    h('input', { type:'radio', name:'group_signup', value:opt[0], checked:gSignup===opt[0], onChange:function(){ setGSignup(opt[0]); }, style:{ marginTop:2 } }),
+                                    h('span', null, h('span', { style:{ fontWeight:500 } }, opt[1]), h('span', { style:{ display:'block', fontSize:11, color:mutedColor } }, opt[2]))
+                                );
+                            })
+                    ),
                     h('div', { style:{ display:'flex', gap:S.sm, justifyContent:'flex-end' } },
-                        h(Btn, { variant:'ghost', onClick:closeForm }, 'Cancel'),
+                        h(Btn, { variant:'secondary', mutedColor:mutedColor, borderColor:borderColor, onClick:closeForm }, 'Cancel'),
                         h(Btn, { variant:'primary', onClick:saveGroup, disabled:saving }, saving ? 'Saving…' : 'Save')
                     )
                 )
             ),
-            pageErr && h('div', { style:{ marginBottom:S.md, padding:'10px 14px', borderRadius:8, background:dark?'rgba(220,38,38,0.12)':'#FEF2F2', border:'1px solid #FCA5A5', color:'#DC2626', fontSize:13 } }, pageErr),
-            h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
+            h('div', { style:{ display:'flex', gap:0, borderBottom:'2px solid '+borderColor, marginBottom:S.xl } },
+                TABS.map(function(t) {
+                    var active = t.id === tab;
+                    return h('button', { key:t.id, onClick:function(){ setTab(t.id); setPageErr(''); },
+                        style:{ padding:'10px 20px', fontSize:13, fontWeight: active?600:400, cursor:'pointer', background:'transparent', border:'none', borderBottom: active ? '2px solid '+TC.accent : '2px solid transparent', color: active ? TC.accent : mutedColor, marginBottom:-2, transition:'all .15s' } }, t.label);
+                })
+            ),
+            !showForm && errBanner,
+            tab === 'groups' && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 h('div', { style:{ display:'grid', gridTemplateColumns:colGrid, padding:S.md + 'px ' + S.xl + 'px', borderBottom:'1px solid ' + borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
-                    ['Customer Group','Members','Status',''].map(function(col) {
+                    ['Customer Group','Members','Sign-up','Status',''].map(function(col) {
                         return h('span', { key:col||'actions', style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
                     })
                 ),
@@ -12925,13 +13193,39 @@
                         style:{ display:'grid', gridTemplateColumns:colGrid, padding:'12px ' + S.xl + 'px', borderBottom: i < groups.length-1 ? '1px solid ' + borderColor : 'none', alignItems:'center' },
                         onMouseEnter:function(e){ e.currentTarget.style.background = dark ? 'rgba(255,255,255,.02)' : '#F9FAFB'; },
                         onMouseLeave:function(e){ e.currentTarget.style.background = 'transparent'; } },
-                        h('span', { style:{ fontSize:13, fontWeight:500, cursor:'pointer' }, onClick:function(){ openEdit(g); } }, g.name),
-                        h('span', { style:{ fontSize:12, color:mutedColor } }, (g.member_count != null ? g.member_count : 0) + (g.protected ? ' · built-in' : '')),
+                        h('span', { style:{ fontSize:13, fontWeight:500, cursor:'pointer' }, onClick:function(){ openEdit(g); } }, g.name, g.protected ? h('span', { style:{ fontSize:11, color:mutedColor, fontWeight:400 } }, ' · built-in') : null),
+                        h('span', { style:{ fontSize:12, color:TC.accent, cursor:'pointer' }, title:'Members', onClick:function(){ navigate('customer-groups/' + g.id); } },
+                            String(g.member_count != null ? g.member_count : 0),
+                            g.pending_count ? h('span', { style:{ color:TC.amber } }, ' · ' + g.pending_count + ' pending') : null
+                        ),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, g.managed ? 'Managed' : groupSignupLabel(g.signup)),
                         h('span', { onClick:function(){ toggleStatus(g); }, style:{ cursor:'pointer' } }, statusBadge(g.status)),
                         h('div', { style:{ textAlign:'right' } },
                             /* B87 (S555): guest / customer / wholesale / vendors are looked up by handle — no delete */
                             g.protected ? h('span', { title:'Built-in group — used by TitanCart itself', style:{ fontSize:11, color:mutedColor } }, '')
                             : h('button', { onClick:function(){ deleteGroup(g); }, title:'Delete', style:{ background:'none', border:'none', color:TC.error, cursor:'pointer', fontSize:14 } }, '🗑')
+                        )
+                    );
+                })
+            ),
+            tab === 'requests' && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
+                h('div', { style:{ display:'grid', gridTemplateColumns:reqGrid, padding:S.md + 'px ' + S.xl + 'px', borderBottom:'1px solid ' + borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                    ['Customer','E-mail','Group','Requested',''].map(function(col) {
+                        return h('span', { key:col||'actions', style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
+                    })
+                ),
+                reqLoading && h(Spinner, { mutedColor:mutedColor }),
+                !reqLoading && requests.length === 0 && h(EmptyState, { mutedColor:mutedColor, icon:'✅', title:'No pending applications', sub:'Customers apply under My Account → Customer Groups to groups whose sign-up is "Apply".' }),
+                !reqLoading && requests.map(function(r, i) {
+                    return h('div', { key:r.group_id + '-' + r.customer_id,
+                        style:{ display:'grid', gridTemplateColumns:reqGrid, padding:'12px ' + S.xl + 'px', borderBottom: i < requests.length-1 ? '1px solid ' + borderColor : 'none', alignItems:'center' } },
+                        h('span', { style:{ fontSize:13, fontWeight:500, cursor:'pointer', color:TC.accent }, onClick:function(){ navigate('customers/' + r.customer_id); } }, customerDisplayName(r)),
+                        h('span', { style:{ fontSize:12, color:mutedColor, overflow:'hidden', textOverflow:'ellipsis' } }, r.email),
+                        h('span', { style:{ fontSize:13 } }, r.group_name),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, tcFmtDate(r.requested_at)),
+                        h('div', { style:{ display:'flex', gap:S.sm, justifyContent:'flex-end' } },
+                            h('button', { onClick:function(){ decide(r, 'active'); }, style:{ background:'#16A34A', color:'#fff', border:'none', borderRadius:6, padding:'5px 10px', fontSize:12, cursor:'pointer' } }, '✓ Approve'),
+                            h('button', { onClick:function(){ decide(r, 'declined'); }, style:{ background:'#DC2626', color:'#fff', border:'none', borderRadius:6, padding:'5px 10px', fontSize:12, cursor:'pointer' } }, '✕ Decline')
                         )
                     );
                 })
@@ -22279,7 +22573,7 @@
 
             !loading && methods.length > 0 && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 /* Table header */
-                h('div', { style:{ display:'grid', gridTemplateColumns:'60px 1fr 140px 120px 100px', padding:S.md+' '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                h('div', { style:{ display:'grid', gridTemplateColumns:'60px 1fr 140px 120px 100px', padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Pos'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Gateway'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Surcharge'),
@@ -23963,7 +24257,7 @@
 
             !loading && list.length > 0 && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 /* Table header */
-                h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr 100px 120px 100px', padding:S.md+' '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                h('div', { style:{ display:'grid', gridTemplateColumns:'1fr 1fr 100px 120px 100px', padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } }, // S556: '12 24px' had no unit on the first value, so the padding was dropped and the header drifted left of the rows
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Currency'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Details'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Rate'),
@@ -24014,7 +24308,7 @@
             /* Info box */
             !loading && list.length > 0 && h('div', { style:{ marginTop:S.lg, padding:S.lg, borderRadius:10, background:dark?'rgba(217,164,65,0.06)':'rgba(217,164,65,0.04)', border:'1px solid '+(dark?'rgba(217,164,65,0.15)':'rgba(217,164,65,0.12)') } },
                 h('div', { style:{ fontSize:13, fontWeight:600, color:TC.amber, marginBottom:4 } }, 'Important'),
-                h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:'1.5' } }, 'When you hide, disable, or delete a currency, make sure to update the Frontend default currency setting in Settings \u2192 Appearance.')
+                h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:'1.5' } }, 'Prices are shown and charged in the currency marked PRIMARY on this page. Set another currency as primary before hiding, disabling or deleting the current one \u2014 the primary currency cannot be disabled.') // B96 (S556): the old text named a Settings \u2192 Appearance field that does not exist
             )
         );
     }
@@ -24492,7 +24786,7 @@
 
             !loading && sections && h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 /* Column headers */
-                h('div', { style:{ display:'grid', gridTemplateColumns:'60px 1fr 160px 120px 40px', padding:S.md+' '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
+                h('div', { style:{ display:'grid', gridTemplateColumns:'60px 1fr 160px 120px 40px', padding:S.md+'px '+S.xl+'px', borderBottom:'1px solid '+borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Pos.'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Description'),
                     h('span', { style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'0.5px' } }, 'Type'),
@@ -29502,6 +29796,8 @@
             '{updated_at}':      'April 29, 2026 14:02',
             '{customer_admin_url}': 'https://store.example.com/wp-admin/#/customers/18',
             '{account_url}':     'https://store.example.com/my-account/',
+            '{group_name}':      'Wholesale',                                        // F49 (S556)
+            '{group_admin_url}': 'https://store.example.com/wp-admin/#/customer-groups/requests',
         };
 
         function previewHtml(html) {
@@ -29749,6 +30045,7 @@
                             ['{customer_name}',   'Customer name'],
                             ['{customer_first_name}', 'Customer first name'],
                             ['{customer_email}',  'Customer email'],
+                            ['{group_name}',      'Customer group (group mails)'],
                             ['{customer_phone}',  'Customer phone'],
                             ['{ip_address}',      'Customer IP (admin mails)'],
                             ['{billing_address}', 'Billing address (HTML)'],
@@ -30374,8 +30671,8 @@
         }
 
         function statusBadge(status) {
-            const colors = { queued: mutedColor, running: TC.accent, completed: TC.success, failed: TC.error };
-            const bgs    = { queued:'transparent', running: dark?'rgba(37,99,235,.1)':TC.accentBg, completed: dark?'rgba(22,163,74,.1)':TC.successBg, failed: dark?'rgba(220,38,38,.1)':TC.errorBg };
+            const colors = { queued: mutedColor, running: TC.accent, completed: TC.success, failed: TC.error, cancelled: mutedColor }; // B97 (S556)
+            const bgs    = { queued:'transparent', running: dark?'rgba(37,99,235,.1)':TC.accentBg, completed: dark?'rgba(22,163,74,.1)':TC.successBg, failed: dark?'rgba(220,38,38,.1)':TC.errorBg, cancelled: dark?'rgba(255,255,255,.05)':'#F5F5F5' };
             return h('span', { style:{ fontSize:10, fontWeight:500, padding:'2px 8px', borderRadius:4, color:colors[status]||mutedColor, background:bgs[status]||'transparent' } }, status);
         }
 
@@ -30593,7 +30890,18 @@
                         return h('div', { key:j.id, style:{ padding:`${S.md}px ${S.xl}px`, borderBottom:i<jobList.length-1?`1px solid ${borderColor}`:'none' } },
                             h('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:2 } },
                                 h('div', { style:{ fontSize:12, fontWeight:500 } }, j.type + ' #' + j.id),
-                                statusBadge(j.status)
+                                h('div', { style:{ display:'flex', alignItems:'center', gap:8 } },
+                                    statusBadge(j.status),
+                                    // B97 (S556): a queued upload nobody started, or a run whose cron event was lost, used to sit forever.
+                                    (j.status === 'queued' || j.status === 'running') && h('button', {
+                                        onClick:function(){
+                                            if (!confirm('Cancel import ' + j.type + ' #' + j.id + '? The uploaded file is discarded.')) return;
+                                            apiFetch('/import/jobs/' + j.id, { method:'DELETE' }).then(function(){
+                                                return apiFetch('/import/jobs');
+                                            }).then(function(d){ setJobList(Array.isArray(d)?d:[]); }).catch(function(e){ alert(e.message || 'Cancel failed.'); });
+                                        },
+                                        style:{ background:'none', border:'1px solid '+borderColor, borderRadius:4, color:TC.error, cursor:'pointer', fontSize:10, padding:'1px 6px' } }, 'Cancel')
+                                )
                             ),
                             h('div', { style:{ fontSize:11, color:mutedColor } }, j.filename),
                             h('div', { style:{ fontSize:11, color:mutedColor } },
@@ -32444,7 +32752,7 @@
             : route === 'reviews'      ? h(ReviewsPage,        pageProps)
             : route === 'orders'       ? h(OrdersPage,         { subId, ...pageProps })
             : route === 'customers'    ? h(CustomersPage,      { subId, ...pageProps })
-            : route === 'customer-groups' ? h(CustomerGroupsPage, pageProps)
+            : route === 'customer-groups' ? h(CustomerGroupsPage, { subId, ...pageProps }) // B33 (S556): #/customer-groups/{id} = Members
             : route === 'administrators' ? h(AdministratorsPage, pageProps)
             : route === 'vendors'      ? h(AdminVendorsPage,    { subId, ...pageProps })
             : route === 'shipping'     ? h(ShippingPage,       pageProps)

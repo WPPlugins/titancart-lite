@@ -1132,7 +1132,7 @@ class SettingsController extends WP_REST_Controller {
                     'id'     => 'passwords',
                     'title'  => 'Password Policy',
                     'fields' => [
-                        [ 'key' => 'min_password_length',        'label' => 'Minimum password length',                                    'type' => 'number',   'default' => '6' /* B88 (S555): matches the minlength=6 forms */ ],
+                        [ 'key' => 'min_password_length',        'label' => 'Minimum password length',                                    'type' => 'number',   'default' => '6', 'min' => 6, 'max' => 64, 'integer' => true, 'hint' => 'Applies to the storefront registration, account and post-order forms and to passwords set in the admin. Cannot be lower than 6.' /* B96 (S556): below 6 was accepted but never honoured */ ],
                         [ 'key' => 'password_require_mixed',     'label' => 'Password must contain both letters and numbers',              'type' => 'checkbox', 'default' => '0' ],
                         [ 'key' => 'force_admin_password_change','label' => 'Force administrators to change password on the first login',  'type' => 'checkbox', 'default' => '0',
                           'hint' => 'Only applies to admin accounts created after this is enabled. Existing admins are not prompted.' ],

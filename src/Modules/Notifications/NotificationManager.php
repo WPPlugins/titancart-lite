@@ -546,6 +546,61 @@ class NotificationManager {
 	}
 
 	/**
+	 * titancart_customer_group_requested → customer.group_requested (admin, opt-in).
+	 * F49 (S556): a customer applied to an apply-for group under My Account.
+	 */
+	public static function on_group_requested( int $customer_id, int $group_id ): void {
+		try {
+			$tokens = self::group_tokens( $customer_id, $group_id );
+			if ( empty( $tokens['customer_email'] ) ) {
+				return;
+			}
+			\TitanCart\Services\TemplateMailer::send( 'customer.group_requested', 'group_request', 'admin', \TitanCart\Modules\Orders\Mailer::get_admin_email(), $tokens );
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_group_requested failed: ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * titancart_customer_group_status_changed → account.group_approved when a
+	 * link row becomes active (an approval, or an administrator adding the
+	 * customer outright), account.group_declined when it becomes declined.
+	 * A removal is silent. B33 / F49 (S556).
+	 */
+	public static function on_group_status_changed( int $customer_id, int $group_id, ?string $old_status = null, ?string $new_status = null ): void {
+		try {
+			if ( $new_status === 'active' && $old_status !== 'active' ) {
+				$event = 'account.group_approved';
+				$slug  = 'group_activation';
+			} elseif ( $new_status === 'declined' && $old_status !== 'declined' ) {
+				$event = 'account.group_declined';
+				$slug  = 'group_declined';
+			} else {
+				return;
+			}
+			$tokens = self::group_tokens( $customer_id, $group_id );
+			if ( empty( $tokens['customer_email'] ) ) {
+				return;
+			}
+			\TitanCart\Services\TemplateMailer::send( $event, $slug, 'customer', $tokens['customer_email'], $tokens );
+		} catch ( \Throwable $e ) {
+			titancart_log( '[TitanCart Notifications] on_group_status_changed failed: ' . $e->getMessage() );
+		}
+	}
+
+	/** customer_tokens() + the group's name and the admin Requests URL. */
+	private static function group_tokens( int $customer_id, int $group_id ): array {
+		$tokens = self::customer_tokens( $customer_id );
+		if ( ! $tokens ) {
+			return [];
+		}
+		$group = ( new \TitanCart\Modules\Accounts\UsergroupRepository() )->find( $group_id );
+		$tokens['group_name']      = (string) ( $group['name'] ?? '' );
+		$tokens['group_admin_url'] = admin_url( 'admin.php?page=titancart#/customer-groups/requests' );
+		return $tokens;
+	}
+
+	/**
 	 * titancart_customer_profile_updated → account.updated (B80, S544): the
 	 * customer changed their own details under My Account (source 'customer').
 	 * An administrator's edit (source 'admin', CustomersController) is silent —

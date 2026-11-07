@@ -25,6 +25,7 @@
 namespace TitanCart\REST\Accounts;
 
 use TitanCart\Modules\Accounts\AccountManager;
+use TitanCart\Modules\Accounts\UsergroupRepository;
 use TitanCart\Extensions\GdprExtension;
 use WP_REST_Controller;
 use WP_REST_Server;
@@ -169,6 +170,109 @@ class AccountController extends WP_REST_Controller {
                 'permission_callback' => [ $this, 'is_authenticated' ],
             ],
         ] );
+
+        // ── Customer groups (F49, S556): the groups I hold + the ones I may apply for ──
+        register_rest_route( $this->namespace, '/' . $this->rest_base . '/groups', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'get_groups' ],
+                'permission_callback' => [ $this, 'is_authenticated' ],
+            ],
+        ] );
+        register_rest_route( $this->namespace, '/' . $this->rest_base . '/groups/(?P<id>\d+)/apply', [
+            [
+                'methods'             => WP_REST_Server::CREATABLE,
+                'callback'            => [ $this, 'apply_to_group' ],
+                'permission_callback' => [ $this, 'is_authenticated' ],
+            ],
+            [
+                'methods'             => WP_REST_Server::DELETABLE,
+                'callback'            => [ $this, 'withdraw_group_request' ],
+                'permission_callback' => [ $this, 'is_authenticated' ],
+            ],
+        ] );
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // CUSTOMER GROUPS (F49)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * GET /account/groups — every group the customer holds a row in (active /
+     * pending / declined) plus the apply-for groups they hold no row in yet.
+     * Managed groups (Guest, the Marketplace's Vendors) are never offered.
+     */
+    public function get_groups( WP_REST_Request $request ): WP_REST_Response {
+        $customer = $this->current_customer();
+        if ( ! $customer ) {
+            return $this->error_response( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
+        }
+        return new WP_REST_Response( $this->group_rows_for( (int) $customer['id'] ) );
+    }
+
+    /**
+     * POST /account/groups/{id}/apply — request membership of an apply-for
+     * group. A first application or a re-application after a decline writes a
+     * pending row; a pending or active row is left alone.
+     */
+    public function apply_to_group( WP_REST_Request $request ): WP_REST_Response {
+        $customer = $this->current_customer();
+        if ( ! $customer ) {
+            return $this->error_response( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
+        }
+        $group_id = (int) $request->get_param( 'id' );
+        $repo     = new UsergroupRepository();
+        $target   = null;
+        foreach ( $repo->applicable_groups() as $g ) {
+            if ( (int) $g['id'] === $group_id ) {
+                $target = $g;
+                break;
+            }
+        }
+        if ( ! $target ) {
+            return $this->error_response( 'tc_not_applicable', __( 'This customer group is not open to applications.', 'titancart-lite' ), 422 );
+        }
+        $current = $repo->link_status( (int) $customer['id'], $group_id );
+        if ( $current === 'active' ) {
+            return $this->error_response( 'tc_already_member', __( 'You are already a member of this group.', 'titancart-lite' ), 422 );
+        }
+        if ( $current === 'pending' ) {
+            return $this->error_response( 'tc_already_pending', __( 'Your application is already awaiting review.', 'titancart-lite' ), 422 );
+        }
+        $repo->set_link( (int) $customer['id'], $group_id, 'pending' );
+
+        /**
+         * A customer asked to join a customer group (F49).
+         *
+         * @param int $customer_id tc_customers.id
+         * @param int $group_id    tc_usergroups.id
+         */
+        do_action( 'titancart_customer_group_requested', (int) $customer['id'], $group_id );
+
+        return new WP_REST_Response( [ 'status' => 'pending', 'groups' => $this->group_rows_for( (int) $customer['id'] ) ] );
+    }
+
+    /**
+     * DELETE /account/groups/{id}/apply — withdraw a PENDING application.
+     * Leaving an active group is an administrator's action.
+     */
+    public function withdraw_group_request( WP_REST_Request $request ): WP_REST_Response {
+        $customer = $this->current_customer();
+        if ( ! $customer ) {
+            return $this->error_response( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
+        }
+        $group_id = (int) $request->get_param( 'id' );
+        $repo     = new UsergroupRepository();
+        if ( $repo->link_status( (int) $customer['id'], $group_id ) !== 'pending' ) {
+            return $this->error_response( 'tc_not_pending', __( 'There is no pending application for this group.', 'titancart-lite' ), 422 );
+        }
+        $repo->remove_link( (int) $customer['id'], $group_id );
+        return new WP_REST_Response( [ 'status' => 'withdrawn', 'groups' => $this->group_rows_for( (int) $customer['id'] ) ] );
+    }
+
+    /** See UsergroupRepository::storefront_rows() — shared with the My Account template. */
+    private function group_rows_for( int $customer_id ): array {
+        return ( new UsergroupRepository() )->storefront_rows( $customer_id );
     }
 
     public function get_profile( WP_REST_Request $request ): WP_REST_Response {

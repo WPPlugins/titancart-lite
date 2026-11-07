@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.74
+Stable tag: 0.2.75
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,18 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.75 =
+* New: Customers → Customer Groups — membership is administered at last. Each group has a Members list (add a customer by name or e-mail, set a row to Active / Pending / Declined, remove), the customer's own page has a Customer Groups card, and a Requests tab lists pending applications with Approve / Decline.
+* New: customer groups you apply for. Each group now has a sign-up mode — Open (offered on the registration form), Apply (the customer applies under My Account → Customer Groups and you approve or decline, with an e-mail either way) or Closed (members are added by you). Every registered customer is in the Customer group automatically, including existing ones; the Wholesale group becomes apply-for on upgrade; the Marketplace's Vendors group stays managed by the Marketplace.
+* Fixed: a shopper could pick Wholesale (or, on a marketplace store, Vendors) on the registration form and join at once.
+* Fixed: a customer who signed up with Google, Facebook or Apple skipped "Administrator must activate new accounts" and got no welcome e-mail, admin notice, sign-up bonus or webhook; they are now registered the same way as a form sign-up.
+* Fixed: an unknown product, category or brand address answered 200 to a HEAD request (crawlers and link checkers) while the page said "not found"; a product set to Hidden is reachable by direct link, like a hidden category.
+* Fixed: Settings → Import / Export — a queued or running import can be cancelled, and an import left with no progress for 24 hours is marked failed instead of sitting forever.
+* Fixed: Settings → API & Integrations — a burst of parallel calls on one key could pass the rate limit; the counter is atomic now.
+* Fixed: Settings → Security → Minimum password length below 6 was accepted but never applied; it is floored at 6, the storefront forms show the configured length, and passwords set in the admin are checked too. The Currencies page note names the primary-currency rule instead of a setting that did not exist.
+* Fixed: My Account "Total Spent" now excludes refunded orders (the same rule Revenue Reports uses); a WordPress sign-in error no longer shows "<strong>" literally.
+* Database: Migration 83 — sign-up modes on the seeded groups, the Customer-group back-fill, an atomic API rate counter, a cancelled import status, and the three customer-group e-mail templates revived under Settings → Notifications.
 
 = 0.2.74 =
 * Changed: a customer whose account is Disabled (awaiting approval, or deactivated) or Banned can no longer sign in anywhere — wp-login.php, the My Account form, the shortcode form, Google / Facebook / Apple sign-in and Application Passwords — and their open sessions end when the status is changed. Previously only the My Account form checked, and only for Disabled. Administrators are exempt.

@@ -416,7 +416,7 @@ class ImportService {
 		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
 		return $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, type, filename, total_rows, processed, errors, status, settings, created_at, completed_at
+				"SELECT id, type, filename, total_rows, processed, errors, status, settings, log, started_at, created_at, completed_at
 				   FROM {$table}
 				  ORDER BY id DESC
 				  LIMIT %d OFFSET %d",
@@ -424,6 +424,92 @@ class ImportService {
 				$offset
 			)
 		) ?: [];
+	}
+
+	/**
+	 * Cancel a queued or running import (B97). Unschedules the pending cron
+	 * batch, removes the uploaded CSV and marks the row `cancelled`. A batch
+	 * that is mid-flight finishes its current 100 rows; processJob() refuses
+	 * to pick the job up again once the status is no longer queued/running.
+	 *
+	 * @param  int    $job_id
+	 * @param  string $who     Display name of the admin cancelling (for the log).
+	 * @return array{ id: int, status: string }|\WP_Error
+	 */
+	public function cancelJob( int $job_id, string $who = '' ) {
+		global $wpdb;
+		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
+
+		$job = $this->getJob( $job_id );
+		if ( ! $job ) {
+			return new \WP_Error( 'tc_not_found', __( 'Import job not found.', 'titancart-lite' ), [ 'status' => 404 ] );
+		}
+		if ( ! in_array( $job->status, [ 'queued', 'running' ], true ) ) {
+			return new \WP_Error( 'tc_invalid_state', __( 'Only queued or running imports can be cancelled.', 'titancart-lite' ), [ 'status' => 422 ] );
+		}
+
+		// Drop every pending batch event for this job (args must match startJob()/processJob()).
+		wp_clear_scheduled_hook( 'titancart_process_import', [ $job_id ] );
+
+		// Remove the uploaded CSV the same way a completed job does.
+		$settings  = json_decode( $job->settings, true ) ?: [];
+		$file_path = $settings['file_path'] ?? '';
+		if ( $file_path && file_exists( $file_path ) ) {
+			wp_delete_file( $file_path );
+		}
+
+		$now  = current_time( 'mysql' );
+		$who  = sanitize_text_field( $who );
+		$note = sprintf( 'Cancelled by %s at %s', $who !== '' ? $who : 'admin', $now );
+		$log  = trim( (string) $job->log );
+		$log  = $log === '' ? $note : $log . "\n" . $note;
+
+		$wpdb->update(
+			$table,
+			[
+				'status'       => 'cancelled',
+				'completed_at' => $now,
+				'log'          => $log,
+			],
+			[ 'id' => $job_id ]
+		);
+
+		return [ 'id' => $job_id, 'status' => 'cancelled' ];
+	}
+
+	/**
+	 * Mark queued/running jobs that have shown no activity for N hours as
+	 * failed (B97). Runs from the hourly titancart_export_cleanup_ie cron.
+	 * "Activity" is the later of created_at and started_at — processJob()
+	 * never touches either, so a job that is genuinely still batching is
+	 * finished long before 24 h anyway (100 rows every 5 s).
+	 *
+	 * @param  int $hours
+	 * @return int Rows updated.
+	 */
+	public function failStaleJobs( int $hours = 24 ): int {
+		global $wpdb;
+		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
+		$hours = max( 1, $hours );
+		$now   = current_time( 'mysql' ); // same clock created_at/started_at are written with.
+		$note  = sprintf( 'Timed out after %d hours with no progress.', $hours );
+
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table}
+				    SET status = 'failed',
+				        completed_at = %s,
+				        log = CONCAT( COALESCE( log, '' ), %s )
+				  WHERE status IN ( 'queued', 'running' )
+				    AND GREATEST( created_at, COALESCE( started_at, created_at ) ) < DATE_SUB( %s, INTERVAL %d HOUR )",
+				$now,
+				"\n" . $note,
+				$now,
+				$hours
+			)
+		);
+
+		return (int) $updated;
 	}
 
 	// ──────────────────────────────────────────────────────────────────────────

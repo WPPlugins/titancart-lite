@@ -11,6 +11,9 @@
 
 defined( 'ABSPATH' ) || exit;
 
+// B96 (S556): the password forms read Settings → Security → Minimum password length (floor 6) instead of a hard-coded 6.
+$_tc_min_pw = max( 6, \TitanCart\Services\SettingsService::int( 'security', 'min_password_length', 6 ) );
+
 get_header();
 
 /* ── Fallback: if template data is empty, try fetching directly ──── */
@@ -366,11 +369,11 @@ $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
             <div class="tc-order-received__reg-fields">
                 <div>
                     <label class="tc-order-received__reg-label"><?php esc_html_e( 'Choose a password', 'titancart-lite' ); ?></label>
-                    <input type="password" name="tc_reg_password" required minlength="6" class="tc-order-received__reg-input">
+                    <input type="password" name="tc_reg_password" required minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" class="tc-order-received__reg-input">
                 </div>
                 <div>
                     <label class="tc-order-received__reg-label"><?php esc_html_e( 'Confirm password', 'titancart-lite' ); ?></label>
-                    <input type="password" name="tc_reg_confirm" required minlength="6" class="tc-order-received__reg-input">
+                    <input type="password" name="tc_reg_confirm" required minlength="<?php echo (int) ( $_tc_min_pw ?? 6 ); ?>" class="tc-order-received__reg-input">
                 </div>
                 <button type="submit" class="tc-btn tc-btn--primary" style="white-space:nowrap;align-self:flex-end">
                     <?php esc_html_e( 'Create Account', 'titancart-lite' ); ?>

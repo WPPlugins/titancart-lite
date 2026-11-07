@@ -122,6 +122,11 @@ class StorefrontModule {
 
         // ── Template interception ─────────────────────────────────────────────
         add_filter( 'template_include', [ self::class, 'maybe_load_template' ] );
+        // B95 (S556): an unknown product / category / brand slug is flagged 404
+        // on template_redirect — BEFORE WordPress exits a HEAD request
+        // (template-loader.php exits on HEAD before template_include runs, so
+        // the 404 set inside the data builders never reached a HEAD).
+        add_action( 'template_redirect', [ self::class, 'flag_missing_routes' ], 1 );
 
         // ── Printable invoice (standalone document, bypasses the theme) ───────
         // S267 (#7/KI-15): renders /order-invoice/{number}/ as its own complete
@@ -656,7 +661,9 @@ class StorefrontModule {
 
                     // B92-6a (S555): an unknown category slug flags the query 404
                     // inside the data builder — serve the theme's 404 template.
-                    if ( $query_var === 'tc_category' ) {
+                    // B95 (S556): products too (the "Product not found." stub in
+                    // product/single.php stays for theme overrides that call it).
+                    if ( in_array( $query_var, [ 'tc_category', 'tc_product' ], true ) ) {
                         global $wp_query;
                         if ( $wp_query instanceof \WP_Query && $wp_query->is_404 ) {
                             return get_404_template() ?: $template;
@@ -718,6 +725,55 @@ class StorefrontModule {
      * old slug 301s to the new one (which is itself re-validated as live on the
      * redirected request).
      */
+    /**
+     * B95 (S556): flag an unknown product / category / brand slug as a 404 on
+     * template_redirect (priority 1) so a HEAD request — which WordPress
+     * answers before template_include — gets the status too. Same predicates
+     * the data builders use, so a GET behaves exactly as before (the builders
+     * still flag it; this just runs earlier). A renamed slug 301s first.
+     * redirect_canonical's 404 guessing is switched off for the request so an
+     * unknown /product/foo/ is never bounced to a WordPress post named foo.
+     */
+    public static function flag_missing_routes(): void {
+        global $wpdb, $wp_query;
+        if ( ! $wp_query instanceof \WP_Query || is_admin() ) {
+            return;
+        }
+        $p       = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+        $missing = false;
+
+        $slug = (string) get_query_var( 'tc_product' );
+        if ( $slug !== '' ) {
+            $missing = ! (int) $wpdb->get_var( $wpdb->prepare(
+                "SELECT p.id FROM {$p}products p WHERE p.slug = %s AND p.status IN ('active','hidden') AND p.deleted_at IS NULL LIMIT 1",
+                $slug
+            ) );
+        } else {
+            $slug = (string) get_query_var( 'tc_category' );
+            if ( $slug !== '' ) {
+                $missing = ! (int) $wpdb->get_var( $wpdb->prepare(
+                    "SELECT c.id FROM {$p}categories c WHERE c.slug = %s AND c.status IN ('active','hidden') AND c.deleted_at IS NULL LIMIT 1",
+                    $slug
+                ) );
+            } else {
+                $slug = (string) get_query_var( 'tc_brand' );
+                if ( $slug !== '' ) {
+                    $brand   = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( sanitize_title( $slug ) );
+                    $missing = ! $brand || ( $brand['status'] ?? '' ) !== 'active';
+                }
+            }
+        }
+
+        if ( ! $missing ) {
+            return;
+        }
+        self::try_seo_redirect(); // exits on a renamed slug
+        add_filter( 'do_redirect_guess_404_permalink', '__return_false' );
+        $wp_query->set_404();
+        status_header( 404 );
+        nocache_headers();
+    }
+
     private static function try_seo_redirect(): void {
         // Output already started (some plugin echoed early) — cannot redirect
         // without a "headers already sent" warning; fall through to the 404.
@@ -1376,10 +1432,10 @@ class StorefrontModule {
                     $product_id = (int) $wpdb->get_var( $wpdb->prepare(
                         "SELECT p.id
                            FROM {$p}products p
-                           WHERE p.slug = %s AND p.status = 'active' AND p.deleted_at IS NULL
+                           WHERE p.slug = %s AND p.status IN ('active','hidden') AND p.deleted_at IS NULL
                            LIMIT 1",
                         $slug
-                    ) );
+                    ) ); // B95 (S556): hidden = reachable by direct link, just not listed (as categories since B92-6a).
                     if ( $product_id ) {
                         $product = $repo->get( $product_id, $lang );
 
@@ -2067,6 +2123,7 @@ class StorefrontModule {
                     global $wp_query;
                     $wp_query->set_404();
                     status_header( 404 );
+                    nocache_headers();
                 }
                 return [ 'product' => $product, 'lang' => $lang ];
 
@@ -2186,11 +2243,12 @@ class StorefrontModule {
                     $recent_orders = $raw_orders ?: [];
 
                     // B88-6 (S555): dashboard totals over ALL of the customer's
-                    // orders, not the recent page. Spend excludes cancelled /
-                    // failed / declined statuses (handle match on tc_order_statuses).
+                    // orders, not the recent page. B99 (S556): spend excludes
+                    // cancelled / refunded / failed — the same rule Revenue
+                    // Reports applies ('declined' was never a seeded status).
                     $agg = $wpdb->get_row( $wpdb->prepare(
                         "SELECT COUNT(*) AS cnt,
-                                COALESCE( SUM( CASE WHEN os.handle IN ('cancelled','failed','declined') THEN 0 ELSE o.total END ), 0 ) AS spent
+                                COALESCE( SUM( CASE WHEN os.handle IN ('cancelled','refunded','failed') THEN 0 ELSE o.total END ), 0 ) AS spent
                          FROM {$p}orders o
                          LEFT JOIN {$p}order_statuses os ON os.id = o.status_id
                          WHERE o.customer_id = %d AND o.deleted_at IS NULL",
@@ -2248,6 +2306,14 @@ class StorefrontModule {
 
                 // Fetch addresses.
                 $addresses = $customer ? $acct_mgr->get_addresses( (int) $customer['id'] ) : [];
+
+                // F49 (S556): the customer's groups + the apply-for groups, for the
+                // dashboard card and the Customer Groups section (three light
+                // queries; the shortcode path has no section query var, so this
+                // is not gated on $section).
+                $customer_groups = $customer
+                    ? ( new \TitanCart\Modules\Accounts\UsergroupRepository() )->storefront_rows( (int) $customer['id'] )
+                    : [];
 
                 // Fetch wishlist items (only when on wishlist section, to avoid extra queries).
                 $wishlist_data = [ 'items' => [], 'total' => 0, 'pages' => 1 ];
@@ -2308,6 +2374,7 @@ class StorefrontModule {
                     'section'         => $section,
                     'logged_in'       => true,
                     'customer'        => $customer,
+                    'customer_groups' => $customer_groups,
                     'orders'          => $recent_orders,
                     'order_detail'    => $order_detail,
                     'addresses'       => $addresses,

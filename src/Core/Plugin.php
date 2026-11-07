@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 82;
+    public const MIGRATION_LATEST = 83;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3791,7 +3791,80 @@ JS;
                 }
                 titancart_log( '[TitanCart] Migration 82: customer-group status / signup columns added; "Address line 2" label fixed (B87 / F49 / B86).' );
                 update_option( 'titancart_migration_version', 82, false );
-                // ⚠️ Adding Migration 83+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 83 (0.2.75, F49 / B33 / B96 / B97 / B98).
+            // ─────────────────────────────────────────────────────────────
+            // F49: the seeded groups get their sign-up mode — Customer stays
+            // open (it is the default every registered customer joins),
+            // Wholesale becomes apply-for (the self-serve Wholesale hole F49
+            // exists to close), Guest and the Marketplace's Vendors are closed
+            // (guests never hold a row; vendors are granted by the Marketplace
+            // when a vendor is approved). Every registered customer (a row with
+            // a WordPress user) without a Customer link gets one — Bulk Buys
+            // "Registered users" tiers match that group only (B61). Sean's
+            // calls, S556 gate §C 1–2. The three legacy group e-mail rows are
+            // revived (branded, like Migration 78) and the declined one added.
+            // B98: an atomic per-key rate counter on tc_api_keys. B97: import
+            // jobs can be cancelled. B96: a stored minimum password length
+            // below 6 was never honoured (the forms hard-code 6) — stored as 6.
+            if ( $migration_version < 83 ) {
+                global $wpdb;
+                $tc_p = $wpdb->prefix . 'tc_';
+
+                $tc_groups = $tc_p . 'usergroups';
+                $tc_link   = $tc_p . 'customer_usergroups';
+                $tc_cust   = $tc_p . 'customers';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_groups ) ) ) {
+                    $wpdb->query( "UPDATE {$tc_groups} SET signup = 'apply'  WHERE handle = 'wholesale'" );
+                    $wpdb->query( "UPDATE {$tc_groups} SET signup = 'closed' WHERE handle IN ('guest','vendors')" );
+                    $wpdb->query( "UPDATE {$tc_groups} SET signup = 'open'   WHERE handle = 'customer'" );
+                    $tc_customer_group = (int) $wpdb->get_var( "SELECT id FROM {$tc_groups} WHERE handle = 'customer' LIMIT 1" );
+                    if ( $tc_customer_group > 0 && $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_link ) ) ) {
+                        $tc_filled = $wpdb->query( $wpdb->prepare(
+                            "INSERT IGNORE INTO {$tc_link} (customer_id, group_id, status, joined_at)
+                             SELECT c.id, %d, 'active', %s
+                             FROM {$tc_cust} c
+                             WHERE c.wp_user_id IS NOT NULL AND c.wp_user_id > 0 AND c.deleted_at IS NULL",
+                            $tc_customer_group,
+                            gmdate( 'Y-m-d H:i:s' )
+                        ) );
+                        titancart_log( '[TitanCart] Migration 83: ' . (int) $tc_filled . ' registered customer(s) linked to the Customer group (F49).' );
+                    }
+                }
+
+                $tc_keys = $tc_p . 'api_keys';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_keys ) ) ) {
+                    if ( ! $wpdb->get_row( "SHOW COLUMNS FROM {$tc_keys} LIKE 'rate_window'" ) ) {
+                        $wpdb->query( "ALTER TABLE {$tc_keys} ADD COLUMN rate_window INT UNSIGNED NOT NULL DEFAULT 0 AFTER rate_limit, ADD COLUMN rate_hits INT UNSIGNED NOT NULL DEFAULT 0 AFTER rate_window" );
+                    }
+                }
+
+                $tc_jobs = $tc_p . 'import_jobs';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_jobs ) ) ) {
+                    $tc_col = $wpdb->get_row( "SHOW COLUMNS FROM {$tc_jobs} LIKE 'status'" );
+                    if ( $tc_col && strpos( (string) $tc_col->Type, 'cancelled' ) === false ) {
+                        $wpdb->query( "ALTER TABLE {$tc_jobs} MODIFY COLUMN status ENUM('queued','running','completed','failed','cancelled') NOT NULL DEFAULT 'queued'" );
+                    }
+                }
+
+                $tc_settings = $tc_p . 'settings';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_settings ) ) ) {
+                    $wpdb->query( "UPDATE {$tc_settings} SET value = '6' WHERE section = 'security' AND `key` = 'min_password_length' AND CAST(value AS UNSIGNED) < 6" );
+                }
+
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m83 = ( new \TitanCart\REST\Settings\NotificationsController() )->migrate_misc_templates();
+                    titancart_log( sprintf(
+                        '[TitanCart] Migration 83: group e-mail templates — %d replaced (untouched legacy seeds), %d inserted, %d left as they were (already current or customised).',
+                        $tc_m83['replaced'], $tc_m83['inserted'], $tc_m83['kept']
+                    ) );
+                }
+
+                titancart_log( '[TitanCart] Migration 83: group sign-up modes, Customer-group back-fill, API rate counter, import cancel, password-length floor (F49 / B33 / B96 / B97 / B98).' );
+                update_option( 'titancart_migration_version', 83, false );
+                // ⚠️ Adding Migration 84+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

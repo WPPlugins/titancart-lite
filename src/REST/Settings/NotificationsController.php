@@ -176,12 +176,17 @@ class NotificationsController {
                     [ 'id' => 'account.deactivated', 'name' => 'Account was deactivated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 1, 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when an administrator sets a customer\'s status to Disabled or Banned.' ],
                     // B80 (S544): the customer's OWN change under My Account; an administrator's edit sends nothing. Opt-in both ways.
                     [ 'id' => 'account.updated',     'name' => 'Account details were updated', 'receivers' => ['customer','admin'], 'default' => [ 'customer' => 0, 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when a customer changes their own details under My Account (not when you edit the account). Off until you switch it on.' ],
+                    // F49 (S556): customer groups you apply for — approved / declined by an administrator (Customers → Customer Groups → Requests, or the customer's editor).
+                    [ 'id' => 'account.group_approved', 'name' => 'Customer group membership activated', 'receivers' => ['customer'], 'default' => [ 'customer' => 1 ], 'from' => 'users', 'hint' => 'Sent when you approve a customer\'s application to a customer group, or add them to one.' ],
+                    [ 'id' => 'account.group_declined', 'name' => 'Customer group application declined', 'receivers' => ['customer'], 'default' => [ 'customer' => 1 ], 'from' => 'users', 'hint' => 'Sent when you decline a customer\'s application to a customer group.' ],
                 ],
             ],
             [
                 'group' => 'Customers',
                 'events' => [
                     [ 'id' => 'customer.requires_activation', 'name' => 'Account requires activation', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ], 'from' => 'users' ],
+                    // F49 (S556): opt-in like its siblings — the Requests tab shows the pending count either way.
+                    [ 'id' => 'customer.group_requested', 'name' => 'Customer group application received', 'receivers' => ['admin'], 'default' => [ 'admin' => 0 ], 'from' => 'users', 'hint' => 'Sent when a customer applies to join a customer group under My Account. Off until you switch it on; pending applications are listed under Customers → Customer Groups → Requests.' ],
                 ],
             ],
         ];
@@ -1310,7 +1315,7 @@ class NotificationsController {
      * hold the same catalogue; everything else in legacy_default_rows() moved to
      * misc_template_seeds() in B80 (branded wrapper, real tokens).
      */
-    private const ORPHAN_SLUGS = [ 'password_recovery', 'group_activation', 'group_deactivation', 'review_reply', 'promo_coupon', 'loyalty_points', 'group_request' ];
+    private const ORPHAN_SLUGS = [ 'password_recovery', 'group_deactivation', 'review_reply', 'promo_coupon', 'loyalty_points' ]; // F49 (S556): group_activation + group_request revived (branded seeds below)
 
     /**
      * Seed the whole catalogue: the order rows (B79), the rest of the mails
@@ -1697,6 +1702,42 @@ class NotificationsController {
                 $admin_footer
             ),
         ];
+        /* ── Customer groups you apply for (F49, S556) ── */
+        $rows[] = [ 'slug' => 'group_activation', 'receiver' => 'customer',
+            'name'    => 'Customer Group Activation',
+            'subject' => 'You are now in the {group_name} group',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Welcome to {group_name}' )
+                . $this->order_lead( 'Hi {customer_first_name}, your membership of the <strong>{group_name}</strong> customer group at <strong>{site_name}</strong> is active. Any pricing or offers for this group apply from your next visit.' )
+                . $this->order_btn( '{account_url}', 'Go to My Account' )
+                . $questions,
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'group_declined', 'receiver' => 'customer',
+            'name'    => 'Customer Group Application Declined',
+            'subject' => 'Your application to the {group_name} group',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Application not approved' )
+                . $this->order_lead( 'Hi {customer_first_name}, we were not able to approve your application to join the <strong>{group_name}</strong> customer group at <strong>{site_name}</strong> at this time.' )
+                . '<p style="margin:0 0 16px;font-size:14px;line-height:1.7;">You can apply again from My Account, or reply to this e-mail if you think this is a mistake.</p>'
+                . $this->order_btn( '{account_url}', 'Go to My Account' )
+                . $questions,
+                $cust_footer
+            ),
+        ];
+        $rows[] = [ 'slug' => 'group_request', 'receiver' => 'admin',
+            'name'    => 'Customer Group Request',
+            'subject' => 'Customer group application: {group_name}',
+            'body'    => $this->order_wrap(
+                $this->order_h1( 'Customer group application' )
+                . $this->order_lead( 'A customer has applied to join the <strong>{group_name}</strong> customer group on <strong>{site_name}</strong>.' )
+                . $this->facts_table( [ 'Customer' => '{customer_name}', 'E-mail' => '<a href="mailto:{customer_email}" style="color:{accent_color};">{customer_email}</a>', 'Group' => '{group_name}' ] )
+                . $this->order_btn( '{group_admin_url}', 'Review Requests' )
+                . '<p style="margin:0;font-size:13px;color:#5A6270;">Approve or decline under Customers → Customer Groups → Requests.</p>',
+                $admin_footer
+            ),
+        ];
         $rows[] = [ 'slug' => 'requires_activation', 'receiver' => 'admin',
             'name'    => 'Account Requires Activation',
             'subject' => 'Customer account requires activation',
@@ -1965,9 +2006,10 @@ class NotificationsController {
             'return_completed'         => 'return.status_completed',// B80
             'shipping_error'           => 'system.shipping_error',  // B80 (Pro — the event exists only with the carrier classes)
             'password_recovery'        => null, // WordPress core sends its own
-            'group_activation'         => null,
+            'group_activation'         => 'account.group_approved',   // F49 (S556): revived
+            'group_declined'           => 'account.group_declined',   // F49 (S556): new
             'group_deactivation'       => null,
-            'group_request'            => null,
+            'group_request'            => 'customer.group_requested', // F49 (S556): revived
             'review_reply'             => null,
             'promo_coupon'             => null,
             'loyalty_points'           => null,

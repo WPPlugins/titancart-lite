@@ -132,7 +132,7 @@ class AccountManager {
             return new \WP_Error( 'email_exists', __( 'An account with this email already exists.', 'titancart-lite' ) );
         }
 
-        $min_pw_len = SettingsService::int( 'security', 'min_password_length', 6 ); // B88 (S555): matches minlength=6 forms
+        $min_pw_len = max( 6, SettingsService::int( 'security', 'min_password_length', 6 ) ); // B96 (S556): the forms hard-code 6, so below 6 was never honoured — floor it here too
         if ( strlen( $password ) < $min_pw_len ) {
             return new \WP_Error( 'weak_password', sprintf(
                 /* translators: %d: minimum password length in characters. */
@@ -254,6 +254,26 @@ class AccountManager {
             $fields_manager->persist_section_values( (int) $customer_id, 'contact', $custom_fields );
         }
 
+        // F49 (S556): every registered customer is in the Customer group
+        // (CustomerRepository::create already did this for the row the
+        // user_register hook made; a no-op here, kept so the rule holds even
+        // when a row pre-dated the user). The group picked on the form is
+        // honoured only when it is one the form may offer — active, sign-up
+        // mode 'open', not Guest / Vendors, not a subscription-plan group — so
+        // a hand-crafted POST cannot join an apply-for or closed group
+        // (KI-163 / B87 refused only Guest). Links are written BEFORE the
+        // registered hook fires so listeners (welcome mail, rewards) see them.
+        $groups_repo = new UsergroupRepository();
+        $groups_repo->ensure_customer_group( $customer_id );
+        if ( $group_id > 0 ) {
+            foreach ( $groups_repo->signup_groups() as $open_group ) {
+                if ( (int) $open_group['id'] === $group_id ) {
+                    $groups_repo->set_link( $customer_id, $group_id, 'active' );
+                    break;
+                }
+            }
+        }
+
         /**
          * Fires after a new customer is registered.
          *
@@ -267,23 +287,6 @@ class AccountManager {
         // Store company as WP user meta (tc_customers table has no company column).
         if ( $company !== '' ) {
             update_user_meta( $wp_user_id, 'tc_company', $company );
-        }
-
-        // Assign to customer group if selected during registration.
-        if ( $group_id > 0 ) {
-            $db = titancart_db();
-            // Guest is never a sign-up choice (neither template offers it) —
-            // refuse it server-side too (KI-163 / B87, 0.2.70).
-            $exists = $db->getField(
-                "SELECT id FROM {$db->table('usergroups')} WHERE id = ?i AND status = 'active' AND handle <> 'guest' LIMIT 1",
-                $group_id
-            );
-            if ( $exists ) {
-                $db->query(
-                    "INSERT IGNORE INTO {$db->table('customer_usergroups')} (customer_id, group_id, joined_at) VALUES (?i, ?i, ?s)",
-                    $customer_id, $group_id, titancart_now_utc() // KI-24: UTC, not MySQL-tz NOW()
-                );
-            }
         }
 
         // Stamp password age for password_validity_days enforcement.
@@ -494,7 +497,7 @@ class AccountManager {
             if ( ! $wp_user || ! wp_check_password( $data['current_password'], $wp_user->user_pass, $wp_user_id ) ) {
                 return new \WP_Error( 'wrong_password', __( 'Current password is incorrect.', 'titancart-lite' ) );
             }
-            $min_pw = SettingsService::int( 'security', 'min_password_length', 6 ); // B88 (S555): matches minlength=6 forms
+            $min_pw = max( 6, SettingsService::int( 'security', 'min_password_length', 6 ) ); // B96 (S556): floor 6, see register()
             if ( strlen( $data['new_password'] ) < $min_pw ) {
                 return new \WP_Error( 'weak_password', sprintf(
                     /* translators: %d: minimum password length in characters. */
