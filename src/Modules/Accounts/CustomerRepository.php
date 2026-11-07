@@ -110,6 +110,16 @@ class CustomerRepository {
             $params[] = $like;
             $params[] = $like;
         }
+        // B88 (S555): the admin Search card's Phone and E-mail boxes are their own
+        // filters (ANDed with the name search) instead of words in one phrase.
+        if ( ! empty( $args['phone'] ) ) {
+            $where   .= ' AND phone LIKE ?s';
+            $params[] = '%' . $db->escape_like( preg_replace( '/[^0-9+]/', '', (string) $args['phone'] ) ?: $args['phone'] ) . '%';
+        }
+        if ( ! empty( $args['email'] ) ) {
+            $where   .= ' AND email LIKE ?s';
+            $params[] = '%' . $db->escape_like( $args['email'] ) . '%';
+        }
 
         $allowed_sort = [ 'created_at', 'email', 'first_name', 'last_name', 'total_orders', 'total_spent' ];
         $sort         = in_array( $args['sort'] ?? '', $allowed_sort, true ) ? $args['sort'] : 'created_at';

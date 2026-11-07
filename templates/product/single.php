@@ -622,7 +622,7 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
                       data-index="<?php echo esc_attr( $i ); ?>"
                       data-src="<?php echo esc_url( $img['url'] ); ?>">
                 <img src="<?php echo esc_url( $img['thumbnail'] ?: $img['thumb'] ); ?>"
-                     alt="<?php echo esc_attr( $img['alt_text'] ?? $name ); ?>" loading="lazy" />
+                     alt="<?php echo esc_attr( $img['alt_text'] ?: $name ); ?>" loading="lazy" />
               </button>
             <?php endforeach; ?>
             <?php if ( ! $show_videos_before ) : ?>
@@ -652,7 +652,7 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
           ?>
           <?php if ( ! empty( $images ) ) : ?>
             <img id="tc-pdp-main-img" src="<?php echo esc_url( $images[0]['url'] ); ?>"
-                 alt="<?php echo esc_attr( $images[0]['alt_text'] ?? $name ); ?>" class="tc-pdp__main-img" />
+                 alt="<?php echo esc_attr( $images[0]['alt_text'] ?: $name ); ?>" class="tc-pdp__main-img" />
           <?php elseif ( $has_videos && $video_thumbs[0]['thumb'] ) : ?>
             <img id="tc-pdp-main-img" src="<?php echo esc_url( $video_thumbs[0]['thumb'] ); ?>"
                  alt="Video thumbnail" class="tc-pdp__main-img" style="cursor:pointer" data-video-embed="<?php echo esc_url( $video_thumbs[0]['embed'] ); ?>" />

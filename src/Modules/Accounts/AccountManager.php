@@ -132,7 +132,7 @@ class AccountManager {
             return new \WP_Error( 'email_exists', __( 'An account with this email already exists.', 'titancart-lite' ) );
         }
 
-        $min_pw_len = SettingsService::int( 'security', 'min_password_length', 5 );
+        $min_pw_len = SettingsService::int( 'security', 'min_password_length', 6 ); // B88 (S555): matches minlength=6 forms
         if ( strlen( $password ) < $min_pw_len ) {
             return new \WP_Error( 'weak_password', sprintf(
                 /* translators: %d: minimum password length in characters. */
@@ -494,7 +494,7 @@ class AccountManager {
             if ( ! $wp_user || ! wp_check_password( $data['current_password'], $wp_user->user_pass, $wp_user_id ) ) {
                 return new \WP_Error( 'wrong_password', __( 'Current password is incorrect.', 'titancart-lite' ) );
             }
-            $min_pw = SettingsService::int( 'security', 'min_password_length', 5 );
+            $min_pw = SettingsService::int( 'security', 'min_password_length', 6 ); // B88 (S555): matches minlength=6 forms
             if ( strlen( $data['new_password'] ) < $min_pw ) {
                 return new \WP_Error( 'weak_password', sprintf(
                     /* translators: %d: minimum password length in characters. */

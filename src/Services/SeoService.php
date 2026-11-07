@@ -261,6 +261,11 @@ class SeoService {
         if ( ! self::is_tc_page() || is_404() ) {
             return; // a 404'd brand slug (0.2.44) is a TitanCart query var with no page behind it
         }
+        // Settings → SEO → "Canonical URLs" (B93): 'no' switches the tag off;
+        // a missing row is 'yes'. A dedicated SEO plugin owns canonicals when present.
+        if ( SettingsService::get( 'seo', 'canonical_urls', 'yes' ) === 'no' || self::seo_plugin_active() ) {
+            return;
+        }
 
         $url = self::get_current_canonical();
         if ( $url ) {
@@ -285,15 +290,13 @@ class SeoService {
         }
 
         // Defer to dedicated SEO plugins if any are active.
-        if ( defined( 'WPSEO_VERSION' )
-            || defined( 'RANK_MATH_VERSION' )
-            || defined( 'SEOPRESS_VERSION' )
-            || defined( 'AIOSEO_VERSION' ) ) {
+        if ( self::seo_plugin_active() ) {
             return;
         }
 
         global $wpdb;
-        $p = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+        $p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+        $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
 
         $title        = '';
         $description  = '';
@@ -307,18 +310,35 @@ class SeoService {
             $row = $wpdb->get_row( $wpdb->prepare(
                 "SELECT p.id, t.name, t.short_desc, t.description, t.meta_title, t.meta_desc
                  FROM {$p}products p
-                 LEFT JOIN {$p}product_translations t ON t.product_id = p.id AND t.language_code = 'en'
+                 LEFT JOIN {$p}product_translations t ON t.product_id = p.id AND t.language_code = %s
                  WHERE p.slug = %s AND p.deleted_at IS NULL
                  LIMIT 1",
+                $lang,
                 sanitize_text_field( $slug )
             ) );
             if ( ! $row ) {
                 return;
             }
             $title       = $row->meta_title ?: ( $row->name ?: '' );
-            $description = $row->meta_desc
-                ?: ( $row->short_desc
-                    ?: self::trim_for_meta( wp_strip_all_tags( (string) $row->description ) ) );
+            $short_plain = self::trim_for_meta( wp_strip_all_tags( (string) $row->short_desc ) );
+            // No meta description on the product → Settings → SEO → "Default meta
+            // description" template (B93); a blank render falls through to the
+            // short description / trimmed description chain as before.
+            $description = (string) $row->meta_desc;
+            if ( $description === '' ) {
+                $description = self::render_template(
+                    SettingsService::get( 'seo', 'default_meta_desc', '{short_description}' ),
+                    [
+                        'product_name'      => (string) $row->name,
+                        'site_name'         => (string) get_bloginfo( 'name' ),
+                        'short_description' => $short_plain,
+                    ]
+                );
+            }
+            if ( $description === '' ) {
+                $description = $row->short_desc
+                    ?: self::trim_for_meta( wp_strip_all_tags( (string) $row->description ) );
+            }
             $og_type     = 'product';
 
             // Load main image + its saved alt_text in one query.
@@ -338,9 +358,10 @@ class SeoService {
             $row = $wpdb->get_row( $wpdb->prepare(
                 "SELECT c.id, t.name, t.description, t.meta_title, t.meta_desc
                  FROM {$p}categories c
-                 LEFT JOIN {$p}category_translations t ON t.category_id = c.id AND t.language_code = 'en'
+                 LEFT JOIN {$p}category_translations t ON t.category_id = c.id AND t.language_code = %s
                  WHERE c.slug = %s AND c.deleted_at IS NULL
                  LIMIT 1",
+                $lang,
                 sanitize_text_field( $slug )
             ) );
             if ( ! $row ) {
@@ -462,6 +483,143 @@ class SeoService {
             return rtrim( substr( $text, 0, $max - 1 ), " \t\n\r\0\x0B.,;:!?-" ) . '…';
         }
         return $text;
+    }
+
+    /**
+     * True when a dedicated SEO plugin (Yoast, Rank Math, SEOPress, AIOSEO) is
+     * active. TitanCart steps aside from meta tags, canonical, document title
+     * and Product JSON-LD so the two never emit conflicting tags (B93).
+     */
+    public static function seo_plugin_active(): bool {
+        return defined( 'WPSEO_VERSION' )
+            || defined( 'RANK_MATH_VERSION' )
+            || defined( 'SEOPRESS_VERSION' )
+            || defined( 'AIOSEO_VERSION' );
+    }
+
+    /**
+     * Render a Settings → SEO default meta template (B93).
+     *
+     * Tokens: {product_name} {site_name} {short_description} {category_name};
+     * a token with no value in $ctx renders as ''. Double spaces collapse and
+     * stray separators left by an empty token (' | ', ' - ', ' – ', ':') are
+     * trimmed from both ends and de-duplicated in the middle, so
+     * '{product_name} | {site_name}' with an empty site name is just the name.
+     */
+    public static function render_template( string $tpl, array $ctx ): string {
+        $tokens = [ 'product_name', 'site_name', 'short_description', 'category_name' ];
+        $out    = $tpl;
+        foreach ( $tokens as $token ) {
+            $out = str_replace( '{' . $token . '}', trim( (string) ( $ctx[ $token ] ?? '' ) ), $out );
+        }
+        $out = preg_replace( '/\s+/u', ' ', $out );
+        // Two separators with nothing between them (an empty token) → keep the first one.
+        $out = preg_replace( '/\s*([|\-–—:·])\s*(?:[|\-–—:·]\s*)+/u', ' $1 ', $out );
+        $out = preg_replace( '/^[\s|\-–—:·]+|[\s|\-–—:·]+$/u', '', $out );
+        return trim( (string) $out );
+    }
+
+    /**
+     * Should the current request carry `noindex, follow`? (B93)
+     *
+     * Pure: takes the resolved query vars and GET parameters so it can be read
+     * (and unit-tested) without WordPress. Always true on the cart, checkout,
+     * order-received, account (any section) and search routes, and on any
+     * listing carrying a search term (`s` / `q`). With $noindex_filter_pages,
+     * also true on the shop / category / tag / brand listings when a filter
+     * or sort parameter is present — pagination (`tc_page`) alone stays
+     * indexable.
+     *
+     * @param array<string,mixed> $query_vars           Resolved TitanCart query vars (tc_* → value).
+     * @param array<string,mixed> $get                  Request GET parameters.
+     * @param bool                $noindex_filter_pages Settings → SEO → "Noindex filter pages".
+     */
+    public static function should_noindex( array $query_vars, array $get, bool $noindex_filter_pages ): bool {
+        foreach ( [ 'tc_cart', 'tc_checkout', 'tc_order_received', 'tc_account', 'tc_search' ] as $var ) {
+            if ( ! empty( $query_vars[ $var ] ) ) {
+                return true;
+            }
+        }
+
+        $is_listing = false;
+        foreach ( [ 'tc_shop', 'tc_category', 'tc_tag', 'tc_brand' ] as $var ) {
+            if ( ! empty( $query_vars[ $var ] ) ) {
+                $is_listing = true;
+                break;
+            }
+        }
+        if ( ! $is_listing ) {
+            return false;
+        }
+
+        if ( isset( $get['s'] ) || isset( $get['q'] ) ) {
+            return true; // a search result set, whichever route rendered it
+        }
+        if ( ! $noindex_filter_pages ) {
+            return false;
+        }
+        foreach ( [ 'price_range', 'sort', 'min_rating', 'updated_within', 'vendor', 'filter', 'view' ] as $param ) {
+            if ( isset( $get[ $param ] ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * `wp_robots` filter: apply should_noindex() to the current request.
+     * Hooked by StorefrontModule beside output_canonical() (gated on the SEO
+     * extension there). A dedicated SEO plugin owns robots directives itself.
+     *
+     * @param array<string,bool|string> $robots
+     * @return array<string,bool|string>
+     */
+    public static function robots_noindex( array $robots ): array {
+        if ( self::seo_plugin_active() ) {
+            return $robots;
+        }
+        $vars = [];
+        foreach ( [ 'tc_cart', 'tc_checkout', 'tc_order_received', 'tc_account', 'tc_search',
+                    'tc_shop', 'tc_category', 'tc_tag', 'tc_brand' ] as $var ) {
+            $vars[ $var ] = get_query_var( $var );
+        }
+        $noindex_filters = SettingsService::get( 'seo', 'noindex_filter_pages', 'yes' ) !== 'no';
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only: which filter keys are present decides indexability.
+        if ( self::should_noindex( $vars, $_GET, $noindex_filters ) ) {
+            $robots['noindex'] = true;
+            $robots['follow']  = true;
+            unset( $robots['index'] );
+        }
+        return $robots;
+    }
+
+    /**
+     * `robots_txt` filter (priority 9): serve the Storefront → SEO → robots.txt
+     * text as the whole body when one is saved (B93). Runs before the sitemap
+     * extension's advertise_sitemap() (priority 10), which still appends its
+     * Sitemap: line when the text does not already carry it. A saved line
+     * pointing at the old wrong default, /sitemap.xml, is dropped — TitanCart
+     * never served a sitemap there. When WordPress is set to discourage
+     * search engines ($public false) its Disallow-all body wins.
+     *
+     * @param string   $output robots.txt assembled so far.
+     * @param bool|int $public Whether the site is search-engine visible.
+     */
+    public static function robots_txt( string $output, $public ): string {
+        if ( ! $public ) {
+            return $output;
+        }
+        $saved = trim( SettingsService::get( 'seo', 'robots_txt', '' ) );
+        if ( $saved === '' ) {
+            return $output;
+        }
+        $wrong = 'Sitemap: ' . home_url( '/sitemap.xml' );
+        $lines = array_filter(
+            preg_split( '/\r\n|\r|\n/', $saved ),
+            static fn( string $line ): bool => trim( $line ) !== $wrong
+        );
+        $body = trim( implode( "\n", $lines ) );
+        return $body === '' ? $output : $body . "\n";
     }
 
     /* ──────────────────────────────────────────────────────────────────────────
@@ -676,10 +834,10 @@ class SeoService {
             return home_url( "/{$prod_pfx}/{$slug}/" );
         }
         if ( $category = get_query_var( 'tc_category' ) ) {
-            $parent = get_query_var( 'tc_parent_category' );
-            return $parent
-                ? home_url( "/{$cat_pfx}/{$parent}/{$category}/" )
-                : home_url( "/{$cat_pfx}/{$category}/" );
+            // Always the flat form (B93): every URL builder emits /{prefix}/{slug}/
+            // and the nested /{prefix}/{parent}/{child}/ request 301s there
+            // (StorefrontModule category route), so this is the one true URL.
+            return home_url( "/{$cat_pfx}/{$category}/" );
         }
         if ( get_query_var( 'tc_shop' ) ) {
             return home_url( "/{$cat_pfx}/" );

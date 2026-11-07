@@ -202,7 +202,7 @@ class PageRegistry {
 			[
 				'key'         => 'account',
 				'title'       => 'My Account',
-				'slug'        => 'account',
+				'slug'        => 'my-account', // B92-5 (S555): matches the /my-account/ rewrite.
 				'shortcode'   => '[titancart_account]',
 				'option'      => '',
 				'owner'       => 'core',
@@ -213,7 +213,7 @@ class PageRegistry {
 			[
 				'key'         => 'wishlist',
 				'title'       => 'Wishlist',
-				'slug'        => 'wishlist',
+				'slug'        => 'my-account/wishlist', // B92-5 (S555): wishlist is an account section.
 				'shortcode'   => '[titancart_wishlist]',
 				'option'      => '',
 				'owner'       => 'core',
@@ -318,8 +318,10 @@ class PageRegistry {
 			$title = $fallback_title;
 		}
 
+		// B92-5 (S555): a rewrite (virtual) page may sit under a path
+		// ('my-account/wishlist'); sanitize per segment so the slash survives.
 		$slug = isset( $descriptor['slug'] ) && '' !== $descriptor['slug']
-			? sanitize_title( (string) $descriptor['slug'] )
+			? implode( '/', array_filter( array_map( 'sanitize_title', explode( '/', (string) $descriptor['slug'] ) ), 'strlen' ) )
 			: ( '' !== $key ? sanitize_title( $key ) : '' );
 
 		$label = isset( $descriptor['label'] ) && '' !== trim( (string) $descriptor['label'] )

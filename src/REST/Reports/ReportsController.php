@@ -11,6 +11,7 @@ namespace TitanCart\REST\Reports;
 
 use TitanCart\Modules\Reports\ReportService;
 use TitanCart\Services\SettingsService;
+use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -28,7 +29,9 @@ class ReportsController {
 			'methods'             => 'GET',
 			'callback'            => [ $this, 'getDashboard' ],
 			'permission_callback' => [ $this, 'adminOnly_basic' ],
-			'args'                => $this->periodArgs(),
+			'args'                => array_merge( $this->periodArgs(), [
+				'granularity' => [ 'type' => 'string', 'default' => 'day', 'enum' => [ 'day', 'week', 'month' ] ],
+			] ),
 		] );
 
 	}
@@ -41,9 +44,13 @@ class ReportsController {
 		$period    = $req->get_param( 'period' )    ?? 'this_month';
 		$date_from = $req->get_param( 'date_from' ) ?? null;
 		$date_to   = $req->get_param( 'date_to' )   ?? null;
+		// B90 (S554): the SPA has always sent granularity; it was ignored here, so
+		// the overview chart was day-bucketed whatever the picker said.
+		$gran      = $req->get_param( 'granularity' ) ?? 'day';
+		$gran      = in_array( $gran, [ 'day', 'week', 'month' ], true ) ? $gran : 'day';
 
-		// ── 60-second transient cache per period to avoid hammering DB ──
-		$cache_key = 'titancart_dash_' . md5( $period . $date_from . $date_to );
+		// ── 60-second transient cache per period + granularity to avoid hammering DB ──
+		$cache_key = 'titancart_dash_' . md5( $period . $date_from . $date_to . '|' . $gran );
 		$cached    = get_transient( $cache_key );
 		if ( false !== $cached && is_array( $cached ) ) {
 			return new \WP_REST_Response( $cached );
@@ -54,7 +61,7 @@ class ReportsController {
 		$to       = substr( $range['to'], 0, 10 );
 
 		$stats    = $this->reports->getDashboardStats( $period, $date_from, $date_to );
-		$chart    = $this->reports->getSalesChart( $from, $to );
+		$chart    = $this->reports->getSalesChart( $from, $to, $gran );
 		$top      = $this->reports->getTopProducts( $from, $to, 5 );
 		$recent   = $this->reports->getRecentOrders( 10 );
 		$stock    = $this->reports->getLowStockProducts( SettingsService::int( 'general', 'catalog_low_stock_threshold', 0 ) );

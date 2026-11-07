@@ -108,7 +108,7 @@
     }
 
     /* ── Admin per-page from Settings → Appearance → Admin settings ── */
-    var TC_PER_PAGE = Number(Config.adminPerPage) || 20;
+    var TC_PER_PAGE = Number(Config.adminPerPage) || 50; // B89 (S555): PHP always injects it (fallback 50); 20 was unreachable and wrong
 
     /* ── Date/time formatters driven by Settings → Appearance → Common ── */
     var _tcDateFmt = Config.dateFormat || 'mdy';
@@ -6611,20 +6611,8 @@
                                         borderRadius:'8px 0 0 8px', color:mutedColor,
                                         whiteSpace:'nowrap', userSelect:'none',
                                     } },
-                                        (function() {
-                                            // Build prefix from primary category chain
-                                            if (!form.category_ids.length) return '/';
-                                            const primary = form.category_ids[0];
-                                            const cat = cats.find(function(c){ return Number(c.category_id||c.id) === primary; });
-                                            if (!cat) return '/';
-                                            // Walk up the breadcrumb slugs if available
-                                            const parts = [];
-                                            if (cat.breadcrumb && cat.breadcrumb.length) {
-                                                cat.breadcrumb.forEach(function(b) { if (b.slug) parts.push(b.slug); });
-                                            }
-                                            if (cat.slug) parts.push(cat.slug);
-                                            return '/' + parts.join('/') + '/';
-                                        })()
+                                        // B93 (S554): product URLs are /product/{slug}/ (Storefront → SEO → URL Patterns), never the category path.
+                                        '/' + ((Config.seoProductPrefix || 'product').replace(/^\/+|\/+$/g, '')) + '/'
                                     ),
                                     h('input', { value:form.slug, onChange:e=>sf('slug',e.target.value),
                                         placeholder:'product-url-slug',
@@ -6662,12 +6650,13 @@
                                 form.meta_title || form.name || 'Product name'
                             ),
                             h('div', { style:{ fontSize:13, color:'#006621', marginBottom:2 } },
-                                (typeof window !== 'undefined' ? window.location.origin : 'https://your-site.com') +
-                                (form.slug ? '/' + form.slug + '/' : '/')
+                                (Config.siteUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://your-site.com')) +
+                                '/' + ((Config.seoProductPrefix || 'product').replace(/^\/+|\/+$/g, '')) + '/' +
+                                (form.slug ? form.slug + '/' : '')
                             ),
                             h('div', { style:{ fontSize:13, color: dark ? '#8ab4f8' : '#4d5156' } },
                                 [
-                                    form.price ? '$' + parseFloat(form.price||0).toFixed(2) : null,
+                                    form.price ? (Config.currency_symbol || '$') + parseFloat(form.price||0).toFixed(2) : null,
                                     form.amount > 0 || form.amount === '' ? 'In stock' : 'Out of stock',
                                 ].filter(Boolean).join(' - ')
                             )
@@ -12449,8 +12438,10 @@
         function load() {
             setLoading(true);
             var q = new URLSearchParams({ page:page, per_page:TC_PER_PAGE });
-            var s = [search, phone, email].filter(Boolean).join(' ');
-            if (s) q.set('search', s);
+            // B88 (S555): three separate filters (name / phone / e-mail), ANDed server-side.
+            if (search) q.set('search', search);
+            if (phone) q.set('phone', phone);
+            if (email) q.set('email', email);
             if (status) q.set('status', status);
             apiFetch('/customers?' + q.toString()).then(function(d) {
                 var rows = d.customers || [];
@@ -12503,7 +12494,7 @@
                             h('span', { style:{ fontSize:12, color:mutedColor } }, c.email || '—'),
                             h('span', { style:{ fontSize:12, color:mutedColor } }, c.phone || '—'),
                             h('span', { style:{ fontSize:12, fontWeight:500 } }, c.total_orders || 0),
-                            h('span', { style:{ fontSize:12, fontWeight:500 } }, c.total_spent != null ? '$' + parseFloat(c.total_spent).toFixed(2) : '$0.00'),
+                            h('span', { style:{ fontSize:12, fontWeight:500 } }, tcFmtMoney(c.total_spent != null ? parseFloat(c.total_spent) : 0)),
                             h('span', { style:{ fontSize:11, color:mutedColor } }, tcFmtDate(c.created_at)),
                             statusBadge(c.status)
                         );
@@ -12602,7 +12593,7 @@
             if (form.password && form.password !== form.confirm_password) { setErr('Passwords do not match.'); return; }
             setSaving(true);
             var body = { email:form.email, first_name:form.first_name, last_name:form.last_name, phone:form.phone,
-                status:form.status, tax_exempt:form.tax_exempt, language:form.language, notes:form.notes, date_of_birth:form.date_of_birth };
+                status:form.status, notes:form.notes, date_of_birth:form.date_of_birth }; // B88 (S555): Tax exempt / Language dropped until built
             if (form.password) body.password = form.password;
             if (form.address.address_1) body.address = form.address;
             // Pack custom field values as { <field_id>: value, ... } for contact section.
@@ -12695,17 +12686,8 @@
                                         );
                                     })
                                 )
-                            ),
-                            h('div', null,
-                                h('label', { style:labelSty }, 'Language'),
-                                h('select', { value:form.language, onChange:function(e){ setField('language', e.target.value); }, style:fs },
-                                    h('option', { value:'en' }, 'English')
-                                )
                             )
-                        ),
-                        h('label', { style:{ display:'flex', alignItems:'center', gap:8, fontSize:13, cursor:'pointer' } },
-                            h('input', { type:'checkbox', checked:form.tax_exempt, onChange:function(e){ setField('tax_exempt', e.target.checked); } }),
-                            'Tax exempt'
+                            /* B88 (S555): Language (one option) and Tax exempt (never saved) removed until built */
                         )
                     ),
                     /* Contact info */
@@ -12836,7 +12818,7 @@
             !isNew && h(Card, { cardBg:cardBg, borderColor:'#FCA5A5', dark:dark, style:{ marginTop:S.lg, background:dark ? 'rgba(220,38,38,0.06)' : '#FEF2F2' } },
                 h('h3', { style:{ fontSize:14, fontWeight:600, color:'#DC2626', marginBottom:S.sm } }, 'Delete this customer'),
                 h('p', { style:{ fontSize:12, color:mutedColor, marginBottom:S.md, lineHeight:1.5 } },
-                    'Permanently removes the customer record, addresses, custom field values, wishlist, cart, and the associated WordPress user account. Order history is preserved with anonymized references. This cannot be undone.'
+                    'Permanently removes the customer record, addresses, custom field values, wishlist, cart, group memberships and the associated WordPress user account. Orders are kept; the personal details on them are anonymised once the GDPR retention period has passed. This cannot be undone.'
                 ),
                 h(Btn, { variant:'danger', onClick:doDelete, disabled:deleting }, deleting ? 'Deleting…' : 'Delete Customer')
             )
@@ -12854,14 +12836,16 @@
         var _nm = useState(''),      name = _nm[0],      setName = _nm[1];
         var _st = useState('active'),gStatus = _st[0],   setGStatus = _st[1];
         var _sv = useState(false),   saving = _sv[0],    setSaving = _sv[1];
+        var _er = useState(''),      pageErr = _er[0],   setPageErr = _er[1]; // B87 (S555): server errors were swallowed
         var fs = fieldSty(dark, borderColor);
         var labelSty = { fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs, color:mutedColor };
+        function showErr(e) { setPageErr((e && e.message) ? e.message : 'The request failed.'); }
 
         function load() {
             setLoading(true);
             apiFetch('/customer-groups').then(function(d) {
                 setGroups(Array.isArray(d) ? d : []); setLoading(false);
-            }).catch(function(){ setLoading(false); });
+            }).catch(function(e){ setLoading(false); showErr(e); });
         }
         useEffect(load, []);
 
@@ -12871,21 +12855,23 @@
 
         function saveGroup() {
             if (!name.trim()) return;
-            setSaving(true);
+            setSaving(true); setPageErr('');
             var req = editing
                 ? apiFetch('/customer-groups/' + editing.id, { method:'PUT', body:{ name:name, status:gStatus } })
                 : apiFetch('/customer-groups', { method:'POST', body:{ name:name, status:gStatus } });
-            req.then(function(){ setSaving(false); closeForm(); load(); }).catch(function(){ setSaving(false); });
+            req.then(function(){ setSaving(false); closeForm(); load(); }).catch(function(e){ setSaving(false); showErr(e); });
         }
 
         function deleteGroup(g) {
             if (!confirm('Delete group "' + g.name + '"?')) return;
-            apiFetch('/customer-groups/' + g.id, { method:'DELETE' }).then(load);
+            setPageErr('');
+            apiFetch('/customer-groups/' + g.id, { method:'DELETE' }).then(load).catch(showErr);
         }
 
         function toggleStatus(g) {
             var newSt = g.status === 'active' ? 'disabled' : 'active';
-            apiFetch('/customer-groups/' + g.id, { method:'PUT', body:{ status:newSt } }).then(load);
+            setPageErr('');
+            apiFetch('/customer-groups/' + g.id, { method:'PUT', body:{ status:newSt } }).then(load).catch(showErr);
         }
 
         function statusBadge(st) {
@@ -12925,24 +12911,27 @@
                     )
                 )
             ),
+            pageErr && h('div', { style:{ marginBottom:S.md, padding:'10px 14px', borderRadius:8, background:dark?'rgba(220,38,38,0.12)':'#FEF2F2', border:'1px solid #FCA5A5', color:'#DC2626', fontSize:13 } }, pageErr),
             h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, pad:0 },
                 h('div', { style:{ display:'grid', gridTemplateColumns:colGrid, padding:S.md + 'px ' + S.xl + 'px', borderBottom:'1px solid ' + borderColor, background:tableHeaderBg, boxShadow:tableHeaderShadow } },
-                    ['Customer Group','Type','Status',''].map(function(col) {
+                    ['Customer Group','Members','Status',''].map(function(col) {
                         return h('span', { key:col||'actions', style:{ fontSize:10, fontWeight:500, color:mutedColor, textTransform:'uppercase', letterSpacing:'.5px' } }, col);
                     })
                 ),
                 loading && h(Spinner, { mutedColor:mutedColor }),
-                !loading && groups.length === 0 && h(EmptyState, { mutedColor:mutedColor, icon:'👥', title:'No customer groups', sub:'Create groups to offer special pricing or access.' }),
+                !loading && groups.length === 0 && h(EmptyState, { mutedColor:mutedColor, icon:'👥', title:'No customer groups', sub:'Create groups to offer special pricing.' }),
                 !loading && groups.map(function(g, i) {
                     return h('div', { key:g.id,
                         style:{ display:'grid', gridTemplateColumns:colGrid, padding:'12px ' + S.xl + 'px', borderBottom: i < groups.length-1 ? '1px solid ' + borderColor : 'none', alignItems:'center' },
                         onMouseEnter:function(e){ e.currentTarget.style.background = dark ? 'rgba(255,255,255,.02)' : '#F9FAFB'; },
                         onMouseLeave:function(e){ e.currentTarget.style.background = 'transparent'; } },
                         h('span', { style:{ fontSize:13, fontWeight:500, cursor:'pointer' }, onClick:function(){ openEdit(g); } }, g.name),
-                        h('span', { style:{ fontSize:12, color:mutedColor } }, g.type || 'Customer'),
+                        h('span', { style:{ fontSize:12, color:mutedColor } }, (g.member_count != null ? g.member_count : 0) + (g.protected ? ' · built-in' : '')),
                         h('span', { onClick:function(){ toggleStatus(g); }, style:{ cursor:'pointer' } }, statusBadge(g.status)),
                         h('div', { style:{ textAlign:'right' } },
-                            h('button', { onClick:function(){ deleteGroup(g); }, title:'Delete', style:{ background:'none', border:'none', color:TC.error, cursor:'pointer', fontSize:14 } }, '🗑')
+                            /* B87 (S555): guest / customer / wholesale / vendors are looked up by handle — no delete */
+                            g.protected ? h('span', { title:'Built-in group — used by TitanCart itself', style:{ fontSize:11, color:mutedColor } }, '')
+                            : h('button', { onClick:function(){ deleteGroup(g); }, title:'Delete', style:{ background:'none', border:'none', color:TC.error, cursor:'pointer', fontSize:14 } }, '🗑')
                         )
                     );
                 })
@@ -13021,17 +13010,7 @@
                             h('input', { type:'password', value:form.confirm_password, onChange:function(e){ setField('confirm_password', e.target.value); }, style:fs })
                         )
                     ),
-                    h('div', { style:{ marginBottom:S.md } },
-                        h('label', { style:labelSty }, 'Status'),
-                        h('div', { style:{ display:'flex', gap:S.lg, marginTop:4 } },
-                            ['active','disabled'].map(function(s) {
-                                return h('label', { key:s, style:{ display:'flex', alignItems:'center', gap:6, fontSize:13, cursor:'pointer' } },
-                                    h('input', { type:'radio', name:'admin_status', value:s, checked:form.status===s, onChange:function(){ setField('status',s); } }),
-                                    s.charAt(0).toUpperCase() + s.slice(1)
-                                );
-                            })
-                        )
-                    ),
+                    /* B88 (S555): the Status radio was never sent — removed; disable an administrator by changing the role */
                     h('div', { style:{ marginBottom:S.md } },
                         h('label', { style:labelSty }, 'Role'),
                         h('select', { value:form.role, onChange:function(e){ setField('role', e.target.value); }, style:fs },
@@ -15093,8 +15072,7 @@
                         h('h3', { style:{ fontSize:14, fontWeight:600, marginBottom:S.lg } }, 'General'),
                         [
                             { key:'canonical_urls', label:'Canonical URLs', desc:'Add canonical URL tags to prevent duplicate content' },
-                            { key:'trailing_slash', label:'Trailing slash', desc:'Add trailing slash to all URLs' },
-                            { key:'noindex_filter_pages', label:'Noindex filter pages', desc:'Prevent search engines from indexing filtered/sorted pages' },
+                            { key:'noindex_filter_pages', label:'Noindex filter pages', desc:'Prevent search engines from indexing filtered/sorted pages (cart, checkout, account and search are always noindex)' },
                         ].map(function(opt) {
                             return h('div', { key:opt.key, style:{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:S.sm+'px 0', borderBottom:'1px solid '+borderColor } },
                                 h('div', null,
@@ -15108,7 +15086,9 @@
                                                 left: settings[opt.key]==='yes' ? 23 : 3, transition:'left .2s', boxShadow:'0 1px 3px rgba(0,0,0,.2)' } })
                                 )
                             );
-                        })
+                        }),
+                        // B93 (S554): the "Trailing slash" toggle was saved but read by nothing — WordPress already enforces the permalink structure's slash on every TitanCart URL.
+                        h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.sm } }, 'Trailing slashes follow WordPress Settings → Permalinks.')
                     )
                 ),
 
@@ -15126,7 +15106,7 @@
                             h('label', { style:labelSty }, 'Default meta description'),
                             h('input', { value:settings.default_meta_desc||'', onChange:function(e){ updS('default_meta_desc',e.target.value); },
                                 style:Object.assign({},fs,{ width:'100%' }) }),
-                            h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Variables: {short_description}, {product_name}, {price}')
+                            h('p', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } }, 'Variables: {short_description}, {product_name}, {category_name}, {site_name}')
                         )
                     )
                 ),
@@ -15448,7 +15428,7 @@
             }).catch(function(){ setSettings({}); setLoading(false); });
         }, []);
 
-        var sitemapUrl = window.location.origin + '/sitemap-titancart.xml';
+        var sitemapUrl = (Config.siteUrl || window.location.origin) + '/sitemap-titancart.xml';
 
         if (loading) return h(PageWrap, { title:'Sitemap', mutedColor }, h(Spinner, { mutedColor }));
 
@@ -20345,7 +20325,7 @@
             var [search, setSearch] = useState('');
             var [page, setPage] = useState(1);
             var [tokenMissingCount, setTokenMissingCount] = useState(0); // S506 (B30)
-            var PER = TC_PER_PAGE || 20;
+            var PER = TC_PER_PAGE || 50;
 
             function load() {
                 setLoading(true);
@@ -23971,6 +23951,9 @@
                 ),
                 h(Btn, { variant:'primary', onClick:openNew, mutedColor:mutedColor, borderColor:borderColor }, '+ Add Currency')
             ),
+            /* B89 (S555): honest about scope — rates are stored, not applied */
+            h('p', { style:{ fontSize:12, color:mutedColor, marginBottom:S.lg, lineHeight:1.5 } },
+                'Prices are shown and charged in the primary currency. Additional currencies and their exchange rates are stored for reference only; a storefront currency switcher is on the roadmap.'),
 
             loading && h(Spinner, { mutedColor:mutedColor }),
 
@@ -24306,6 +24289,16 @@
         }
 
         var TYPE_LABELS = { input:'Input field', phone:'Phone', email:'E-mail', country:'Country \u203A\u203A', state:'State/Province \u203A\u203A', zipcode:'Zip/postal code', select:'Selectbox', checkbox:'Checkbox', textarea:'Textarea', date:'Date' };
+        // B86 (S555): types a custom field can be created with — the others render as a plain text box on the storefront today.
+        var ADD_TYPES = ['input','phone','email','checkbox','textarea'];
+        // Built-in fields per section (mirrors CustomerFieldsManager::NATIVE_FIELD_NAMES): the storefront forms render
+        // them on their own; Show / Req on these rows are not read anywhere, so they are not offered.
+        var NATIVE_FIELDS = {
+            contact:  ['first_name','last_name','email','phone','company'],
+            shipping: ['first_name','last_name','address_1','address_2','city','state','country','zipcode','phone','address_type'],
+            billing:  ['first_name','last_name','address_1','address_2','city','state','country','zipcode','phone','address_type']
+        };
+        function isNative(sec, f) { return (NATIVE_FIELDS[sec] || []).indexOf(f.field_name) !== -1; }
 
         function refresh() {
             apiFetch('/customer-fields').then(function(d) {
@@ -24357,6 +24350,7 @@
                         position: e.position !== undefined ? Number(e.position) : Number(f.position),
                         is_visible: e.is_visible !== undefined ? (e.is_visible ? 1 : 0) : Number(f.is_visible),
                         is_required: e.is_required !== undefined ? (e.is_required ? 1 : 0) : Number(f.is_required),
+                        description: e.description !== undefined ? String(e.description) : String(f.description || ''), // B86 (S555): label is editable
                     });
                 });
             });
@@ -24367,11 +24361,11 @@
                 setSaved(true);
                 setTimeout(function(){ setSaved(false); }, 3000);
                 refresh();
-            }).catch(function(){ setSaving(false); });
+            }).catch(function(err){ setSaving(false); alert((err && err.message) ? err.message : 'Save failed.'); });
         }
 
         function deleteField(f) {
-            if (Number(f.is_system)) { alert('System fields cannot be deleted.'); return; }
+            if (Number(f.is_system)) { alert('Built-in fields cannot be deleted.'); return; }
             if (!confirm('Delete custom field "' + f.description + '"?')) return;
             apiFetch('/customer-fields/' + f.id, { method:'DELETE' }).then(refresh);
         }
@@ -24428,7 +24422,7 @@
                             disabled:addBusy,
                             style:{ width:'100%', padding:'8px 12px', borderRadius:6, border:'1px solid '+borderColor, background:dark?'#1a1a1a':'#fff', color:textColor, fontSize:13 }
                         },
-                            Object.keys(TYPE_LABELS).map(function(t){
+                            ADD_TYPES.map(function(t){
                                 return h('option', { key:t, value:t }, TYPE_LABELS[t]);
                             })
                         )
@@ -24524,6 +24518,7 @@
                             var req = getVal(fid, 'is_required');
                             var isVis = vis === true || vis === 1 || vis === '1';
                             var isReq = req === true || req === 1 || req === '1';
+                            var native = isNative(sec, f);
                             return h('div', { key:fid, style:{
                                 display:'grid', gridTemplateColumns:'60px 1fr 160px 120px 40px', padding:'10px '+S.xl+'px',
                                 borderBottom:'1px solid '+borderColor, alignItems:'center', transition:'background .1s'
@@ -24535,12 +24530,15 @@
                                 h('input', { type:'number', defaultValue:getVal(fid, 'position'),
                                     onBlur:function(e){ setVal(fid, 'position', e.target.value); },
                                     style:{ width:48, padding:'4px 6px', borderRadius:6, border:'1px solid '+borderColor, background:dark?'#1a1a1a':'#fff', color:textColor, fontSize:12, textAlign:'center' } }),
-                                /* Description */
-                                h('span', { style:{ fontSize:13, color:textColor } }, f.description),
+                                /* Description — B86 (S555): editable label */
+                                h('input', { type:'text', defaultValue:getVal(fid, 'description'),
+                                    onBlur:function(e){ if (e.target.value !== f.description) setVal(fid, 'description', e.target.value); },
+                                    style:{ width:'90%', padding:'4px 8px', borderRadius:6, border:'1px solid '+borderColor, background:dark?'#1a1a1a':'#fff', color:textColor, fontSize:13 } }),
                                 /* Type */
                                 h('span', { style:{ fontSize:12, color:mutedColor } }, TYPE_LABELS[f.field_type] || f.field_type),
-                                /* Show / Required checkboxes */
-                                h('div', { style:{ display:'flex', gap:S.lg, justifyContent:'center' } },
+                                /* Show / Required checkboxes — B86 (S555): not offered on built-in rows (the form decides) */
+                                native ? h('div', { title:'Built-in field \u2014 shown and validated by the form itself', style:{ textAlign:'center', fontSize:12, color:mutedColor } }, '\u2014')
+                                : h('div', { style:{ display:'flex', gap:S.lg, justifyContent:'center' } },
                                     h('input', { type:'checkbox', checked:isVis,
                                         onChange:function(){ setVal(fid, 'is_visible', !isVis); },
                                         title:'Show this field', style:{ width:16, height:16, accentColor:TC.accent, cursor:'pointer' } }),
@@ -24548,8 +24546,8 @@
                                         onChange:function(){ setVal(fid, 'is_required', !isReq); },
                                         title:'Make required', style:{ width:16, height:16, accentColor:dark?'#555':'#333', cursor:'pointer' } })
                                 ),
-                                /* Delete (non-system only) */
-                                !Number(f.is_system) ? h('button', { onClick:function(){ deleteField(f); }, title:'Delete custom field',
+                                /* Delete (custom fields only) */
+                                (!Number(f.is_system) && !native) ? h('button', { onClick:function(){ deleteField(f); }, title:'Delete custom field',
                                     style:{ background:'transparent', border:'none', color:TC.error, cursor:'pointer', fontSize:14, padding:0 } }, '\u00D7')
                                 : h('span', null)
                             );
@@ -24562,10 +24560,10 @@
             !loading && h('div', { style:{ marginTop:S.lg, padding:S.lg, borderRadius:10, background:dark?'rgba(37,99,235,0.06)':'rgba(37,99,235,0.04)', border:'1px solid '+(dark?'rgba(37,99,235,0.15)':'rgba(37,99,235,0.12)') } },
                 h('div', { style:{ fontSize:13, fontWeight:600, color:TC.accent, marginBottom:4 } }, 'How it works'),
                 h('div', { style:{ fontSize:12, color:mutedColor, lineHeight:'1.6' } },
-                    'These fields control what customers see on registration and checkout forms. ',
-                    h('strong', null, 'Show'), ' makes the field visible. ',
+                    'Custom fields appear on the registration form and in My Account \u2192 Profile. ',
+                    h('strong', null, 'Show'), ' makes a custom field visible. ',
                     h('strong', null, 'Req'), ' (dark checkbox) makes it required. ',
-                    'System fields (like name, email, address) cannot be deleted but can be hidden. ',
+                    'Built-in fields (name, e-mail, address\u2026) are fixed: the forms show and validate them on their own, so only their label can be changed here. ',
                     'Changes take effect after clicking Save.'
                 )
             )
@@ -30301,9 +30299,9 @@
                             return labels[f].toLowerCase() === hLower;
                         });
                     }
-                    // 3) Fuzzy key match (substring)
-                    if (!match) {
-                        match = all_fields.find(function(f){ return f.includes(norm) || norm.includes(f); });
+                    // 3) Fuzzy key match — prefix only, 4+ chars (B91: a header "ID" used to land on Width)
+                    if (!match && norm.length >= 4) {
+                        match = all_fields.find(function(f){ return f.indexOf(norm) === 0 || norm.indexOf(f) === 0; });
                     }
                     if (match) auto[i] = match;
                 });
@@ -30320,6 +30318,13 @@
             apiFetch('/import/validate', { method:'POST', body: JSON.stringify({ job_id: jobId, column_map: colMap }) })
                 .then(function(v) {
                     setValErrors(v.errors || []);
+                    // B91 (S554): an unmapped required field used to slip through and fail every row.
+                    var missing = (v && v.missing_required) || [];
+                    if (missing.length) {
+                        var lbls = (fieldMap && fieldMap.labels) || {};
+                        alert('Map these required fields before starting: ' + missing.map(function(f){ return lbls[f] || f; }).join(', '));
+                        setStarting(false); return;
+                    }
                     if ((v.errors || []).length > 0 && !confirm(`Found ${v.error_count} validation error(s). Continue anyway?`)) {
                         setStarting(false); return;
                     }
@@ -30375,6 +30380,9 @@
         }
 
         const TYPES = [{ v:'products', l:'Products' }, { v:'categories', l:'Categories' }, { v:'orders', l:'Orders' }, { v:'order_items', l:'Order Items' }, { v:'reviews', l:'Product Reviews' }, { v:'waitlist', l:'Waitlist' }, { v:'customers', l:'Customers' }];
+        // B91 (S554): strategy copy names the entity being imported (it used to say "products" for everything).
+        const ieLabel     = ((TYPES.find(function(t){ return t.v === ieType; }) || {}).l) || 'Records';
+        const ieMatchNote = ieType === 'products' ? ' (matched by product code)' : ieType === 'categories' ? ' (matched by name and parent)' : '';
         const EXP_TYPES = [{ v:'products', l:'Products' }, { v:'categories', l:'Categories' }, { v:'orders', l:'Orders' }, { v:'reviews', l:'Product Reviews' }, { v:'waitlist', l:'Waitlist' }, { v:'customers', l:'Customers' }];
 
         // ── Render ───────────────────────────────────────────────────────────
@@ -30415,14 +30423,14 @@
                             h('div', { style:{ marginBottom:S.md } },
                                 h('label', { style:{ fontSize:12, fontWeight:500, display:'block', marginBottom:S.xs } }, 'Import Strategy'),
                                 h('select', { value:importStrategy, onChange:function(e){ setImportStrategy(e.target.value); }, style:selSty },
-                                    h('option', { value:'import_all' }, 'Import all products from the file'),
-                                    h('option', { value:'update_only' }, 'Update existing products only'),
-                                    h('option', { value:'create_only' }, 'Create new products only')
+                                    h('option', { value:'import_all' }, 'Import all ' + ieLabel.toLowerCase() + ' from the file'),
+                                    h('option', { value:'update_only' }, 'Update existing ' + ieLabel.toLowerCase() + ' only'),
+                                    h('option', { value:'create_only' }, 'Create new ' + ieLabel.toLowerCase() + ' only')
                                 ),
                                 h('div', { style:{ fontSize:11, color:mutedColor, marginTop:S.xs } },
-                                    importStrategy === 'import_all' ? 'New products will be created and existing products (matched by product code) will be updated.'
-                                    : importStrategy === 'update_only' ? 'Products not already in the database will be skipped.'
-                                    : 'Products that already exist (matched by product code) will be skipped.'
+                                    importStrategy === 'import_all' ? 'New ' + ieLabel.toLowerCase() + ' will be created and existing ones' + ieMatchNote + ' will be updated.'
+                                    : importStrategy === 'update_only' ? ieLabel + ' not already in the database will be skipped.'
+                                    : ieLabel + ' that already exist' + ieMatchNote + ' will be skipped.'
                                 )
                             ),
 
@@ -30432,7 +30440,7 @@
                                     h('input', { type:'checkbox', checked:testImport, onChange:function(){ setTestImport(!testImport); }, style:{ accentColor:TC.accent, width:15, height:15 } }),
                                     h('div', null,
                                         h('span', { style:{ fontWeight:500 } }, 'Perform test import'),
-                                        h('div', { style:{ fontSize:11, color:mutedColor } }, 'Only the first 5 products will be processed. Use this to verify your mapping is correct.')
+                                        h('div', { style:{ fontSize:11, color:mutedColor } }, 'Only the first 5 rows will be processed. Use this to verify your mapping is correct.')
                                     )
                                 ),
                                 h('label', { style:{ display:'flex', alignItems:'center', gap:S.sm, fontSize:12, cursor:'pointer' } },
@@ -30589,8 +30597,9 @@
                             ),
                             h('div', { style:{ fontSize:11, color:mutedColor } }, j.filename),
                             h('div', { style:{ fontSize:11, color:mutedColor } },
-                                j.processed + ' / ' + j.total_rows + ' rows'
-                                + (j.errors > 0 ? ` · ${j.errors} errors` : '')
+                                // B91 (S554): processed = rows imported successfully; rows_read is the cursor.
+                                j.processed + ' of ' + j.total_rows + ' rows processed' // B91 (S555): skipped rows (create-only / update-only) are processed, not imported
+                                + (j.errors > 0 ? ` · ${j.errors} error${j.errors === 1 ? '' : 's'}` : '')
                             ),
                             j.status === 'running' && h('div', { style:{ marginTop:4, background:dark?'#262626':'#F5F5F5', borderRadius:4, height:4, overflow:'hidden' } },
                                 h('div', { style:{ height:'100%', borderRadius:4, background:TC.accent, width:j.percent+'%' } })
@@ -30675,7 +30684,7 @@
                     h('h4', { style:{ fontSize:13, fontWeight:600, marginBottom:S.lg } }, '💡 Export Tips'),
                     ...[
                         'Files are UTF-8 with BOM for full Excel compatibility.',
-                        'Exported CSVs can be re-imported using the Import tab.',
+                        'Exported CSVs can be re-imported from the Import tab — re-check the column mapping first, a few export labels differ from the import fields.',
                         'Use Date filters to export only new or recent records.',
                         'Files are available for 24 hours then auto-deleted.',
                         'Large exports (1 000+ rows) may take a few seconds.',

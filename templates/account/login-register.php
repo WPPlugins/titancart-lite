@@ -120,14 +120,23 @@ if ( $tc_lr_reg_ok ) {
         $reg_error = $result->get_error_message();
     } else {
         // Auto-login and redirect.
-        $user = get_user_by( 'email', sanitize_email( wp_unslash( $_POST['reg_email'] ?? '' ) ) );
-        if ( $user ) {
+        $user       = get_user_by( 'email', sanitize_email( wp_unslash( $_POST['reg_email'] ?? '' ) ) );
+        $tc_blocked = $user ? \TitanCart\Modules\Accounts\CustomerLoginGate::blocked_reason( (int) $user->ID ) : null;
+        if ( $user && ! $tc_blocked ) {
             wp_set_current_user( $user->ID );
             wp_set_auth_cookie( $user->ID );
             wp_safe_redirect( $redirect_url );
             exit;
         }
-        $reg_success = __( 'Account created! You can now log in.', 'titancart-lite' );
+        // B88 (S555): no auto-login for a customer awaiting approval — this path
+        // mints the cookie directly and never runs the `authenticate` filter.
+        if ( $tc_blocked && $tc_blocked->get_error_code() === 'tc_account_disabled' ) {
+            $reg_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
+        } elseif ( $tc_blocked ) {
+            $reg_error = $tc_blocked->get_error_message();
+        } else {
+            $reg_success = __( 'Account created! You can now log in.', 'titancart-lite' );
+        }
     }
 }
 ?>

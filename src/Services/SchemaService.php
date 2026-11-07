@@ -107,6 +107,12 @@ class SchemaService {
      *                 '' if payload is unusable.
      */
     public static function product_jsonld( array $product, string $lang = 'en' ): string {
+        // Single choke point for every Product JSON-LD emission (core PDP via
+        // print_product_jsonld(), marketplace PDP echoing this directly): a
+        // dedicated SEO plugin owns structured data when present (B93).
+        if ( SeoService::seo_plugin_active() ) {
+            return '';
+        }
         $name = isset( $product['name'] ) ? trim( (string) $product['name'] ) : '';
         if ( $name === '' ) {
             return '';

@@ -87,7 +87,10 @@ class TaxManager {
      * Return a per-tax-class breakdown of amounts for display or storage.
      *
      * Each element:
-     *   {class_id, class_name, rate_percent, tax_amount, includes_tax}
+     *   {class_id, class_name, rate_percent, taxable_amount, tax_amount, includes_tax}
+     *
+     * taxable_amount (B90, S554) is the class subtotal the rate was applied to —
+     * stored per order (tc_orders.taxes) so Revenue Reports → Tax can total it.
      *
      * @param  array $cart
      * @param  array $address
@@ -189,11 +192,12 @@ class TaxManager {
             $effective_rate = $subtotal > 0 ? ( $class_tax / $subtotal ) * 100 : 0;
 
             $breakdown[] = [
-                'class_id'     => $class_id,
-                'class_name'   => $class_names[ $class_id ] ?? "Tax Class #{$class_id}",
-                'rate_percent' => round( $effective_rate, 4 ),
-                'tax_amount'   => round( $class_tax, 4 ),
-                'includes_tax' => (bool) ( $rates[0]['includes_tax'] ?? false ),
+                'class_id'       => $class_id,
+                'class_name'     => $class_names[ $class_id ] ?? "Tax Class #{$class_id}",
+                'rate_percent'   => round( $effective_rate, 4 ),
+                'taxable_amount' => round( $subtotal, 4 ),
+                'tax_amount'     => round( $class_tax, 4 ),
+                'includes_tax'   => (bool) ( $rates[0]['includes_tax'] ?? false ),
             ];
         }
 

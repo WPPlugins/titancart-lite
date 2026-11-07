@@ -24,7 +24,9 @@ defined( 'ABSPATH' ) || exit;
 use WP_REST_Request;
 use WP_REST_Response;
 use WP_REST_Server;
+use WP_Error;
 use TitanCart\Modules\Accounts\CustomerRepository;
+use TitanCart\Core\LogService;
 
 class CustomersController {
 
@@ -131,6 +133,14 @@ class CustomersController {
         return current_user_can( 'manage_options' );
     }
 
+    /**
+     * B87 (S555): customer-group handles TitanCart looks up by name. `guest`
+     * (guest pricing + excluded from sign-up), `customer` (the sign-up default,
+     * F49), `wholesale` (Bulk Buys editor map) and `vendors` (Marketplace).
+     * Delete is refused; rename changes only the display name.
+     */
+    public const PROTECTED_GROUP_HANDLES = [ 'guest', 'customer', 'wholesale', 'vendors' ];
+
     // ═════════════════════════════════════════════════════════════════════════
     // CUSTOMERS
     // ═════════════════════════════════════════════════════════════════════════
@@ -142,6 +152,10 @@ class CustomersController {
         $repo = new CustomerRepository();
         $result = $repo->get_list( [
             'search'   => sanitize_text_field( $request->get_param( 'search' ) ?? '' ),
+            // B88 (S555): the Search card's three boxes used to be joined into one
+            // phrase; Phone never matched and two boxes together matched nothing.
+            'phone'    => sanitize_text_field( $request->get_param( 'phone' ) ?? '' ),
+            'email'    => sanitize_text_field( $request->get_param( 'email' ) ?? '' ),
             'status'   => sanitize_key( $request->get_param( 'status' ) ?? '' ),
             'sort'     => sanitize_key( $request->get_param( 'sort' ) ?? 'created_at' ),
             'order'    => sanitize_key( $request->get_param( 'order' ) ?? 'DESC' ),
@@ -312,7 +326,10 @@ class CustomersController {
         $mutated = false;
         foreach ( $allowed as $key ) {
             if ( isset( $body[ $key ] ) ) {
-                $data[ $key ] = sanitize_text_field( $body[ $key ] );
+                // B88 (S555): notes keep their line breaks (create already did).
+                $data[ $key ] = $key === 'notes'
+                    ? sanitize_textarea_field( $body[ $key ] )
+                    : sanitize_text_field( $body[ $key ] );
             }
         }
 
@@ -323,6 +340,20 @@ class CustomersController {
                 $dup = $repo->find_by_email( $new_email );
                 if ( $dup ) {
                     return new WP_REST_Response( [ 'error' => 'Email already in use.' ], 409 );
+                }
+                // B88 (S555): the WordPress login e-mail follows (it used to
+                // diverge, so the customer kept signing in with the old address).
+                // The username cannot change — WordPress does not allow it.
+                $wp_uid = (int) ( $customer['wp_user_id'] ?? 0 );
+                if ( $wp_uid > 0 ) {
+                    $other = email_exists( $new_email );
+                    if ( $other && (int) $other !== $wp_uid ) {
+                        return new WP_REST_Response( [ 'error' => 'Email already in use by another WordPress user.' ], 409 );
+                    }
+                    $wp_res = wp_update_user( [ 'ID' => $wp_uid, 'user_email' => strtolower( $new_email ) ] );
+                    if ( is_wp_error( $wp_res ) ) {
+                        return new WP_REST_Response( [ 'error' => $wp_res->get_error_message() ], 400 );
+                    }
                 }
                 $data['email'] = strtolower( $new_email );
             }
@@ -392,13 +423,26 @@ class CustomersController {
                     $addr_data[ $f ] = sanitize_text_field( $address[ $f ] );
                 }
             }
+            // B88 (S555): type is an ENUM — anything else used to fail the insert silently.
+            if ( isset( $addr_data['type'] ) && ! in_array( $addr_data['type'], [ 'billing', 'shipping' ], true ) ) {
+                $addr_data['type'] = 'shipping';
+            }
 
             if ( ! empty( $address['id'] ) ) {
                 // Update existing address
                 $repo->update_address( (int) $address['id'], $id, $addr_data );
                 $mutated = true;
             } elseif ( ! empty( $addr_data['address_1'] ) ) {
-                // Create new address
+                // Create new address as the default of its type. B88 (S555): the
+                // previous default of that type is cleared first (two defaults
+                // used to coexist and checkout picked whichever came first).
+                $addr_type = $addr_data['type'] ?? 'shipping';
+                $db_addr   = titancart_db();
+                $db_addr->query(
+                    "UPDATE {$db_addr->table('customer_addresses')} SET is_default = 0 WHERE customer_id = ?i AND type = ?s",
+                    $id, $addr_type
+                );
+                $addr_data['type']        = $addr_type;
                 $addr_data['customer_id'] = $id;
                 $addr_data['is_default']  = 1;
                 $repo->create_address( $addr_data );
@@ -467,6 +511,13 @@ class CustomersController {
         $repo = new CustomerRepository();
         $repo->soft_delete( $customer_id );
 
+        // B88 (S555): the Delete card promises "order history is preserved with
+        // anonymized references" — only the storefront self-delete did that.
+        // Same retention window as the storefront path (GDPR settings).
+        if ( class_exists( \TitanCart\Extensions\GdprExtension::class ) ) {
+            \TitanCart\Extensions\GdprExtension::schedule_order_pii_erasure( $customer_id );
+        }
+
         // 2. Cascade-delete dependent rows that hold PII or stale references.
         //    Addresses + custom field values + wishlist + carts. Mirrors the
         //    storefront delete flow exactly.
@@ -498,6 +549,11 @@ class CustomersController {
             "DELETE FROM {$db->table('carts')} WHERE customer_id = ?i",
             $customer_id
         );
+        // B87 (S555): group memberships used to survive the customer.
+        $db->query(
+            "DELETE FROM {$db->table('customer_usergroups')} WHERE customer_id = ?i",
+            $customer_id
+        );
 
         // 3. Hard-delete the WordPress user so user_email frees up for re-use.
         //    Reassign any authored content to user 1 (admin). We deliberately
@@ -508,6 +564,9 @@ class CustomersController {
             require_once ABSPATH . 'wp-admin/includes/user.php';
             wp_delete_user( $wp_user_id, 1 );
         }
+
+        // B88 (S555): one signal for extensions (webhooks, Marketplace) — none fired before.
+        do_action( 'titancart_customer_deleted', $customer_id, $wp_user_id );
 
         return new WP_REST_Response( [ 'deleted' => true ] );
     }
@@ -531,12 +590,19 @@ class CustomersController {
              ORDER BY g.id ASC"
         ) ?: [];
 
-        // Count members per group
-        $tC = $db->table( 'customers' );
+        // B87 (S555): active members per group in one pass (pending / declined
+        // F49 applications are not members yet).
+        $counts = $db->getArray(
+            "SELECT group_id, COUNT(*) AS n FROM {$db->table('customer_usergroups')}
+             WHERE status = 'active' GROUP BY group_id"
+        ) ?: [];
+        $by_group = [];
+        foreach ( $counts as $c ) {
+            $by_group[ (int) $c['group_id'] ] = (int) $c['n'];
+        }
         foreach ( $rows as &$row ) {
-            // For now just return the row — member counting can be added when
-            // we have a customer ↔ group link table.
-            $row['type'] = 'Customer'; // Only the Customer type is needed for now
+            $row['member_count'] = $by_group[ (int) $row['id'] ] ?? 0;
+            $row['protected']    = in_array( (string) $row['handle'], self::PROTECTED_GROUP_HANDLES, true );
         }
         unset( $row );
 
@@ -581,13 +647,29 @@ class CustomersController {
         }
 
         $handle = sanitize_title( $name );
+        if ( $handle === '' ) {
+            return new WP_REST_Response( [ 'code' => 'tc_invalid', 'message' => 'Group name must contain letters or numbers.' ], 400 );
+        }
 
         $db = titancart_db();
+        // B87 (S555): the handle is UNIQUE; Database::insert() returns 0 on the
+        // collision and the page used to get 201 {"id":0} plus an orphan
+        // translation row. Refuse up front and surface it.
+        $taken = $db->getField(
+            "SELECT id FROM {$db->table('usergroups')} WHERE handle = ?s LIMIT 1",
+            $handle
+        );
+        if ( $taken ) {
+            return new WP_REST_Response( [ 'code' => 'tc_duplicate', 'message' => sprintf( 'A customer group named "%s" already exists.', $name ) ], 409 );
+        }
         $db->insert( 'usergroups', [
             'handle' => $handle,
             'status' => $status,
         ] );
-        $group_id = $db->lastInsertId();
+        $group_id = (int) $db->lastInsertId();
+        if ( $group_id === 0 ) {
+            return new WP_REST_Response( [ 'code' => 'tc_db_error', 'message' => 'The customer group could not be saved.' ], 500 );
+        }
 
         $db->insert( 'usergroup_translations', [
             'group_id'      => $group_id,
@@ -623,8 +705,8 @@ class CustomersController {
             } else {
                 $db->insert( 'usergroup_translations', [ 'group_id' => $id, 'language_code' => 'en', 'name' => $name ] );
             }
-            // Update handle too
-            $db->update( 'usergroups', [ 'handle' => sanitize_title( $name ) ], [ 'id' => $id ] );
+            // B87 (S555): the handle is immutable — guest / vendors / customer /
+            // wholesale are looked up by handle, so a rename only changes the name.
         }
 
         return new WP_REST_Response( [ 'success' => true ] );
@@ -633,12 +715,64 @@ class CustomersController {
     /**
      * DELETE /customer-groups/{id}
      */
-    public function delete_group( WP_REST_Request $request ): WP_REST_Response {
-        $id = (int) $request->get_param( 'id' );
-        $db = titancart_db();
+    public function delete_group( WP_REST_Request $request ): WP_REST_Response|WP_Error {
+        $id  = (int) $request->get_param( 'id' );
+        $db  = titancart_db();
+        $row = $db->getRow(
+            "SELECT g.id, g.handle, COALESCE( gt.name, g.handle ) AS name
+             FROM {$db->table('usergroups')} g
+             LEFT JOIN {$db->table('usergroup_translations')} gt ON gt.group_id = g.id AND gt.language_code = 'en'
+             WHERE g.id = ?i LIMIT 1",
+            $id
+        );
+        if ( ! $row ) {
+            return new WP_Error( 'tc_not_found', __( 'Customer group not found.', 'titancart-lite' ), [ 'status' => 404 ] );
+        }
+
+        // B87 (S555): the seeded handles are special-cased by TitanCart (guest
+        // pricing, the sign-up default, Bulk Buys, the Marketplace vendor group).
+        if ( in_array( (string) $row['handle'], self::PROTECTED_GROUP_HANDLES, true ) ) {
+            return new WP_Error( 'tc_forbidden', __( 'This built-in customer group is used by TitanCart itself and cannot be deleted. Rename or disable it instead.', 'titancart-lite' ), [ 'status' => 422 ] );
+        }
+
+        // Refuse while anything still points at the group — deleting used to
+        // orphan memberships, Bulk Buys tiers, loyalty rates and plan links,
+        // which kept paying out for a group that no longer existed.
+        $in_use = [];
+        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('customer_usergroups')} WHERE group_id = ?i", $id );
+        if ( $n ) { $in_use[] = sprintf( _n( '%d member', '%d members', $n, 'titancart-lite' ), $n ); }
+        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('product_prices')} WHERE usergroup_id = ?i", $id );
+        if ( $n ) { $in_use[] = sprintf( _n( '%d Bulk Buys price tier', '%d Bulk Buys price tiers', $n, 'titancart-lite' ), $n ); }
+        $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('reward_point_rules')} WHERE usergroup_id = ?i", $id );
+        if ( $n ) { $in_use[] = sprintf( _n( '%d Loyalty Rewards bonus rule', '%d Loyalty Rewards bonus rules', $n, 'titancart-lite' ), $n ); }
+        $n = (int) $db->getField(
+            "SELECT COUNT(*) FROM {$db->table('settings')} WHERE section = 'rewards' AND `key` = ?s",
+            'earn_rate_group_' . $id
+        );
+        if ( $n ) { $in_use[] = __( 'a Loyalty Rewards earn rate', 'titancart-lite' ); }
+        if ( defined( 'TCS_VERSION' ) ) {
+            $n = (int) $db->getField( "SELECT COUNT(*) FROM {$db->table('subscription_plans')} WHERE usergroup_id = ?i", $id );
+            if ( $n ) { $in_use[] = sprintf( _n( '%d subscription plan', '%d subscription plans', $n, 'titancart-lite' ), $n ); }
+        }
+        if ( $in_use ) {
+            return new WP_Error( 'tc_in_use', sprintf(
+                /* translators: 1: group name, 2: comma-separated list of what still uses it. */
+                __( 'Cannot delete "%1$s" — still used by %2$s. Remove those first, or disable the group.', 'titancart-lite' ),
+                $row['name'],
+                implode( ', ', $in_use )
+            ), [ 'status' => 422 ] );
+        }
+
         $db->delete( 'usergroup_translations', [ 'group_id' => $id ] );
         $db->delete( 'usergroups', [ 'id' => $id ] );
-        return new WP_REST_Response( [ 'deleted' => true ] );
+
+        LogService::info( 'general', 'delete', 'Customer group deleted: ' . $row['name'] . ' (#' . $id . ')', [
+            'object_type' => 'usergroup',
+            'object_id'   => $id,
+            'handle'      => $row['handle'],
+        ] );
+
+        return new WP_REST_Response( [ 'deleted' => true, 'id' => $id ] );
     }
 
     // ═════════════════════════════════════════════════════════════════════════

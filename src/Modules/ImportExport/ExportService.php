@@ -51,7 +51,9 @@ class ExportService {
 		}
 
 		$dir      = $this->exportsDir();
-		$filename = $type . '_export_' . gmdate( 'Y-m-d_His' ) . '.csv';
+		// B91: a random suffix makes the public download URL unguessable — the
+		// timestamp alone was enumerable for the 24 h the file stays on disk.
+		$filename = $type . '_export_' . gmdate( 'Y-m-d_His' ) . '_' . wp_generate_password( 16, false ) . '.csv';
 		$filepath = $dir['path'] . '/' . $filename;
 
 		$handle = @fopen( $filepath, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streamed CSV export write via fputcsv; WP_Filesystem has no streaming or fputcsv equivalent.

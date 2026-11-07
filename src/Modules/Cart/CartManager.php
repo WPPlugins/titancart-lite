@@ -2035,9 +2035,13 @@ class CartManager {
             return [0];
         }
         $db    = titancart_db();
+        // B87 (S555): only ACTIVE memberships of ACTIVE groups count (a disabled
+        // group or a pending F49 application no longer unlocks tier pricing).
         $table = $db->table( 'customer_usergroups' );
         $ids   = $db->getColumn(
-            "SELECT group_id FROM {$table} WHERE customer_id = ?i",
+            "SELECT cu.group_id FROM {$table} cu
+             INNER JOIN {$db->table('usergroups')} g ON g.id = cu.group_id AND g.status = 'active'
+             WHERE cu.customer_id = ?i AND cu.status = 'active'",
             $customer_id
         );
 

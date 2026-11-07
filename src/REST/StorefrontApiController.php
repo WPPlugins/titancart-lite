@@ -135,7 +135,7 @@ class StorefrontApiController {
     public function search_suggest( \WP_REST_Request $request ): WP_REST_Response {
         $q = sanitize_text_field( wp_unslash( $request->get_param( 'q' ) ?? '' ) );
 
-        if ( strlen( $q ) < max( 1, SettingsService::int( 'appearance', 'search_min_length', 1 ) ) ) {
+        if ( strlen( $q ) < max( 1, SettingsService::int( 'general', 'search_min_length', 1 ) /* B89 (S555): the field lives in the general section */ ) ) {
             return new WP_REST_Response( [] );
         }
 

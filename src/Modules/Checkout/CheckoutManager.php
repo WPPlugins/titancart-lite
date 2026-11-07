@@ -480,6 +480,19 @@ class CheckoutManager {
             $addresses['billing']
         );
 
+        // B90 (S554): the per-rate lines behind $tax_total, stored on the order
+        // (tc_orders.taxes JSON) so Revenue Reports → Tax can total per rate.
+        // Same arguments as the total filter; the Tax module answers from the
+        // breakdown it just summed. Informational — the charged figure stays
+        // $tax_total. Empty when nothing taxed the cart.
+        $tax_lines = apply_filters(
+            'titancart_checkout_tax_breakdown',
+            [],
+            $cart,
+            $addresses['shipping'],
+            $addresses['billing']
+        );
+
         // ── 6. Payment surcharge ──────────────────────────────────────────────
         $payment_surcharge = apply_filters(
             'titancart_payment_surcharge',
@@ -714,6 +727,8 @@ class CheckoutManager {
             'discount'           => $totals['coupon_discount'],
             'shipping_cost'      => $totals['shipping_cost'],
             'tax_total'          => $totals['tax_total'],
+            // Per-rate tax lines (B90, S554) — see the breakdown filter in step 5.
+            'taxes'              => ( is_array( $tax_lines ) && $tax_lines ) ? array_values( $tax_lines ) : null,
             'payment_surcharge'  => $totals['payment_surcharge'],
             // Customer tip / donation (S328). Server-computed in resolve_tip();
             // 0 unless the paid Tip/Donation extension is active. Already folded

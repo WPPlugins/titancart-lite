@@ -71,7 +71,9 @@ class SeoController {
             'category_url_pattern' => '/shop/{slug}/',
             'brand_url_pattern'    => '/brands/{slug}/',
             'canonical_urls'       => 'yes',
-            'trailing_slash'       => 'yes',
+            // 'trailing_slash' retired (B93): WordPress's redirect_canonical()
+            // already 301s every TitanCart route to the slash form chosen at
+            // Settings → Permalinks. A saved row is ignored, never read.
             'noindex_filter_pages' => 'yes',
             'default_meta_title'   => '{product_name} | {site_name}',
             'default_meta_desc'    => '{short_description}',
@@ -84,7 +86,7 @@ class SeoController {
 
     public function save_settings( WP_REST_Request $request ): WP_REST_Response|WP_Error {
         $allowed = [ 'product_url_pattern', 'category_url_pattern', 'brand_url_pattern', 'canonical_urls',
-                     'trailing_slash', 'noindex_filter_pages', 'default_meta_title', 'default_meta_desc' ];
+                     'noindex_filter_pages', 'default_meta_title', 'default_meta_desc' ];
 
         $url_pattern_changed = false;
 
@@ -266,7 +268,9 @@ class SeoController {
             "SELECT value FROM {$this->db->table('settings')} WHERE section = 'seo' AND `key` = 'robots_txt' LIMIT 1"
         );
         if ( $val === null ) {
-            $val = "User-agent: *\nAllow: /\nDisallow: /wp-admin/\nDisallow: /checkout/\nDisallow: /my-account/\n\nSitemap: " . home_url( '/sitemap.xml' );
+            // TitanCart's sitemap lives at /sitemap-titancart.xml (sitemap extension);
+            // /sitemap.xml was never served (B93).
+            $val = "User-agent: *\nAllow: /\nDisallow: /wp-admin/\nDisallow: /checkout/\nDisallow: /my-account/\n\nSitemap: " . home_url( '/sitemap-titancart.xml' );
         }
         return new WP_REST_Response( [ 'content' => $val ] );
     }

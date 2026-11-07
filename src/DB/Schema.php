@@ -1767,6 +1767,7 @@ class Schema {
             id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             handle     VARCHAR(64)     NOT NULL DEFAULT '',
             status     ENUM('active','disabled') NOT NULL DEFAULT 'active',
+            signup     ENUM('open','apply','closed') NOT NULL DEFAULT 'open',
             PRIMARY KEY (id),
             UNIQUE KEY uq_handle (handle)
         ) {$charset};";
@@ -1787,6 +1788,7 @@ class Schema {
         return "CREATE TABLE {$p}customer_usergroups (
             customer_id  BIGINT UNSIGNED NOT NULL,
             group_id     BIGINT UNSIGNED NOT NULL,
+            status       ENUM('active','pending','declined') NOT NULL DEFAULT 'active',
             joined_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (customer_id, group_id),
             KEY idx_group_id (group_id)

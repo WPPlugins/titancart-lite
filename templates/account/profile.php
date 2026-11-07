@@ -1,4 +1,6 @@
-<?php
+    // B88 (S555): read the same way dashboard.php does (general section, bool).
+    $show_delete = \TitanCart\Services\SettingsService::bool( 'general', 'customers_show_delete_account', false );
+    if ( $show_delete ) :<?php
 /**
  * Template: account/profile.php
  *
@@ -151,8 +153,9 @@ $message_type = ( ! empty( $message ) && str_contains( strtolower( $message ), '
 
     <?php
     // Delete Account section — gated by admin setting.
-    $show_delete = \TitanCart\Services\SettingsService::get( 'customers', 'customers_show_delete_account', '0' );
-    if ( $show_delete === '1' || $show_delete === 'Y' ) :
+    // B88 (S555): read the same way dashboard.php does (general section, bool).
+    $show_delete = \TitanCart\Services\SettingsService::bool( 'general', 'customers_show_delete_account', false );
+    if ( $show_delete ) :
         $delete_url = esc_url_raw( rest_url( 'titancart/v1/account/delete' ) );
         $del_nonce  = wp_create_nonce( 'wp_rest' );
     ?>

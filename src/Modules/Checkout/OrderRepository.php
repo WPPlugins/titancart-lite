@@ -78,6 +78,12 @@ class OrderRepository {
             'discount'           => $data['discount'],
             'shipping_cost'      => $data['shipping_cost'],
             'tax_total'          => $data['tax_total'],
+            // Per-rate tax lines (B90, S554): [{class_id, name, rate, taxable_amount,
+            // amount, includes_tax}] as resolved at placement, read by Revenue
+            // Reports → Tax. JSON-encoded like shipping_info; NULL for untaxed
+            // orders and for every order placed before 0.2.72 (the report shows
+            // those as one "orders before 0.2.72" line from tax_total).
+            'taxes'              => ! empty( $data['taxes'] ) ? wp_json_encode( $data['taxes'] ) : null,
             'payment_surcharge'  => $data['payment_surcharge'],
             'tip_total'          => $data['tip_total'] ?? 0,
             'total'              => $data['total'],

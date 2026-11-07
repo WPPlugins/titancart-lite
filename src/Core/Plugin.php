@@ -118,6 +118,7 @@ class Plugin {
         ShippingModule::init();    // Module 7 — Shipping
         TaxModule::init();         // Module 8 — Tax
         AccountsModule::init();    // Module 10 — Customer Accounts
+        \TitanCart\Modules\Accounts\CustomerLoginGate::init(); // B88 (S555): Disabled / Banned refused at every sign-in path
         WishlistModule::init();    // Module 10 — Wishlists
         ReviewsModule::init();     // Module 11 — Product Reviews
         ReportsModule::init();     // Module 12 — Reports & Analytics
@@ -845,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 80;
+    public const MIGRATION_LATEST = 82;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -975,7 +976,7 @@ JS;
                 if ( $count === 0 ) {
                     $rows = [
                         ['shipping','first_name','input','First name',10,1,0,1],['shipping','last_name','input','Last name',20,1,0,1],
-                        ['shipping','address_1','input','Address',30,1,1,1],['shipping','address_2','input','Address',40,0,0,0],
+                        ['shipping','address_1','input','Address',30,1,1,1],['shipping','address_2','input','Address line 2',40,0,0,0],
                         ['shipping','city','input','City',50,1,1,1],['shipping','country','country','Country',60,1,1,1],
                         ['shipping','state','state','State/province',70,1,1,1],['shipping','zipcode','zipcode','Zip/postal code',80,1,1,1],
                         ['shipping','phone','phone','Phone',90,0,0,0],['shipping','address_type','select','Address type',100,0,0,0],
@@ -983,7 +984,7 @@ JS;
                         ['contact','company','input','Company',30,0,0,0],['contact','phone','phone','Phone',40,1,0,0],
                         ['contact','email','email','E-mail',50,1,1,1],
                         ['billing','first_name','input','First name',10,0,0,1],['billing','last_name','input','Last name',20,0,0,1],
-                        ['billing','address_1','input','Address',30,0,0,1],['billing','address_2','input','Address',40,0,0,0],
+                        ['billing','address_1','input','Address',30,0,0,1],['billing','address_2','input','Address line 2',40,0,0,0],
                         ['billing','city','input','City',50,0,0,1],['billing','country','country','Country',60,0,0,1],
                         ['billing','state','state','State/province',70,0,0,1],['billing','zipcode','zipcode','Zip/postal code',80,0,0,1],
                         ['billing','phone','phone','Phone',90,0,0,0],
@@ -3740,7 +3741,57 @@ JS;
                     titancart_log( sprintf( '[TitanCart] Migration 80: Cancelled status e-mail — %d replaced (untouched seed), %d kept (customised).', $tc_m80['replaced'], $tc_m80['kept'] ) );
                 }
                 update_option( 'titancart_migration_version', 80, false );
-                // ⚠️ Adding Migration 81+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 81 (0.2.72, B90).
+            // ─────────────────────────────────────────────────────────────
+            // Arm the hourly Revenue Reports export-cleanup event on stores that
+            // activated before Installer::schedule_cron() scheduled it (the
+            // handler existed but nothing ever scheduled the event, so CSVs in
+            // uploads/titancart/exports/ were never removed). Pro-only method —
+            // guarded, Lite simply skips. Idempotent (wp_next_scheduled guard).
+            if ( $migration_version < 81 ) {
+                if ( method_exists( \TitanCart\Modules\Reports\ReportsModule::class, 'scheduleCron' ) ) {
+                    \TitanCart\Modules\Reports\ReportsModule::scheduleCron();
+                    titancart_log( '[TitanCart] Migration 81: report export-cleanup cron scheduled (B90).' );
+                }
+                update_option( 'titancart_migration_version', 81, false );
+            }
+
+            // ─────────────────────────────────────────────────────────────
+            // Migration 82 (0.2.74, B87 / F49 / B86).
+            // ─────────────────────────────────────────────────────────────
+            // Additive columns for customer groups you apply for (F49):
+            // tc_customer_usergroups.status (active / pending / declined) and
+            // tc_usergroups.signup (open / apply / closed). Existing rows keep
+            // today's behaviour (active / open). Schema.php carries the end
+            // state for fresh installs. Also rewords the seeded "Address line 2"
+            // customer-field label where the seed said "Address" twice (B86).
+            if ( $migration_version < 82 ) {
+                global $wpdb;
+                $tc_p = $wpdb->prefix . 'tc_';
+                $tc_link = $tc_p . 'customer_usergroups';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_link ) ) ) {
+                    $tc_col = $wpdb->get_row( "SHOW COLUMNS FROM {$tc_link} LIKE 'status'" );
+                    if ( ! $tc_col ) {
+                        $wpdb->query( "ALTER TABLE {$tc_link} ADD COLUMN status ENUM('active','pending','declined') NOT NULL DEFAULT 'active' AFTER group_id" );
+                    }
+                }
+                $tc_groups = $tc_p . 'usergroups';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_groups ) ) ) {
+                    $tc_col = $wpdb->get_row( "SHOW COLUMNS FROM {$tc_groups} LIKE 'signup'" );
+                    if ( ! $tc_col ) {
+                        $wpdb->query( "ALTER TABLE {$tc_groups} ADD COLUMN signup ENUM('open','apply','closed') NOT NULL DEFAULT 'open' AFTER status" );
+                    }
+                }
+                $tc_fields = $tc_p . 'customer_fields';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_fields ) ) ) {
+                    $wpdb->query( "UPDATE {$tc_fields} SET description = 'Address line 2' WHERE field_name = 'address_2' AND description = 'Address'" );
+                }
+                titancart_log( '[TitanCart] Migration 82: customer-group status / signup columns added; "Address line 2" label fixed (B87 / F49 / B86).' );
+                update_option( 'titancart_migration_version', 82, false );
+                // ⚠️ Adding Migration 83+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

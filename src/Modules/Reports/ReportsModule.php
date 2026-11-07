@@ -23,6 +23,15 @@ class ReportsModule {
 	public static function init(): void {
 		add_action( 'rest_api_init', [ self::class, 'registerRoutes' ] );
 		add_filter( 'cron_schedules', [ self::class, 'addCronSchedule' ] );
+		// B90 (S554): the export-cleanup handler is bound on every boot, so the
+		// event scheduled by Installer::schedule_cron() / Migration 81 has a
+		// listener when WP-Cron fires it. Before this it was bound only inside
+		// scheduleCron(), which nothing called — the hourly cleanup never ran and
+		// report CSVs accumulated in uploads/titancart/exports/ forever.
+		// method_exists(): the handler is Pro-only and physically absent in Lite.
+		if ( method_exists( self::class, 'runExportCleanup' ) ) {
+			add_action( 'titancart_export_cleanup', [ self::class, 'runExportCleanup' ] );
+		}
 	}
 
 	public static function registerRoutes(): void {

@@ -50,6 +50,19 @@ class StorefrontModule {
         add_action( 'wp_head', static function () {
             if ( ExtensionsController::is_active( 'seo' ) ) { SeoService::output_meta_tags(); }
         }, 5 );
+        // B93: `noindex, follow` on cart / checkout / order-received / account /
+        // search and (Settings → SEO → "Noindex filter pages") on filtered or
+        // sorted listings — same render-time gate as the two hooks above.
+        add_filter( 'wp_robots', static function ( array $robots ): array {
+            return ExtensionsController::is_active( 'seo' ) ? SeoService::robots_noindex( $robots ) : $robots;
+        } );
+        // B93: the Storefront → SEO → robots.txt text becomes the served body.
+        // Priority 9 so the sitemap extension (priority 10) still appends its
+        // Sitemap: line; registered here, not in that extension, so the editor
+        // works with the sitemap switched off.
+        add_filter( 'robots_txt', static function ( string $output, $public ): string {
+            return ExtensionsController::is_active( 'seo' ) ? SeoService::robots_txt( $output, $public ) : $output;
+        }, 9, 2 );
 
         // Product Ribbons (core) — emit the ribbon CSS sitewide so it reaches
         // theme homepages (own card renderers / preset layouts), shop, and PDP.
@@ -126,9 +139,8 @@ class StorefrontModule {
         add_action( 'wp_enqueue_scripts', [ self::class, 'enqueue_assets' ] );
 
         // ── Shortcodes (fallback: pages with these shortcodes also work) ──────
-        add_shortcode( 'titancart_cart',     [ self::class, 'shortcode_cart'     ] );
-        add_shortcode( 'titancart_checkout', [ self::class, 'shortcode_checkout' ] );
-        add_shortcode( 'titancart_account',  [ self::class, 'shortcode_account'  ] );
+        // B92-3 (S555): cart / checkout / account shortcodes are owned by their
+        // modules (CartModule, CheckoutModule, AccountsModule) — only shop lives here.
         add_shortcode( 'titancart_shop',     [ self::class, 'shortcode_shop'     ] );
 
         // ── Body classes ──────────────────────────────────────────────────────
@@ -150,6 +162,29 @@ class StorefrontModule {
         // Adds "TitanCart Pages" and "TitanCart Categories" sections so users
         // can easily add shop links to any WordPress menu.
         add_action( 'admin_head-nav-menus.php', [ self::class, 'register_nav_menu_meta_boxes' ] );
+
+        // ── Plain-permalink notice (B92-6c, S555) ────────────────────────────
+        // Every storefront route is a rewrite rule; with permalinks set to
+        // "Plain" none of them resolve. Tell the admin where to fix it.
+        add_action( 'admin_notices', [ self::class, 'plain_permalink_notice' ] );
+    }
+
+    /**
+     * B92-6c (S555): wp-admin notice when pretty permalinks are off.
+     */
+    public static function plain_permalink_notice(): void {
+        if ( get_option( 'permalink_structure' ) !== '' || ! current_user_can( 'manage_options' ) ) {
+            return;
+        }
+        ?>
+        <div class="notice notice-error">
+            <p>
+                <strong><?php esc_html_e( 'TitanCart: pretty permalinks required', 'titancart-lite' ); ?></strong><br>
+                <?php esc_html_e( 'The storefront addresses (/shop/, /cart/, /checkout/, /my-account/) only work with pretty permalinks. Permalinks are currently set to "Plain".', 'titancart-lite' ); ?>
+                <a href="<?php echo esc_url( admin_url( 'options-permalink.php' ) ); ?>"><?php esc_html_e( 'Open Settings → Permalinks', 'titancart-lite' ); ?></a>
+            </p>
+        </div>
+        <?php
     }
 
     // ── Extra rewrite rules for cart / checkout / account ─────────────────────
@@ -201,6 +236,7 @@ class StorefrontModule {
         $vars[] = 'tc_account';
         $vars[] = 'tc_account_section';
         $vars[] = 'tc_search';
+        $vars[] = 'tc_page'; // B92-2 (S555): shortcode_shop() reads pagination via get_query_var().
         return $vars;
     }
 
@@ -616,9 +652,20 @@ class StorefrontModule {
             if ( get_query_var( $query_var ) ) {
                 $found = TemplateLoader::locate( $template_file );
                 if ( $found ) {
+                    $data = self::build_template_data( $query_var );
+
+                    // B92-6a (S555): an unknown category slug flags the query 404
+                    // inside the data builder — serve the theme's 404 template.
+                    if ( $query_var === 'tc_category' ) {
+                        global $wp_query;
+                        if ( $wp_query instanceof \WP_Query && $wp_query->is_404 ) {
+                            return get_404_template() ?: $template;
+                        }
+                    }
+
                     // Store which template to load so our wrapper can find it.
                     self::$pending_template      = $found;
-                    self::$pending_template_data = self::build_template_data( $query_var );
+                    self::$pending_template_data = $data;
 
                     // Return a tiny wrapper that sets variables then includes the real file.
                     return TITANCART_PATH . 'src/Storefront/template-wrapper.php';
@@ -725,8 +772,12 @@ class StorefrontModule {
     /**
      * Build the data array to be extracted into a template's scope.
      * Fetches products/categories/etc from the DB as needed.
+     *
+     * Public since B92-1a (S555): AccountsModule::render_account() reuses the
+     * 'tc_account' branch so the [titancart_account] shortcode renders the same
+     * dashboard as the /my-account/ route.
      */
-    private static function build_template_data( string $query_var ): array {
+    public static function build_template_data( string $query_var ): array {
         global $wpdb;
         $p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
         $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
@@ -753,10 +804,10 @@ class StorefrontModule {
                     $category_id = (int) $wpdb->get_var( $wpdb->prepare(
                         "SELECT c.id
                            FROM {$p}categories c
-                           WHERE c.slug = %s AND c.status = 'active' AND c.deleted_at IS NULL
+                           WHERE c.slug = %s AND c.status IN ('active','hidden') AND c.deleted_at IS NULL
                            LIMIT 1",
                         $cat_slug
-                    ) );
+                    ) ); // B92-6a (S555): hidden = reachable by direct link, just not listed.
                 }
 
                 // [KI-53] A category slug was supplied but resolves to no live,
@@ -765,6 +816,40 @@ class StorefrontModule {
                 // shop index). tc_shop has an empty $cat_slug and is never affected.
                 if ( $cat_slug !== '' && $category_id === 0 ) {
                     self::try_seo_redirect();
+
+                    // B92-6a (S555): no redirect either — the slug is a real 404.
+                    // Flag it the way the product branch does; maybe_load_template()
+                    // sees is_404 and serves the theme's 404 template instead of
+                    // the shop index.
+                    global $wp_query;
+                    $wp_query->set_404();
+                    status_header( 404 );
+                    nocache_headers();
+                    return [
+                        'products'       => [],
+                        'category'       => null,
+                        'category_id'    => 0,
+                        'filter_mode'    => $filter_mode,
+                        'active_filters' => [],
+                        'lang'           => $lang,
+                        'params'         => [ 'page' => 1, 'per_page' => $per_page, 'total_items' => 0, 'total_pages' => 1 ],
+                    ];
+                }
+
+                // B93: the nested /{prefix}/{parent}/{child}/ form resolves (the
+                // rewrite sets tc_parent_category) but every URL builder and the
+                // canonical tag emit the FLAT /{prefix}/{child}/ — 301 there so one
+                // URL carries the ranking. Filters / sort on the query string ride
+                // along; the tc_* vars are dropped so a hand-typed
+                // ?tc_category=…&tc_parent_category=… cannot loop. Only when the
+                // child resolved — an unknown slug keeps today's behaviour.
+                if ( $category_id > 0 && get_query_var( 'tc_parent_category' ) && ! headers_sent() ) {
+                    $flat = SeoService::category_url( $cat_slug );
+                    if ( ! empty( $_GET ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state carried across a redirect.
+                        $flat = remove_query_arg( [ 'tc_category', 'tc_parent_category' ], add_query_arg( wp_unslash( $_GET ), $flat ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wp_safe_redirect() sanitizes the final URL.
+                    }
+                    wp_safe_redirect( $flat, 301 );
+                    exit;
                 }
 
                 $list_params = [
@@ -2082,6 +2167,8 @@ class StorefrontModule {
 
                 // Fetch recent orders.
                 $recent_orders = [];
+                $total_orders  = 0;
+                $total_spent   = 0.0;
                 if ( $customer ) {
                     $cid = (int) $customer['id'];
                     $orders_per_page = SettingsService::int( 'appearance', 'orders_per_page', 10 );
@@ -2097,6 +2184,20 @@ class StorefrontModule {
                         $lang, $cid, $orders_per_page
                     ), ARRAY_A );
                     $recent_orders = $raw_orders ?: [];
+
+                    // B88-6 (S555): dashboard totals over ALL of the customer's
+                    // orders, not the recent page. Spend excludes cancelled /
+                    // failed / declined statuses (handle match on tc_order_statuses).
+                    $agg = $wpdb->get_row( $wpdb->prepare(
+                        "SELECT COUNT(*) AS cnt,
+                                COALESCE( SUM( CASE WHEN os.handle IN ('cancelled','failed','declined') THEN 0 ELSE o.total END ), 0 ) AS spent
+                         FROM {$p}orders o
+                         LEFT JOIN {$p}order_statuses os ON os.id = o.status_id
+                         WHERE o.customer_id = %d AND o.deleted_at IS NULL",
+                        $cid
+                    ), ARRAY_A );
+                    $total_orders = (int) ( $agg['cnt'] ?? 0 );
+                    $total_spent  = (float) ( $agg['spent'] ?? 0 );
 
                     // Attach first item name + product image to each order for display.
                     foreach ( $recent_orders as &$ro ) {
@@ -2214,8 +2315,8 @@ class StorefrontModule {
                     'downloads'       => $downloads,
                     'rewards_balance' => $rewards_balance,
                     'countries'       => self::get_countries_list(),
-                    'total_orders'    => count( $recent_orders ),
-                    'total_spent'     => array_sum( array_column( $recent_orders, 'total' ) ),
+                    'total_orders'    => $total_orders,
+                    'total_spent'     => $total_spent,
                 ];
         }
 
@@ -2275,8 +2376,11 @@ class StorefrontModule {
         $shop    = esc_url( SeoService::get_shop_url() );
         $cart    = esc_url( home_url( '/cart/' ) );
         $account = esc_url( home_url( '/my-account/' ) );
-        $search  = esc_url( home_url( '/?s=' ) );
         $name    = get_bloginfo( 'name' ) ?: 'TitanCart';
+
+        // B92-4 (S555): topbar fallback links only for pages that exist.
+        $faq_page     = get_page_by_path( 'faq', OBJECT, 'page' );
+        $contact_page = get_page_by_path( 'contact', OBJECT, 'page' );
 
         // Get top-level categories for nav.
         global $wpdb;
@@ -2312,13 +2416,15 @@ class StorefrontModule {
                         else : ?>
                             <a href="<?php echo esc_url( $shop ); ?>">Shop</a>
                             <a href="<?php echo esc_url( $account ); ?>orders/">Track Order</a>
-                            <a href="#">FAQ</a>
-                            <a href="#">Contact</a>
+                            <?php if ( $faq_page && 'publish' === $faq_page->post_status ) : ?>
+                            <a href="<?php echo esc_url( get_permalink( $faq_page ) ); ?>">FAQ</a>
+                            <?php endif; ?>
+                            <?php if ( $contact_page && 'publish' === $contact_page->post_status ) : ?>
+                            <a href="<?php echo esc_url( get_permalink( $contact_page ) ); ?>">Contact</a>
+                            <?php endif; ?>
                         <?php endif; ?>
                     </div>
-                    <div class="tc-topbar__right">
-                        <span class="tc-topbar__msg">Free shipping on orders over $50</span>
-                    </div>
+                    <div class="tc-topbar__right"></div>
                 </div>
             </div>
 
@@ -2516,7 +2622,10 @@ JS;
                             <img src="<?php echo esc_url( TITANCART_ASSETS_URL . 'images/logo.png' ); ?>" alt="<?php echo esc_attr( $name ); ?>" class="tc-nav__logo-img" width="50" height="50">
                             <span class="tc-nav__logo-text"><?php echo esc_html( $name ); ?></span>
                         </a>
-                        <p class="tc-footer__desc">Your one-stop shop for quality products at great prices.</p>
+                        <?php $tc_tagline = (string) get_bloginfo( 'description' ); // B92-4 (S555): site tagline, omitted when empty. ?>
+                        <?php if ( $tc_tagline !== '' ) : ?>
+                        <p class="tc-footer__desc"><?php echo esc_html( $tc_tagline ); ?></p>
+                        <?php endif; ?>
                         <?php
                         // Social links — render configured icons. Settings live
                         // in `general` section. Empty URLs are skipped entirely
@@ -2577,22 +2686,48 @@ JS;
                     </div>
 
                     <!-- Col 4: Company -->
+                    <?php
+                    // B92-4 (S555): the "TitanCart – Footer Col 2" menu owns this
+                    // column when assigned; otherwise only pages that exist are linked.
+                    $tc_page_link = static function ( string $slug, string $label ): string {
+                        $pg = get_page_by_path( $slug, OBJECT, 'page' );
+                        if ( ! $pg || 'publish' !== $pg->post_status ) {
+                            return '';
+                        }
+                        return '<li><a href="' . esc_url( get_permalink( $pg ) ) . '">' . esc_html( $label ) . '</a></li>';
+                    };
+                    $f2_html = has_nav_menu( 'tc_footer_col2' )
+                        ? wp_nav_menu( [
+                            'theme_location' => 'tc_footer_col2',
+                            'container'      => false,
+                            'menu_class'     => 'tc-footer__links',
+                            'depth'          => 1,
+                            'fallback_cb'    => false,
+                            'echo'           => false,
+                        ] )
+                        : '';
+                    $company_items = $f2_html ? '' : implode( '', [
+                        $tc_page_link( 'about',   'About Us' ),
+                        $tc_page_link( 'blog',    'Our Blog' ),
+                        $tc_page_link( 'contact', 'Contact Us' ),
+                        $tc_page_link( 'careers', 'Careers' ),
+                    ] );
+                    if ( $f2_html || $company_items !== '' ) : ?>
                     <div class="tc-footer__col">
                         <h4 class="tc-footer__heading">Company</h4>
-                        <ul class="tc-footer__links">
-                            <li><a href="<?php echo esc_url( home_url( '/about/' ) ); ?>">About Us</a></li>
-                            <li><a href="<?php echo esc_url( home_url( '/blog/' ) ); ?>">Our Blog</a></li>
-                            <li><a href="<?php echo esc_url( home_url( '/contact/' ) ); ?>">Contact Us</a></li>
-                            <li><a href="<?php echo esc_url( home_url( '/careers/' ) ); ?>">Careers</a></li>
-                        </ul>
+                        <?php if ( $f2_html ) :
+                            echo wp_kses( $f2_html, self::nav_kses_allowed() );
+                        else : ?>
+                            <ul class="tc-footer__links"><?php echo $company_items; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built above from esc_url()/esc_html() only. ?></ul>
+                        <?php endif; ?>
                     </div>
+                    <?php endif; ?>
 
                     <!-- Col 5: Support -->
                     <div class="tc-footer__col">
                         <h4 class="tc-footer__heading">Support</h4>
                         <ul class="tc-footer__links">
-                            <li><a href="<?php echo esc_url( home_url( '/faq/' ) ); ?>">FAQ</a></li>
-                            <li><a href="<?php echo esc_url( home_url( '/shipping-returns/' ) ); ?>">Shipping &amp; Returns</a></li>
+                            <?php echo $tc_page_link( 'faq', 'FAQ' ) . $tc_page_link( 'shipping-returns', 'Shipping & Returns' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- built above from esc_url()/esc_html() only. ?>
                             <li><a href="<?php echo esc_url( $tc_privacy_url ); ?>">Privacy Policy</a></li>
                             <li><a href="<?php echo esc_url( $tc_terms_url ); ?>">Terms of Service</a></li>
                         </ul>
@@ -2622,17 +2757,43 @@ JS;
     }
 
 
+    /**
+     * B92-1c (S555): every shortcode tag core registers. A WP page carrying any
+     * of them needs the storefront assets (cart drawer, add-to-cart, icons).
+     */
+    private const CORE_SHORTCODES = [
+        'titancart_cart', 'titancart_checkout', 'titancart_account', 'titancart_shop',
+        'titancart_faq', 'titancart_testimonials', 'titancart_gift_cards', 'titancart_wishlist',
+        'titancart_my_orders', 'titancart_reviews', 'titancart_review_form',
+    ];
+
+    public static function has_titancart_shortcode( string $content ): bool {
+        if ( $content === '' || strpos( $content, '[titancart_' ) === false ) {
+            return false;
+        }
+        foreach ( self::CORE_SHORTCODES as $tag ) {
+            if ( has_shortcode( $content, $tag ) ) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static function enqueue_assets(): void {
         $is_tc = self::is_tc_page();
         $theme = defined( 'TITANCART_THEME_ACTIVE' );
+        // B92 (S555): a WordPress page carrying one of our shortcodes needs the
+        // same route-specific assets as the route itself (account.css on a
+        // [titancart_account] page, checkout.css on [titancart_checkout]).
+        $sc_post    = is_singular() ? get_post() : null;
+        $sc_content = $sc_post ? (string) $sc_post->post_content : '';
 
         // On non-TC pages, only load global assets when theme is active
         // (theme homepage has product cards with Add to Cart) — or when the page
         // carries one of our content shortcodes (FAQ accordion, S478).
         if ( ! $is_tc && ! $theme ) {
             $post = is_singular() ? get_post() : null;
-            if ( ! $post || ! has_shortcode( (string) $post->post_content, 'titancart_faq' ) ) {
+            if ( ! $post || ! self::has_titancart_shortcode( (string) $post->post_content ) ) {
                 return;
             }
         }
@@ -2705,7 +2866,7 @@ JS;
         }
 
         // Checkout JS (only on checkout page).
-        if ( get_query_var( 'tc_checkout' ) ) {
+        if ( get_query_var( 'tc_checkout' ) || ( $sc_content !== '' && has_shortcode( $sc_content, 'titancart_checkout' ) ) ) {
             // Checkout-specific CSS with ID-scoped selectors to override theme.
             $ck_css = TITANCART_PATH . 'assets/css/checkout.css';
             if ( file_exists( $ck_css ) ) {
@@ -2756,8 +2917,8 @@ JS;
         // Wishlist JS is enqueued by WishlistModule::enqueue_scripts() with
         // proper localization (titancartWishlist config). Do NOT duplicate here.
 
-        // Account CSS + JS (only on my-account pages).
-        if ( get_query_var( 'tc_account' ) ) {
+        // Account CSS + JS (my-account route, or a page carrying [titancart_account] — B92, S555).
+        if ( get_query_var( 'tc_account' ) || ( $sc_content !== '' && has_shortcode( $sc_content, 'titancart_account' ) ) ) {
             $acct_css = TITANCART_PATH . 'assets/css/account.css';
             if ( file_exists( $acct_css ) ) {
                 wp_enqueue_style( 'titancart-account-css', TITANCART_URL . 'assets/css/account.css', [ 'titancart-frontend' ], filemtime( $acct_css ) );
@@ -2877,7 +3038,7 @@ JS;
             'accountUrl'           => home_url( '/my-account/' ),
             'searchUrl'            => home_url( '/search/' ),
             'enableQuickView'      => SettingsService::bool( 'appearance', 'enable_quick_view', true ),
-            'searchMinLength'      => SettingsService::int( 'appearance', 'search_min_length', 1 ),
+            'searchMinLength'      => SettingsService::int( 'general', 'search_min_length', 1 ), // B89-2 (S555): the field is saved under `general`.
             'allowShoppingGuest'   => SettingsService::get( 'checkout', 'allow_shopping_unlogged', 'allow' ),
             'showStockCount'       => SettingsService::bool( 'appearance', 'show_number_available', false ),
             'showFilterCounts'     => SettingsService::bool( 'general', 'catalog_show_filter_counts', false ),
@@ -2914,30 +3075,7 @@ JS;
     }
 
     // ── Shortcodes (allow embedding in a WP page as fallback) ─────────────────
-
-    public static function shortcode_cart( array $atts ): string {
-        $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
-        $cart_manager = new \TitanCart\Modules\Cart\CartManager();
-        $cart = $cart_manager->get_cart( null, $lang );
-        return TemplateLoader::get_template( 'cart/cart.php', [
-            'cart' => $cart,
-            'lang' => $lang,
-        ], true );
-    }
-
-    public static function shortcode_checkout( array $atts ): string {
-        $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
-        $checkout_mgr = new \TitanCart\Modules\Checkout\CheckoutManager();
-        return TemplateLoader::get_template( 'checkout/checkout.php', [
-            'data' => $checkout_mgr->get_checkout_data( $lang ),
-            'lang' => $lang,
-        ], true );
-    }
-
-    public static function shortcode_account( array $atts ): string {
-        $section = sanitize_key( $atts['section'] ?? 'dashboard' );
-        return TemplateLoader::get_template( 'account/dashboard.php', [ 'section' => $section ], true );
-    }
+    // B92-3 (S555): cart / checkout / account shortcodes live in their modules.
 
     public static function shortcode_shop( array $atts ): string {
         $atts = shortcode_atts( [
@@ -3363,19 +3501,43 @@ JS;
     // ── Document title ─────────────────────────────────────────────────────────
 
     public static function page_title( array $parts ): array {
+        // B93: a dedicated SEO plugin owns the document title — leave the parts alone.
+        if ( SeoService::seo_plugin_active() ) {
+            return $parts;
+        }
+        $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
+
         if ( get_query_var( 'tc_product' ) ) {
             global $wpdb;
             $p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
             $slug = sanitize_text_field( get_query_var( 'tc_product' ) );
             $row  = $wpdb->get_row( $wpdb->prepare(
                 "SELECT t.name, t.meta_title FROM {$p}products p
-                 LEFT JOIN {$p}product_translations t ON t.product_id = p.id AND t.language_code = 'en'
+                 LEFT JOIN {$p}product_translations t ON t.product_id = p.id AND t.language_code = %s
                  WHERE p.slug = %s AND p.deleted_at IS NULL LIMIT 1",
+                $lang,
                 $slug
             ) );
             if ( $row ) {
-                $title = ! empty( $row->meta_title ) ? $row->meta_title : $row->name;
-                if ( $title ) {
+                $title = (string) $row->meta_title;
+                if ( $title === '' ) {
+                    // No Page title on the product → Settings → SEO → "Default meta
+                    // title" template (B93). When the template carries {site_name}
+                    // the rendered title already ends in it, so blank the 'site'
+                    // part WordPress would otherwise append a second time.
+                    $tpl   = SettingsService::get( 'seo', 'default_meta_title', '{product_name} | {site_name}' );
+                    $title = SeoService::render_template( $tpl, [
+                        'product_name' => (string) $row->name,
+                        'site_name'    => (string) get_bloginfo( 'name' ),
+                    ] );
+                    if ( $title !== '' && strpos( $tpl, '{site_name}' ) !== false ) {
+                        $parts['site'] = '';
+                    }
+                }
+                if ( $title === '' ) {
+                    $title = (string) $row->name;
+                }
+                if ( $title !== '' ) {
                     $parts['title'] = $title;
                 }
             }
@@ -3385,8 +3547,9 @@ JS;
             $slug = sanitize_text_field( get_query_var( 'tc_category' ) );
             $row  = $wpdb->get_row( $wpdb->prepare(
                 "SELECT t.name, t.meta_title FROM {$p}categories c
-                 LEFT JOIN {$p}category_translations t ON t.category_id = c.id AND t.language_code = 'en'
+                 LEFT JOIN {$p}category_translations t ON t.category_id = c.id AND t.language_code = %s
                  WHERE c.slug = %s AND c.deleted_at IS NULL LIMIT 1",
+                $lang,
                 $slug
             ) );
             if ( $row ) {

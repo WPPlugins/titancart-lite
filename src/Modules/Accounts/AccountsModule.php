@@ -5,7 +5,7 @@
  * Registers:
  *   - [titancart_account]     My Account shortcode (login + sub-pages)
  *   - WP hooks for customer sync (user_register, wp_login)
- *   - Rewrite tags/rules for /my-account/ sub-pages
+ *   - tc_account_page query var (rewrite rules live in StorefrontModule)
  *   - REST routes via AccountController
  *
  * @package TitanCart\Modules\Accounts
@@ -14,6 +14,7 @@
 namespace TitanCart\Modules\Accounts;
 
 use TitanCart\Storefront\TemplateLoader;
+use TitanCart\Storefront\StorefrontModule;
 use TitanCart\REST\Accounts\AccountController;
 
 defined( 'ABSPATH' ) || exit;
@@ -34,8 +35,8 @@ class AccountsModule {
         add_action( 'wp_login',          [ $instance, 'on_wp_login' ],      10, 2 );
         add_action( 'delete_user',       [ $instance, 'on_user_deleted' ],  10, 1 );
 
-        // Rewrite rules for pretty /my-account/ URLs.
-        add_action( 'init',              [ $instance, 'register_rewrite_rules' ] );
+        // tc_account_page query var (the /my-account/ rewrite rules live in
+        // StorefrontModule::register_extra_rewrite_rules — B92-3, S555).
         add_filter( 'query_vars',        [ $instance, 'add_query_vars' ] );
 
         // Order stats — keep customer aggregate counters in sync. On COMMIT, not
@@ -150,11 +151,15 @@ class AccountsModule {
                 break;
 
             default: // dashboard
-                $recent_orders = self::$manager->get_order_history( (int) $customer['id'], 1, 5 );
-                TemplateLoader::get( 'account/dashboard.php', [
-                    'customer'      => $customer,
-                    'recent_orders' => $recent_orders['items'],
-                ] );
+                // B92-1a (S555): same data set the /my-account/ route builds
+                // (logged_in, orders, totals, addresses…) so the shortcode shows
+                // the real dashboard, not the login panel. is_shortcode skips the
+                // template's get_header()/get_footer() — the host page has them.
+                $dash_data = StorefrontModule::build_template_data( 'tc_account' );
+                TemplateLoader::get( 'account/dashboard.php', array_merge( $dash_data, [
+                    'section'      => 'dashboard',
+                    'is_shortcode' => true,
+                ] ) );
                 break;
         }
 
@@ -203,6 +208,9 @@ class AccountsModule {
      * @param  \WP_User  $wp_user
      */
     public function on_wp_login( string $username, \WP_User $wp_user ): void {
+        // B88-10b (S555): Administrators list reads this meta (MySQL datetime, site time).
+        update_user_meta( $wp_user->ID, 'last_login', current_time( 'mysql' ) );
+
         $repo = new CustomerRepository();
         if ( ! $repo->find_by_wp_user( $wp_user->ID ) ) {
             $repo->create( [
@@ -269,14 +277,6 @@ class AccountsModule {
     // ══════════════════════════════════════════════════════════════════════════
     // REWRITE RULES
     // ══════════════════════════════════════════════════════════════════════════
-
-    /**
-     * Register rewrite rules for pretty my-account URLs.
-     * e.g. /my-account/orders/  →  ?tc_account_page=orders
-     */
-    public function register_rewrite_rules(): void {
-        add_rewrite_rule( '^my-account/([a-z-]+)/?$', 'index.php?tc_account_page=$matches[1]', 'top' );
-    }
 
     /**
      * Expose tc_account_page to WP's query var system.

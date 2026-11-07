@@ -39,6 +39,16 @@ class ImportService {
 	 */
 	private array $touched_review_products = [];
 
+	/**
+	 * Non-fatal notes the writers raise for the row being imported (B91):
+	 * an unknown tax class name, an image that could not be fetched. Reset
+	 * by processJob() before each row and appended to the job log as
+	 * "Row N (warning): …" when the row itself succeeds.
+	 *
+	 * @var string[]
+	 */
+	private array $row_warnings = [];
+
 	/** Allowed MIME types for upload. */
 	const ALLOWED_MIMES = [ 'text/csv', 'text/plain', 'application/csv', 'application/octet-stream' ];
 
@@ -276,9 +286,21 @@ class ImportService {
 		$settings   = json_decode( $job->settings, true ) ?: [];
 		$file_path  = $settings['file_path'] ?? '';
 		$column_map = $settings['column_map'] ?? [];
-		$offset     = (int) $job->processed; // rows already done
 		$skip_err   = ! empty( $settings['skip_errors'] );
 		$update_ex  = ! empty( $settings['update_existing'] );
+		$total_rows = (int) $job->total_rows;
+
+		// B91 (0.2.72): the batch cursor is the number of CSV rows READ, kept
+		// as `rows_read` in the job's settings JSON (no schema change). The
+		// `processed` column keeps counting successful rows — the SPA's
+		// "N of M" label. Before, the cursor WAS the success count, so with
+		// "skip errors" (the SPA always sends it) every failed row shifted the
+		// next batch back by one: rows after a bad row were imported twice and
+		// a permanently failing tail rescheduled every 5 s forever. Jobs that
+		// were mid-flight when the store upgraded have no `rows_read` yet and
+		// fall back to `processed` — exactly where the old code would have
+		// resumed them.
+		$offset = (int) ( $settings['rows_read'] ?? $job->processed );
 		$this->current_job_settings = $settings;
 
 		if ( ! file_exists( $file_path ) ) {
@@ -289,60 +311,79 @@ class ImportService {
 		// Mark running.
 		$wpdb->update( $table, [ 'status' => 'running' ], [ 'id' => $job_id ] );
 
-		// Read header + one batch.
-		[ $headers, $rows ] = $this->readCsvBatch( $file_path, $offset, self::BATCH_SIZE );
+		// Never read past total_rows: a test import clamps it to 5 in
+		// startJob(), and the old BATCH_SIZE read ignored that clamp.
+		$limit = min( self::BATCH_SIZE, max( 0, $total_rows - $offset ) );
+		$rows  = [];
+		if ( $limit > 0 ) {
+			[ , $rows ] = $this->readCsvBatch( $file_path, $offset, $limit );
+		}
 
 		if ( empty( $rows ) ) {
 			// Nothing left — mark complete.
+			$settings['rows_read'] = max( $offset, $total_rows );
 			$wpdb->update( $table, [
 				'status'       => 'completed',
+				'settings'     => wp_json_encode( $settings ),
 				'completed_at' => current_time( 'mysql' ),
 			], [ 'id' => $job_id ] );
 			wp_delete_file( $file_path );
 			return;
 		}
 
-		$processed   = 0;
+		$successes   = 0;
 		$error_count = (int) $job->errors;
 		$log_lines   = $job->log ? explode( "\n", $job->log ) : [];
 
-		foreach ( $rows as $row ) {
-			$mapped = $this->mapRow( $row, $column_map );
+		foreach ( $rows as $i => $row ) {
+			// Header is CSV line 1, so data row $i of this batch is line
+			// $offset + $i + 2 — the same numbering validate() reports.
+			$row_num = $offset + $i + 2;
+			$mapped  = $this->mapRow( $row, $column_map );
+			$this->row_warnings = [];
 			try {
 				$this->writeRow( $mapped, $job->type, $update_ex );
-				$processed++;
+				$successes++;
+				foreach ( $this->row_warnings as $warning ) {
+					$log_lines[] = sprintf( 'Row %d (warning): %s', $row_num, $warning );
+				}
 			} catch ( \Throwable $e ) {
 				$error_count++;
-				$log_lines[] = sprintf( 'Row %d: %s', $offset + $processed + 1, $e->getMessage() );
+				$log_lines[] = sprintf( 'Row %d: %s', $row_num, $e->getMessage() );
 				if ( ! $skip_err ) {
+					$settings['rows_read'] = $offset + $i + 1;
 					$wpdb->update( $table, [
 						'status'     => 'failed',
-						'processed'  => $offset + $processed,
+						'processed'  => (int) $job->processed + $successes,
 						'errors'     => $error_count,
 						'log'        => implode( "\n", array_slice( $log_lines, -200 ) ),
+						'settings'   => wp_json_encode( $settings ),
 					], [ 'id' => $job_id ] );
 					$this->flushReviewRatings(); // B70: rows written before the failure still count.
 					return;
 				}
 			}
 		}
+		$this->row_warnings = [];
 
 		// B70 (0.2.54): every product that received a review in this batch gets
 		// its rating_avg / rating_count recomputed — once per batch, before the
 		// job is marked complete or re-scheduled.
 		$this->flushReviewRatings();
 
-		$new_processed = $offset + $processed;
+		$rows_read             = $offset + count( $rows );
+		$settings['rows_read'] = $rows_read;
 
 		// Update progress.
 		$wpdb->update( $table, [
-			'processed'  => $new_processed,
+			'processed'  => (int) $job->processed + $successes,
 			'errors'     => $error_count,
 			'log'        => implode( "\n", array_slice( $log_lines, -200 ) ),
+			'settings'   => wp_json_encode( $settings ),
 		], [ 'id' => $job_id ] );
 
 		// Schedule next batch if there's more to do.
-		if ( $new_processed < (int) $job->total_rows ) {
+		if ( $rows_read < $total_rows ) {
 			wp_schedule_single_event( time() + 5, 'titancart_process_import', [ $job_id ] );
 		} else {
 			$wpdb->update( $table, [
@@ -375,7 +416,7 @@ class ImportService {
 		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
 		return $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, type, filename, total_rows, processed, errors, status, created_at, completed_at
+				"SELECT id, type, filename, total_rows, processed, errors, status, settings, created_at, completed_at
 				   FROM {$table}
 				  ORDER BY id DESC
 				  LIMIT %d OFFSET %d",
@@ -409,7 +450,7 @@ class ImportService {
 					'shipping_freight', 'free_shipping', 'requires_shipping',
 					'tax_class', 'product_type', 'visibility', 'featured',
 					'is_downloadable', 'images', 'position',
-					'search_words', 'page_title',
+					'search_words',
 					'variation_group_code', 'variation_set_as_default',
 				],
 				'labels' => [
@@ -451,7 +492,6 @@ class ImportService {
 					'images'              => 'Images',
 					'position'            => 'Position',
 					'search_words'        => 'Search Words',
-					'page_title'          => 'Page Title',
 					'variation_group_code'      => 'Variation Group Code',
 					'variation_set_as_default'  => 'Variation Set as Default',
 				],
@@ -486,7 +526,7 @@ class ImportService {
 					'shipping_freight'    => 'Per-product shipping surcharge (numeric)',
 					'free_shipping'       => '1 = free shipping, 0 = standard',
 					'requires_shipping'   => '1 = physical (needs shipping), 0 = virtual/digital',
-					'tax_class'           => 'Tax class name',
+					'tax_class'           => 'Tax class name (as shown under Tax Rules; unknown names are logged and skipped)',
 					'product_type'        => 'simple, variable, downloadable, or virtual',
 					'visibility'          => 'visible, catalog, search, or hidden',
 					'featured'            => '1 = featured product, 0 = normal',
@@ -494,7 +534,6 @@ class ImportService {
 					'images'              => 'Image URLs or filenames, pipe-separated (e.g. img1.jpg|img2.jpg)',
 					'position'            => 'Sort position (integer)',
 					'search_words'        => 'Additional search terms, comma-separated',
-					'page_title'          => 'Browser page title (uses meta_title if blank)',
 					'variation_group_code'      => 'Group code to link products as variations (e.g. TSHIRT-001). Products sharing the same code appear as one product with selectable attributes.',
 					'variation_set_as_default'  => 'Y or 1 = this variation is selected by default on the storefront',
 				],
@@ -527,14 +566,13 @@ class ImportService {
 				'required' => [ 'order_id', 'email' ],
 				'optional' => [
 					'status', 'subtotal', 'discount', 'shipping_cost', 'tax_amount', 'total',
-					'currency_code', 'customer_notes', 'admin_notes',
+					'currency_code', 'customer_notes',
 					'billing_first_name', 'billing_last_name', 'billing_company',
 					'billing_address_1', 'billing_address_2', 'billing_city',
 					'billing_state', 'billing_zipcode', 'billing_country', 'billing_phone',
 					'shipping_first_name', 'shipping_last_name',
 					'shipping_address_1', 'shipping_address_2', 'shipping_city',
 					'shipping_state', 'shipping_zipcode', 'shipping_country', 'shipping_phone',
-					'date',
 				],
 				'labels' => [
 					'order_id'              => 'Order ID',
@@ -547,7 +585,6 @@ class ImportService {
 					'total'                 => 'Total',
 					'currency_code'         => 'Currency Code',
 					'customer_notes'        => 'Customer Notes',
-					'admin_notes'           => 'Admin Notes',
 					'billing_first_name'    => 'Billing First Name',
 					'billing_last_name'     => 'Billing Last Name',
 					'billing_company'       => 'Billing Company',
@@ -567,12 +604,11 @@ class ImportService {
 					'shipping_zipcode'      => 'Shipping Zipcode',
 					'shipping_country'      => 'Shipping Country',
 					'shipping_phone'        => 'Shipping Phone',
-					'date'                  => 'Date',
 				],
 				'descriptions' => [
 					'order_id'              => 'Order ID (required, used for matching)',
 					'email'                 => 'Customer email (required)',
-					'status'                => 'O=Open, P=Paid, C=Complete, F=Failed, D=Declined, B=Backordered, I=Cancelled',
+					'status'                => 'Order status handle: pending, processing, on_hold, completed, cancelled, refunded, or failed (default: pending)',
 					'subtotal'              => 'Order subtotal (numeric)',
 					'discount'              => 'Discount amount (numeric)',
 					'shipping_cost'         => 'Shipping cost (numeric)',
@@ -580,7 +616,6 @@ class ImportService {
 					'total'                 => 'Order total (numeric)',
 					'currency_code'         => 'ISO 4217 currency code (e.g. USD)',
 					'customer_notes'        => 'Notes from the customer',
-					'admin_notes'           => 'Internal admin notes',
 					'billing_first_name'    => 'Billing first name',
 					'billing_last_name'     => 'Billing last name',
 					'billing_company'       => 'Billing company',
@@ -600,7 +635,6 @@ class ImportService {
 					'shipping_zipcode'      => 'Shipping ZIP/postcode',
 					'shipping_country'      => 'Shipping country code (e.g. US)',
 					'shipping_phone'        => 'Shipping phone',
-					'date'                  => 'Order date (YYYY-MM-DD or YYYY-MM-DD HH:MM:SS)',
 				],
 			],
 			'order_items' => [
@@ -647,7 +681,7 @@ class ImportService {
 					'email'        => 'Reviewer email',
 					'title'        => 'Review title/headline',
 					'content'      => 'Review text',
-					'status'       => 'pending, approved, or rejected (default: approved)',
+					'status'       => 'pending, approved, rejected, or spam (default: approved)',
 					'ip_address'   => 'Reviewer IP address',
 					'date'         => 'Review date (YYYY-MM-DD)',
 				],
@@ -724,7 +758,7 @@ class ImportService {
 	 * @return string[]
 	 */
 	public function supportedTypes(): array {
-		return [ 'products', 'categories', 'orders', 'order_items', 'reviews', 'customers' ];
+		return [ 'products', 'categories', 'orders', 'order_items', 'reviews', 'waitlist', 'customers' ];
 	}
 
 	/**
@@ -1000,7 +1034,7 @@ class ImportService {
 		if ( $type === 'products' ) {
 			$this->writeProduct( $row, $update_existing, $settings );
 		} elseif ( $type === 'categories' ) {
-			$this->writeCategory( $row, $update_existing );
+			$this->writeCategory( $row, $update_existing, $settings );
 		} elseif ( $type === 'customers' ) {
 			$this->writeCustomer( $row, $update_existing );
 		} elseif ( $type === 'orders' ) {
@@ -1057,7 +1091,6 @@ class ImportService {
 		if ( isset( $row['status'] ) && $row['status'] !== '' )     $product_data['status']         = $this->normalizeStatus( $row['status'], 'active' );
 		if ( isset( $row['weight'] ) && $row['weight'] !== '' )     $product_data['weight']         = (float) $row['weight'];
 		if ( isset( $row['quantity'] ) && $row['quantity'] !== '' ) $product_data['stock_quantity']  = (int) $row['quantity'];
-		if ( isset( $row['free_shipping'] ) )                       $product_data['free_shipping']  = ( $row['free_shipping'] && $row['free_shipping'] !== '0' ) ? 1 : 0;
 		if ( isset( $row['min_qty'] ) && $row['min_qty'] !== '' )   $product_data['min_quantity']   = max( 1, (int) $row['min_qty'] );
 		if ( isset( $row['max_qty'] ) && $row['max_qty'] !== '' )   $product_data['max_quantity']   = (int) $row['max_qty'];
 		if ( isset( $row['qty_step'] ) && $row['qty_step'] !== '' ) $product_data['quantity_step']  = max( 1, (int) $row['qty_step'] );
@@ -1072,13 +1105,43 @@ class ImportService {
 		if ( isset( $row['height'] ) && $row['height'] !== '' )                 $product_data['height']           = (float) $row['height'];
 		if ( isset( $row['dimension_unit'] ) && $row['dimension_unit'] !== '' ) $product_data['dimension_unit']   = in_array( $row['dimension_unit'], ['cm','mm','in'], true ) ? $row['dimension_unit'] : 'cm';
 		if ( isset( $row['shipping_freight'] ) && $row['shipping_freight']!=='') $product_data['shipping_freight']= (float) $row['shipping_freight'];
-		if ( isset( $row['requires_shipping'] ) )                               $product_data['requires_shipping']= ( $row['requires_shipping'] && $row['requires_shipping'] !== '0' ) ? 1 : 0;
-		if ( isset( $row['is_downloadable'] ) )                                 $product_data['is_downloadable']  = ( $row['is_downloadable'] && $row['is_downloadable'] !== '0' ) ? 1 : 0;
-		if ( isset( $row['track_inventory'] ) )                                 $product_data['track_inventory']  = ( $row['track_inventory'] && $row['track_inventory'] !== '0' ) ? 1 : 0;
-		if ( isset( $row['allow_backorders'] ) )                                $product_data['allow_backorders'] = ( $row['allow_backorders'] && $row['allow_backorders'] !== '0' ) ? 1 : 0;
 		if ( isset( $row['stock_status'] ) && $row['stock_status'] !== '' )     $product_data['stock_status']     = in_array( $row['stock_status'], ['in_stock','out_of_stock','on_backorder'], true ) ? $row['stock_status'] : 'in_stock';
 		if ( isset( $row['visibility'] ) && $row['visibility'] !== '' )         $product_data['visibility']       = in_array( $row['visibility'], ['visible','catalog','search','hidden'], true ) ? $row['visibility'] : 'visible';
-		if ( isset( $row['featured'] ) )                                        $product_data['featured']         = ( $row['featured'] && $row['featured'] !== '0' ) ? 1 : 0;
+
+		// Yes/no columns (B91): a mapped-but-blank cell leaves the column
+		// untouched on update, and "no"/"n"/"false"/"off" mean 0. Before,
+		// anything other than '' / '0' counted as 1 — so "no" switched a flag
+		// ON and a blank cell switched it OFF.
+		foreach ( [ 'free_shipping', 'requires_shipping', 'is_downloadable', 'track_inventory', 'allow_backorders', 'featured' ] as $flag ) {
+			if ( ! isset( $row[ $flag ] ) ) {
+				continue;
+			}
+			$bool = $this->parseBool( (string) $row[ $flag ] );
+			if ( $bool !== null ) {
+				$product_data[ $flag ] = $bool;
+			}
+		}
+
+		// Fields that were in the field map but never written (B91): the
+		// columns exist on tc_products as out_of_stock_actions, search_words
+		// and tax_class_id (Schema.php). Tax class is matched by its name
+		// (current language) or handle; an unknown name is left unset and
+		// noted in the job log rather than failing the row.
+		if ( isset( $row['out_of_stock_action'] ) && $row['out_of_stock_action'] !== '' ) {
+			$oos = strtolower( trim( $row['out_of_stock_action'] ) );
+			$product_data['out_of_stock_actions'] = in_array( $oos, [ 'none', 'buy', 'subscribe' ], true ) ? $oos : 'none';
+		}
+		if ( isset( $row['search_words'] ) && $row['search_words'] !== '' ) {
+			$product_data['search_words'] = sanitize_textarea_field( $row['search_words'] );
+		}
+		if ( isset( $row['tax_class'] ) && $row['tax_class'] !== '' ) {
+			$tax_class_id = $this->resolveTaxClassId( $row['tax_class'], $lang );
+			if ( $tax_class_id > 0 ) {
+				$product_data['tax_class_id'] = $tax_class_id;
+			} else {
+				$this->row_warnings[] = sprintf( "Tax class '%s' not found under Tax Rules — tax class left unchanged.", sanitize_text_field( $row['tax_class'] ) );
+			}
+		}
 
 		// Set quantity to zero option (for all products being imported).
 		// S206 fix: column is `stock_quantity` on tc_products (not the old
@@ -1193,8 +1256,7 @@ class ImportService {
 
 		// Product Group / Variation linking
 		if ( ! empty( $row['variation_group_code'] ) ) {
-			$is_default = ! empty( $row['variation_set_as_default'] )
-				&& in_array( strtolower( trim( $row['variation_set_as_default'] ) ), [ '1', 'y', 'yes', 'true' ], true );
+			$is_default = $this->parseBool( (string) ( $row['variation_set_as_default'] ?? '' ) ) === 1;
 			$this->linkProductGroup( $product_id, trim( $row['variation_group_code'] ), $is_default );
 		}
 
@@ -1204,7 +1266,7 @@ class ImportService {
 		}
 	}
 
-	private function writeCategory( array $row, bool $update_existing ): void {
+	private function writeCategory( array $row, bool $update_existing, array $settings = [] ): void {
 		global $wpdb;
 		$cats_table  = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'categories';
 		$trans_table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'category_translations';
@@ -1214,6 +1276,13 @@ class ImportService {
 		if ( ! $name ) {
 			throw new \RuntimeException( 'Category name is empty.' );
 		}
+
+		// Import strategy (B91): import_all (default — update existing, create
+		// new), update_only, create_only — the same setting writeProduct()
+		// honours. Before, only the legacy update_existing flag was read and
+		// Create-only inserted a duplicate category on every run. Jobs without
+		// the setting keep the legacy meaning of that flag.
+		$strategy = $settings['import_strategy'] ?? ( $update_existing ? 'import_all' : 'create_only' );
 
 		// Resolve parent.
 		$parent_id = 0;
@@ -1228,38 +1297,55 @@ class ImportService {
 			);
 		}
 
-		// Check for existing by name + parent (when update_existing).
-		$existing_id = null;
-		if ( $update_existing ) {
-			$existing_id = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT c.id FROM {$cats_table} c
-					 JOIN {$trans_table} t ON t.category_id = c.id AND t.language_code = %s
-					 WHERE c.parent_id = %d AND t.name = %s AND c.deleted_at IS NULL LIMIT 1",
-					$lang, $parent_id, $name
-				)
-			);
+		// Always look up the existing category by name + parent (+ language).
+		$existing_id = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT c.id FROM {$cats_table} c
+				 JOIN {$trans_table} t ON t.category_id = c.id AND t.language_code = %s
+				 WHERE c.parent_id = %d AND t.name = %s AND c.deleted_at IS NULL LIMIT 1",
+				$lang, $parent_id, $name
+			)
+		);
+
+		if ( $strategy === 'update_only' && ! $existing_id ) {
+			return; // skip — category doesn't exist and strategy says update only
+		}
+		if ( $strategy === 'create_only' && $existing_id ) {
+			return; // skip — category already exists and strategy says create only
 		}
 
-		$status = $this->normalizeStatus( $row['status'] ?? 'active', 'active' );
-		$slug   = sanitize_title( $row['slug'] ?? $name );
+		$has_status   = isset( $row['status'] ) && $row['status'] !== '';
+		$has_position = isset( $row['position'] ) && $row['position'] !== '';
+		$has_slug     = isset( $row['slug'] ) && $row['slug'] !== '';
 
-		if ( $existing_id && $update_existing ) {
-			$wpdb->update( $cats_table, [
-				'parent_id'  => $parent_id,
-				'slug'       => $slug,
-				'status'     => $status,
-				'updated_at' => current_time( 'mysql' ),
-			], [ 'id' => $existing_id ] );
+		if ( $existing_id ) {
+			// Update: only touch what the CSV actually supplies. The slug is
+			// left alone unless the CSV has one — regenerating it from the
+			// name on every re-import churned category URLs.
+			$cat_data = [ 'updated_at' => current_time( 'mysql' ) ];
+			if ( $has_slug ) {
+				$cat_data['slug'] = sanitize_title( $row['slug'] );
+			}
+			if ( $has_status ) {
+				$cat_data['status'] = $this->normalizeStatus( $row['status'], 'active' );
+			}
+			if ( $has_position ) {
+				$cat_data['position'] = max( 0, (int) $row['position'] );
+			}
+			$wpdb->update( $cats_table, $cat_data, [ 'id' => $existing_id ] );
 			$cat_id = $existing_id;
 		} else {
-			$wpdb->insert( $cats_table, [
+			$cat_data = [
 				'parent_id'  => $parent_id,
-				'slug'       => $slug,
-				'status'     => $status,
+				'slug'       => $has_slug ? sanitize_title( $row['slug'] ) : $this->generateSlug( $name, $cats_table, 'slug', 0 ),
+				'status'     => $has_status ? $this->normalizeStatus( $row['status'], 'active' ) : 'active',
 				'created_at' => current_time( 'mysql' ),
 				'updated_at' => current_time( 'mysql' ),
-			] );
+			];
+			if ( $has_position ) {
+				$cat_data['position'] = max( 0, (int) $row['position'] );
+			}
+			$wpdb->insert( $cats_table, $cat_data );
 			$cat_id = (int) $wpdb->insert_id;
 			if ( ! $cat_id ) {
 				throw new \RuntimeException( esc_html( "Failed to insert category: {$wpdb->last_error}" ) );
@@ -1270,10 +1356,17 @@ class ImportService {
 			'category_id'   => $cat_id,
 			'language_code' => $lang,
 			'name'          => $name,
-			'description'   => wp_kses_post( $row['description'] ?? '' ),
-			'meta_title'    => sanitize_text_field( $row['meta_title'] ?? '' ),
-			'meta_desc'     => sanitize_textarea_field( $row['meta_description'] ?? '' ),
 		];
+		if ( $existing_id ) {
+			// Blank cells must not wipe existing text (same guards as writeProduct).
+			if ( isset( $row['description'] ) && $row['description'] !== '' )           $trans_data['description'] = wp_kses_post( $row['description'] );
+			if ( isset( $row['meta_title'] ) && $row['meta_title'] !== '' )             $trans_data['meta_title']  = sanitize_text_field( $row['meta_title'] );
+			if ( isset( $row['meta_description'] ) && $row['meta_description'] !== '' ) $trans_data['meta_desc']   = sanitize_textarea_field( $row['meta_description'] );
+		} else {
+			$trans_data['description'] = wp_kses_post( $row['description'] ?? '' );
+			$trans_data['meta_title']  = sanitize_text_field( $row['meta_title'] ?? '' );
+			$trans_data['meta_desc']   = sanitize_textarea_field( $row['meta_description'] ?? '' );
+		}
 
 		$existing_trans = $wpdb->get_var(
 			$wpdb->prepare(
@@ -1290,93 +1383,115 @@ class ImportService {
 	}
 
 	private function writeCustomer( array $row, bool $update_existing ): void {
-		global $wpdb;
-		$customers_table  = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'customers';
-		$addresses_table  = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'customer_addresses';
-
 		$email = sanitize_email( $row['email'] ?? '' );
 		if ( ! $email ) {
 			throw new \RuntimeException( 'Customer email is empty.' );
 		}
 
+		$first = sanitize_text_field( $row['first_name'] ?? '' );
+		$last  = sanitize_text_field( $row['last_name'] ?? '' );
+		$phone = sanitize_text_field( $row['phone'] ?? '' );
+
 		// Check for existing WP user by email.
 		$wp_user = get_user_by( 'email', $email );
-		$user_id = 0;
 
-		if ( $wp_user && $update_existing ) {
-			$user_id = $wp_user->ID;
-		} elseif ( ! $wp_user ) {
+		if ( $wp_user && ! $update_existing ) {
+			// User exists but update_existing is false — skip silently.
+			return;
+		}
+
+		if ( $wp_user ) {
+			$user_id = (int) $wp_user->ID;
+		} else {
 			// Create WP user (no password — they'll use "forgot password").
+			// No explicit role: WordPress applies the site's default role
+			// (B91 — the old 'customer' role is not registered anywhere).
 			$user_id = wp_insert_user( [
 				'user_email'   => $email,
 				'user_login'   => $email,
-				'first_name'   => sanitize_text_field( $row['first_name'] ?? '' ),
-				'last_name'    => sanitize_text_field( $row['last_name'] ?? '' ),
-				'display_name' => trim( sanitize_text_field( ( $row['first_name'] ?? '' ) . ' ' . ( $row['last_name'] ?? '' ) ) ) ?: $email,
-				'role'         => 'customer',
+				'first_name'   => $first,
+				'last_name'    => $last,
+				'display_name' => trim( $first . ' ' . $last ) ?: $email,
 				'user_pass'    => wp_generate_password( 16 ),
 			] );
 
 			if ( is_wp_error( $user_id ) ) {
 				throw new \RuntimeException( esc_html( "WP user creation failed for {$email}: " . $user_id->get_error_message() ) );
 			}
-		} else {
-			// User exists but update_existing is false — skip silently.
-			return;
+			$user_id = (int) $user_id;
 		}
 
-		// S203 — Upsert tc_customers row.
-		// Schema (canonical): tc_customers.wp_user_id BIGINT UNSIGNED NULL.
-		// Pre-S203 this used `user_id` (column does not exist — Pattern #167
-		// column-name lapse, same bug class as S202's writeReview rewrite).
-		$existing_tc = $wpdb->get_var(
-			$wpdb->prepare( "SELECT id FROM {$customers_table} WHERE wp_user_id = %d LIMIT 1", $user_id )
-		);
+		// B91: the tc_customers row goes through CustomerRepository — the same
+		// path registration and the admin Add Customer form use. It is found
+		// by WP user first, then by e-mail (a guest who ordered before has a
+		// live row with wp_user_id NULL; a second INSERT would hit UNIQUE
+		// (email) and fail silently). On a match only non-blank CSV cells are
+		// written, so a re-import never wipes names or phone.
+		$repo = new \TitanCart\Modules\Accounts\CustomerRepository();
+		$tc   = $repo->find_by_wp_user( $user_id ) ?: $repo->find_by_email( $email );
 
-		// S203 — `company` column does NOT exist on tc_customers (verified
-		// against Schema.php::customers L1649-1672 at S203 disk-survey). The
-		// pre-S203 INSERT here would have failed silently with "Unknown column
-		// 'company'" if any import row populated it. Company data flows
-		// naturally to customer_addresses below (which DOES have the column).
-		$customer_data = [
-			'wp_user_id' => $user_id,
-			'email'      => $email,
-			'first_name' => sanitize_text_field( $row['first_name'] ?? '' ),
-			'last_name'  => sanitize_text_field( $row['last_name'] ?? '' ),
-			'phone'      => sanitize_text_field( $row['phone'] ?? '' ),
-		];
-
-		if ( $existing_tc ) {
-			$wpdb->update( $customers_table, $customer_data, [ 'id' => $existing_tc ] );
-			$tc_customer_id = (int) $existing_tc;
+		if ( $tc ) {
+			$tc_customer_id = (int) $tc['id'];
+			$update         = [];
+			if ( $first !== '' ) {
+				$update['first_name'] = $first;
+			}
+			if ( $last !== '' ) {
+				$update['last_name'] = $last;
+			}
+			if ( $phone !== '' ) {
+				$update['phone'] = $phone;
+			}
+			if ( empty( $tc['wp_user_id'] ) ) {
+				$update['wp_user_id'] = $user_id;
+			}
+			if ( $update ) {
+				$update['updated_at'] = current_time( 'mysql' );
+				$repo->update( $tc_customer_id, $update );
+			}
 		} else {
-			$customer_data['created_at'] = current_time( 'mysql' );
-			$wpdb->insert( $customers_table, $customer_data );
-			$tc_customer_id = (int) $wpdb->insert_id;
+			$tc_customer_id = $repo->create( [
+				'wp_user_id' => $user_id,
+				'email'      => $email,
+				'first_name' => $first,
+				'last_name'  => $last,
+				'phone'      => $phone !== '' ? $phone : null,
+				'created_at' => current_time( 'mysql' ),
+			] );
+			if ( $tc_customer_id <= 0 ) {
+				throw new \RuntimeException( esc_html( "Customer record could not be created for {$email}" ) );
+			}
 		}
 
-		// S203 — Address row (if address data present).
-		// Schema (canonical): tc_customer_addresses.customer_id BIGINT UNSIGNED
-		// NOT NULL — FK to tc_customers.id (NOT the WP user_id). Pre-S203 this
-		// inserted `user_id` which does not exist on the schema (Pattern #167
-		// column-name lapse — addresses FK target mismatch). Now correctly
-		// scoped to the tc_customers row captured above.
-		if ( ! empty( $row['address_1'] ) && $tc_customer_id > 0 ) {
+		// Address: tc_customer_addresses.customer_id is the tc_customers.id
+		// (not the WP user id). A re-import UPDATES the customer's default
+		// billing address instead of adding another one each run (B91).
+		if ( ! empty( $row['address_1'] ) ) {
 			$addr_data = [
-				'customer_id' => $tc_customer_id,
-				'type'        => 'billing',
-				'is_default'  => 1,
-				'first_name'  => sanitize_text_field( $row['first_name'] ?? '' ),
-				'last_name'   => sanitize_text_field( $row['last_name'] ?? '' ),
-				'company'     => sanitize_text_field( $row['company'] ?? '' ),
-				'address_1'   => sanitize_text_field( $row['address_1'] ),
-				'address_2'   => sanitize_text_field( $row['address_2'] ?? '' ),
-				'city'        => sanitize_text_field( $row['city'] ?? '' ),
-				'state'       => sanitize_text_field( $row['state'] ?? '' ),
-				'postcode'    => sanitize_text_field( $row['postcode'] ?? '' ),
-				'country'     => strtoupper( sanitize_text_field( $row['country'] ?? '' ) ),
+				'type'       => 'billing',
+				'is_default' => 1,
+				'address_1'  => sanitize_text_field( $row['address_1'] ),
 			];
-			$wpdb->insert( $addresses_table, $addr_data );
+			if ( $first !== '' )                $addr_data['first_name'] = $first;
+			if ( $last !== '' )                 $addr_data['last_name']  = $last;
+			if ( isset( $row['company'] ) )     $addr_data['company']    = sanitize_text_field( $row['company'] );
+			if ( isset( $row['address_2'] ) )   $addr_data['address_2']  = sanitize_text_field( $row['address_2'] );
+			if ( isset( $row['city'] ) )        $addr_data['city']       = sanitize_text_field( $row['city'] );
+			if ( isset( $row['state'] ) )       $addr_data['state']      = sanitize_text_field( $row['state'] );
+			if ( isset( $row['postcode'] ) )    $addr_data['postcode']   = sanitize_text_field( $row['postcode'] );
+			if ( isset( $row['country'] ) )     $addr_data['country']    = strtoupper( sanitize_text_field( $row['country'] ) );
+
+			// get_addresses() orders is_default DESC, id ASC — the first
+			// billing row is the default one when a default exists.
+			$billing = $repo->get_addresses( $tc_customer_id, 'billing' );
+			if ( $billing ) {
+				$repo->update_address( (int) $billing[0]['id'], $tc_customer_id, $addr_data );
+			} else {
+				$addr_data['customer_id'] = $tc_customer_id;
+				$addr_data['first_name']  = $first;
+				$addr_data['last_name']   = $last;
+				$repo->create_address( $addr_data );
+			}
 		}
 	}
 
@@ -1434,9 +1549,59 @@ class ImportService {
 			return;
 		}
 
+		// B91: OrderRepository::resolve_status_id() returns 0 for an unknown
+		// handle and create_order() would insert the order with status_id 0 —
+		// invisible to every status filter. Verify the handle here so the row
+		// counts as an error instead.
+		if ( ! $this->orderStatusExists( $data['status'] ) ) {
+			throw new \RuntimeException( esc_html( sprintf(
+				"Unknown order status '%s' — use a status handle such as pending, processing, completed",
+				$data['status_raw'] ?? $data['status']
+			) ) );
+		}
+		unset( $data['status_raw'] );
+
 		// New order — delegate to canonical insert path.
 		$repo = new \TitanCart\Modules\Checkout\OrderRepository();
 		$repo->create_order( $data );
+	}
+
+	/**
+	 * Normalise a CSV order status to a TC status handle (B91). Accepts the
+	 * handle itself (any case) or the legacy single letters the old hint
+	 * advertised: O→pending, P→processing, C→completed, F→failed,
+	 * D→cancelled, B→on_hold, I→cancelled. Blank → pending. Anything else is
+	 * returned lower-cased for orderStatusExists() to reject.
+	 */
+	private function normalizeOrderStatus( string $raw ): string {
+		$v = strtolower( trim( $raw ) );
+		if ( $v === '' ) {
+			return 'pending';
+		}
+		$letters = [
+			'o' => 'pending',
+			'p' => 'processing',
+			'c' => 'completed',
+			'f' => 'failed',
+			'd' => 'cancelled',
+			'b' => 'on_hold',
+			'i' => 'cancelled',
+		];
+		return $letters[ $v ] ?? $v;
+	}
+
+	/** Does an order status with this handle exist in tc_order_statuses? */
+	private function orderStatusExists( string $handle ): bool {
+		static $cache = [];
+		if ( ! isset( $cache[ $handle ] ) ) {
+			global $wpdb;
+			$statuses_table    = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'order_statuses';
+			$cache[ $handle ] = (int) $wpdb->get_var( $wpdb->prepare(
+				"SELECT id FROM {$statuses_table} WHERE handle = %s LIMIT 1",
+				$handle
+			) ) > 0;
+		}
+		return $cache[ $handle ];
 	}
 
 	/**
@@ -1446,9 +1611,10 @@ class ImportService {
 	 * generates order_number/order_key when CSV doesn't supply them. The
 	 * `status` value is passed through as a TC handle string ('pending',
 	 * 'processing', 'completed', 'cancelled', 'refunded', 'on_hold',
-	 * 'failed'); OrderRepository::resolve_status_id() resolves it to the FK
-	 * id at insert time. Unknown handles resolve to 0 (defensive — never
-	 * throws).
+	 * 'failed'); legacy single letters are translated by normalizeOrderStatus().
+	 * OrderRepository::resolve_status_id() resolves it to the FK id at insert
+	 * time; writeOrder() rejects a handle that does not exist (B91) so the
+	 * row is counted as an error instead of landing with status_id 0.
 	 *
 	 * Used both by writeOrder (real insert path) and by inspectOrderMapping
 	 * (Pattern #170 diagnostic surface). Returns null if billing_email cannot
@@ -1477,10 +1643,8 @@ class ImportService {
 			return null;
 		}
 
-		$status_handle = trim( (string) ( $row['status'] ?? 'pending' ) );
-		if ( $status_handle === '' ) {
-			$status_handle = 'pending';
-		}
+		$status_raw    = trim( (string) ( $row['status'] ?? '' ) );
+		$status_handle = $this->normalizeOrderStatus( $status_raw );
 
 		$customer_id = $this->lookupCustomerByEmail( $email );
 
@@ -1510,6 +1674,7 @@ class ImportService {
 			'order_number' => $order_number,
 			'order_key'    => \TitanCart\Modules\Checkout\OrderRepository::generate_order_key(),
 			'status'       => $status_handle,
+			'status_raw'   => $status_raw, // for the error message only; writeOrder unsets it
 			'ip_address'   => sanitize_text_field( $row['ip_address'] ?? '' ),
 			'user_agent'   => sanitize_text_field( $row['user_agent'] ?? '' ),
 
@@ -2261,6 +2426,7 @@ class ImportService {
 					// Remote URL — shared sideload path (returns a ready attachment).
 					$attachment_id = $this->sideloadRemoteImage( $src );
 					if ( is_wp_error( $attachment_id ) ) {
+						$this->noteImageFailure( $product_id, $src, $attachment_id->get_error_message() );
 						continue; // download/sideload failed, skip
 					}
 				} else {
@@ -2269,6 +2435,7 @@ class ImportService {
 					$filename = basename( str_replace( "\0", '', $src ) );
 					$local    = $img_dir . '/' . $filename;
 					if ( $filename === '' || ! file_exists( $local ) ) {
+						$this->noteImageFailure( $product_id, $src, 'file not found in the import images directory' );
 						continue; // file not found, skip
 					}
 					// Copy (never move) to a tmp file: the sideload below MOVES its
@@ -2278,6 +2445,7 @@ class ImportService {
 					$tmp_file = wp_tempnam( $filename );
 					if ( ! copy( $local, $tmp_file ) ) {
 						wp_delete_file( $tmp_file );
+						$this->noteImageFailure( $product_id, $src, 'could not copy the file to a temporary location' );
 						continue;
 					}
 
@@ -2291,6 +2459,7 @@ class ImportService {
 
 					if ( is_wp_error( $attachment_id ) ) {
 						wp_delete_file( $tmp_file );
+						$this->noteImageFailure( $product_id, $src, $attachment_id->get_error_message() );
 						continue;
 					}
 				}
@@ -2322,8 +2491,25 @@ class ImportService {
 					wp_delete_file( $tmp_file );
 				}
 				// Log but don't fail the whole row
+				$this->noteImageFailure( $product_id, $src, $e->getMessage() );
 				continue;
 			}
+		}
+	}
+
+	/**
+	 * One System Logs warning + one job-log line per image that could not be
+	 * imported (B91). Before, every failure path above was a bare `continue`
+	 * and a product that came through with no pictures left no trace of why.
+	 */
+	private function noteImageFailure( int $product_id, string $src, string $reason ): void {
+		$reason = trim( $reason ) ?: 'unknown error';
+		$this->row_warnings[] = sprintf( "Image '%s' could not be imported: %s", $src, $reason );
+		if ( class_exists( '\\TitanCart\\Core\\LogService' ) ) {
+			\TitanCart\Core\LogService::warning( 'products', 'update', sprintf( "Import: image '%s' for product #%d could not be imported: %s", $src, $product_id, $reason ), [
+				'object_type' => 'product',
+				'object_id'   => $product_id,
+			] );
 		}
 	}
 
@@ -2793,6 +2979,46 @@ class ImportService {
 		global $wpdb;
 		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
 		return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d LIMIT 1", $job_id ) );
+	}
+
+	/**
+	 * Parse a CSV yes/no cell (B91). '' → null (leave the column alone);
+	 * 1/y/yes/true/on → 1; 0/n/no/false/off → 0; anything else → null.
+	 */
+	private function parseBool( string $v ): ?int {
+		$v = strtolower( trim( $v ) );
+		if ( $v === '' ) {
+			return null;
+		}
+		if ( in_array( $v, [ '1', 'y', 'yes', 'true', 'on' ], true ) ) {
+			return 1;
+		}
+		if ( in_array( $v, [ '0', 'n', 'no', 'false', 'off' ], true ) ) {
+			return 0;
+		}
+		return null;
+	}
+
+	/**
+	 * Resolve a tax class by its translated name (current language) or its
+	 * handle to tc_tax_classes.id (B91). 0 when nothing matches.
+	 */
+	private function resolveTaxClassId( string $name, string $lang ): int {
+		global $wpdb;
+		$name = sanitize_text_field( $name );
+		if ( $name === '' ) {
+			return 0;
+		}
+		$classes_table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'tax_classes';
+		$trans_table   = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'tax_class_translations';
+		return (int) $wpdb->get_var( $wpdb->prepare(
+			"SELECT c.id FROM {$classes_table} c
+			 LEFT JOIN {$trans_table} t ON t.class_id = c.id AND t.language_code = %s
+			 WHERE t.name = %s OR c.handle = %s
+			 ORDER BY (t.name = %s) DESC, c.id ASC
+			 LIMIT 1",
+			$lang, $name, sanitize_title( $name ), $name
+		) );
 	}
 
 	private function assertValidType( string $type ): void {

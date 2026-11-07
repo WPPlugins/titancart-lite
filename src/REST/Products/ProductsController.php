@@ -592,7 +592,7 @@ class ProductsController {
             'wp_attachment_id' => $attachment_id,
             'position'         => $position,
             'is_main'          => $is_main,
-            'alt_text'         => '',
+            'alt_text'         => null, // B93: NULL, not '' — templates fall back to the product name on NULL
         ] );
 
         // Build response matching get_images() format.
@@ -754,7 +754,8 @@ class ProductsController {
         // Whitelist of updatable fields.
         $updates = [];
         if ( is_array( $body ) && array_key_exists( 'alt_text', $body ) ) {
-            $updates['alt_text'] = sanitize_text_field( (string) $body['alt_text'] );
+            $alt                 = sanitize_text_field( (string) $body['alt_text'] );
+            $updates['alt_text'] = $alt !== '' ? $alt : null; // B93: a cleared field stores NULL so templates fall back to the product name
         }
 
         if ( empty( $updates ) ) {
@@ -767,6 +768,9 @@ class ProductsController {
 
         $db->update( 'product_images', $updates, [ 'id' => $image_id ] );
 
+        if ( array_key_exists( 'alt_text', $updates ) ) {
+            $updates['alt_text'] = (string) $updates['alt_text']; // response keeps the '' contract the SPA reads
+        }
         return new WP_REST_Response( array_merge(
             [ 'success' => true, 'image_id' => $image_id ],
             $updates

@@ -555,7 +555,7 @@ class SettingsController extends WP_REST_Controller {
                     'title'  => 'Customer Settings',
                     'fields' => [
                         [ 'key' => 'orders_per_page',            'label' => 'Orders per page',                                      'type' => 'number',   'default' => '10' ],
-                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '12' ],
+                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '24' /* B89 (S555): readers default to 24 */ ],
                         [ 'key' => 'elements_per_page',          'label' => 'Elements per page',                                    'type' => 'number',   'default' => '10' ],
                         [ 'key' => 'columns_in_product_list',    'label' => 'Number of columns in the product list',                'type' => 'number',   'default' => '4' ],
                         [ 'key' => 'estimate_taxes_default_addr','label' => 'Estimate taxes using default address on cart/checkout', 'type' => 'checkbox', 'default' => '0' ],
@@ -1132,7 +1132,7 @@ class SettingsController extends WP_REST_Controller {
                     'id'     => 'passwords',
                     'title'  => 'Password Policy',
                     'fields' => [
-                        [ 'key' => 'min_password_length',        'label' => 'Minimum password length',                                    'type' => 'number',   'default' => '5' ],
+                        [ 'key' => 'min_password_length',        'label' => 'Minimum password length',                                    'type' => 'number',   'default' => '6' /* B88 (S555): matches the minlength=6 forms */ ],
                         [ 'key' => 'password_require_mixed',     'label' => 'Password must contain both letters and numbers',              'type' => 'checkbox', 'default' => '0' ],
                         [ 'key' => 'force_admin_password_change','label' => 'Force administrators to change password on the first login',  'type' => 'checkbox', 'default' => '0',
                           'hint' => 'Only applies to admin accounts created after this is enabled. Existing admins are not prompted.' ],
@@ -1169,6 +1169,8 @@ class SettingsController extends WP_REST_Controller {
     // 8 — LOGGING
     // ══════════════════════════════════════════════════════════════════════════
 
+    // B89 (S555): only toggles with a live emitter are listed. Keys with no emitter
+    // anywhere in the tree were dropped; is_enabled() aliases cover the rest.
     private static function schema_logging(): array {
         return [
             'section' => 'logging',
@@ -1204,7 +1206,6 @@ class SettingsController extends WP_REST_Controller {
                         [ 'key' => 'log_orders_update',  'label' => 'Order edits',        'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_orders_delete',  'label' => 'Order deleted',      'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_orders_refund',  'label' => 'Refunds',            'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_orders_note',    'label' => 'Notes added',        'type' => 'checkbox', 'default' => '0', 'hint' => 'Can be noisy on high-volume stores.' ],
                     ],
                 ],
                 [
@@ -1221,7 +1222,6 @@ class SettingsController extends WP_REST_Controller {
                     'id'     => 'log_checkout',
                     'title'  => 'Checkout',
                     'fields' => [
-                        [ 'key' => 'log_checkout_started',     'label' => 'Checkout started',   'type' => 'checkbox', 'default' => '0', 'hint' => 'Can be very noisy — logs every checkout page load.' ],
                         [ 'key' => 'log_checkout_failed',      'label' => 'Checkout failures',  'type' => 'checkbox', 'default' => '1', 'hint' => 'Validation errors, stock issues, payment declines during checkout.' ],
                         [ 'key' => 'log_checkout_cart_errors',  'label' => 'Cart errors',       'type' => 'checkbox', 'default' => '1', 'hint' => 'Out-of-stock when adding to cart, invalid options, etc.' ],
                     ],
@@ -1231,10 +1231,6 @@ class SettingsController extends WP_REST_Controller {
                     'title'  => 'Users',
                     'fields' => [
                         [ 'key' => 'log_users_create',         'label' => 'Registration',     'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_users_delete',         'label' => 'Deleted',          'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_users_update',         'label' => 'Profile updated',  'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_users_session',        'label' => 'Login / logout',   'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_users_failed_logins',  'label' => 'Failed logins',    'type' => 'checkbox', 'default' => '1' ],
                     ],
                 ],
                 [
@@ -1245,7 +1241,6 @@ class SettingsController extends WP_REST_Controller {
                         [ 'key' => 'log_products_delete',     'label' => 'Deleted',     'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_products_update',     'label' => 'Updated',     'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_products_low_stock',  'label' => 'Low stock warnings',  'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_products_import',     'label' => 'Import activity',     'type' => 'checkbox', 'default' => '1' ],
                     ],
                 ],
                 [
@@ -1262,9 +1257,6 @@ class SettingsController extends WP_REST_Controller {
                     'title'  => 'Security',
                     'fields' => [
                         [ 'key' => 'log_security_blocked',         'label' => 'Blocked IPs',           'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_security_permission',      'label' => 'Permission denied',     'type' => 'checkbox', 'default' => '1', 'hint' => 'Unauthorized API access attempts.' ],
-                        [ 'key' => 'log_security_rate_limited',    'label' => 'Rate-limited requests',  'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_security_nonce_failed',    'label' => 'Nonce / CSRF failures',  'type' => 'checkbox', 'default' => '1' ],
                     ],
                 ],
                 [
@@ -1283,17 +1275,13 @@ class SettingsController extends WP_REST_Controller {
                     'fields' => [
                         [ 'key' => 'log_requests_http',          'label' => 'Outgoing API calls',       'type' => 'checkbox', 'default' => '1', 'hint' => 'Stripe, PayPal, shipping carrier API calls.' ],
                         [ 'key' => 'log_requests_shipping_err',  'label' => 'Shipping rate errors',     'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_requests_slow',          'label' => 'Slow requests (>5s)',      'type' => 'checkbox', 'default' => '0', 'hint' => 'Log external API calls that take more than 5 seconds.' ],
                     ],
                 ],
                 [
                     'id'     => 'log_general',
                     'title'  => 'General',
                     'fields' => [
-                        [ 'key' => 'log_general_runtime',     'label' => 'Runtime events',       'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_general_deprecated',  'label' => 'Deprecated features',  'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'log_general_settings',    'label' => 'Settings changes',     'type' => 'checkbox', 'default' => '1' ],
-                        [ 'key' => 'log_general_extensions',  'label' => 'Extension toggles',    'type' => 'checkbox', 'default' => '1' ],
                     ],
                 ],
             ],

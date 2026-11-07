@@ -223,6 +223,15 @@ class ImportExportController {
 
 		$type = sanitize_key( $request->get_param( 'type' ) ?: 'products' );
 		$raw_options = $request->get_param( 'options' );
+		// B91 (0.2.73): the admin page posts the Import Settings as ONE JSON string
+		// inside the multipart form (FormData.append('options', JSON.stringify(…))),
+		// and WordPress leaves a multipart text field as a string — so the old
+		// is_array() check threw every option away: skip_errors, update_existing,
+		// import_strategy and test_import never reached a single job. Decode it.
+		if ( is_string( $raw_options ) && $raw_options !== '' ) {
+			$decoded     = json_decode( $raw_options, true );
+			$raw_options = is_array( $decoded ) ? $decoded : $raw_options;
+		}
 		$options = is_array( $raw_options ) ? $raw_options : [];
 
 		try {
@@ -293,6 +302,7 @@ class ImportExportController {
 
 		$total     = max( 1, (int) $job->total_rows );
 		$processed = (int) $job->processed;
+		$rows_read = $this->jobRowsRead( $job );
 
 		return new \WP_REST_Response( [
 			'id'           => (int) $job->id,
@@ -301,8 +311,9 @@ class ImportExportController {
 			'status'       => $job->status,
 			'total_rows'   => $total,
 			'processed'    => $processed,
+			'rows_read'    => $rows_read,
 			'errors'       => (int) $job->errors,
-			'percent'      => (int) round( ( $processed / $total ) * 100 ),
+			'percent'      => min( 100, (int) round( ( $rows_read / $total ) * 100 ) ),
 			'log'          => $job->log,
 			'started_at'   => $job->started_at,
 			'completed_at' => $job->completed_at,
@@ -322,6 +333,7 @@ class ImportExportController {
 		return new \WP_REST_Response( array_map( function ( $job ) {
 			$total     = max( 1, (int) $job->total_rows );
 			$processed = (int) $job->processed;
+			$rows_read = $this->jobRowsRead( $job );
 			return [
 				'id'           => (int) $job->id,
 				'type'         => $job->type,
@@ -329,12 +341,24 @@ class ImportExportController {
 				'status'       => $job->status,
 				'total_rows'   => $total,
 				'processed'    => $processed,
+				'rows_read'    => $rows_read,
 				'errors'       => (int) $job->errors,
-				'percent'      => (int) round( ( $processed / $total ) * 100 ),
+				'percent'      => min( 100, (int) round( ( $rows_read / $total ) * 100 ) ),
 				'created_at'   => $job->created_at,
 				'completed_at' => $job->completed_at,
 			];
 		}, $jobs ), 200 );
+	}
+
+	/**
+	 * Rows the import has READ so far (B91) — the progress cursor kept in the
+	 * job's settings JSON. `processed` is the success count, so a job with
+	 * failed rows would otherwise never show 100 %. Jobs from before the
+	 * cursor existed fall back to `processed`.
+	 */
+	private function jobRowsRead( object $job ): int {
+		$settings = json_decode( (string) ( $job->settings ?? '' ), true ) ?: [];
+		return (int) ( $settings['rows_read'] ?? $job->processed );
 	}
 
 	/**

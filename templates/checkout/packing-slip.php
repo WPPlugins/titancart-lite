@@ -23,7 +23,13 @@ defined( 'ABSPATH' ) || exit;
 
 $tc_number  = (string) ( $order['order_number'] ?? ( '#' . ( $order['id'] ?? '' ) ) );
 $tc_accent  = preg_match( '/^#[0-9a-fA-F]{3,8}$/', (string) $accent_color ) ? $accent_color : '#1F6AE1';
-$tc_date    = ! empty( $order['created_at'] ) ? mysql2date( get_option( 'date_format' ), $order['created_at'] ) : '';
+// B89 (S555): same formatter as invoice.php (titancart_format_date), WP date_format as fallback.
+$tc_date    = '';
+if ( ! empty( $order['created_at'] ) ) {
+    $tc_date = function_exists( 'titancart_format_date' )
+        ? titancart_format_date( $order['created_at'] )
+        : date_i18n( get_option( 'date_format' ), strtotime( (string) $order['created_at'] ) );
+}
 
 $tc_has_ship = ! empty( $order['shipping_address_1'] ) || ! empty( $order['shipping_first_name'] );
 

@@ -20,7 +20,7 @@ $back_url = add_query_arg( 'tc_account_page', 'dashboard', $base_url );
 $rest_url = esc_url_raw( rest_url( 'titancart/v1/account/addresses' ) );
 
 // Address book gating: when OFF, only allow one address per type.
-$_allow_multi = \TitanCart\Services\SettingsService::bool( 'general', 'customers_allow_multiple_profiles', true );
+$_allow_multi = \TitanCart\Services\SettingsService::bool( 'general', 'customers_allow_multiple_profiles', false ); // B89 (S555): form default is '0'; matches dashboard.php
 $_can_add_billing  = $_allow_multi || empty( $billing_addresses );
 $_can_add_shipping = $_allow_multi || empty( $shipping_addresses );
 
@@ -31,6 +31,7 @@ $_can_add_shipping = $_allow_multi || empty( $shipping_addresses );
  * @param  string $type     'billing' | 'shipping'
  * @return void
  */
+if ( ! function_exists( 'titancart_render_address_card' ) ) : // B92 (S555): the block editor renders page content twice per save (content + excerpt), so a shortcode template can be included twice in one request.
 function titancart_render_address_card( array $addr, string $type ): void {
     $id = (int) $addr['id'];
     ?>
@@ -79,6 +80,7 @@ function titancart_render_address_card( array $addr, string $type ): void {
     </div>
     <?php
 }
+endif;
 ?>
 
 <div class="tc-addresses" id="tc-addresses-app">

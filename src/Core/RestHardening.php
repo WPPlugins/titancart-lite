@@ -70,7 +70,7 @@ class RestHardening {
         // Reject the login attempt BEFORE credential checking when the IP is
         // locked out; count failures; clear the counter on success.
         add_filter( 'authenticate', [ self::class, 'gate_login' ], 30, 1 );
-        add_action( 'wp_login_failed', [ self::class, 'record_failed_login' ], 10, 1 );
+        add_action( 'wp_login_failed', [ self::class, 'record_failed_login' ], 10, 2 );
         add_action( 'wp_login', [ self::class, 'clear_login_failures' ], 10, 2 );
     }
 
@@ -224,8 +224,13 @@ class RestHardening {
      *
      * @param string $username Attempted username (unused; we key on IP).
      */
-    public static function record_failed_login( $username ): void {
+    public static function record_failed_login( $username, $error = null ): void {
         if ( ! self::throttle_enabled() ) {
+            return;
+        }
+        // B88 (S555): a disabled / banned customer with the RIGHT password is not
+        // a brute-force signal — CustomerLoginGate refused them, not the password.
+        if ( $error instanceof \WP_Error && strpos( (string) $error->get_error_code(), 'tc_account_' ) === 0 ) {
             return;
         }
         $ip = self::client_ip();

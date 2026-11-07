@@ -508,7 +508,7 @@ class AccountController extends WP_REST_Controller {
         );
 
         $wishlist = $db->getArray(
-            "SELECT wi.product_id, wi.created_at
+            "SELECT wi.product_id, wi.added_at
              FROM {$db->table('wishlist_items')} wi
              INNER JOIN {$db->table('wishlists')} w ON w.id = wi.wishlist_id
              WHERE w.customer_id = ?i",

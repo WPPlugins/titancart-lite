@@ -141,6 +141,9 @@ class Assets {
                 // `Config.currency_symbol` directly. Prevents the whole admin
                 // backend from falling through to '$' when primary != USD.
                 'currency_symbol' => \TitanCart\Services\CurrencyService::primary_symbol(),
+                // B93 (S554): the product editor's SEO-name prefix and rich-snippet preview
+                // show the REAL product URL shape (Storefront → SEO → URL Patterns).
+                'seoProductPrefix' => \TitanCart\Services\SeoService::get_url_patterns()['product_prefix'] ?? 'product',
                 'extensions'     => $this->get_extension_statuses(),
                 'adminPerPage'   => SettingsService::int( 'appearance', 'admin_elements_per_page', 50 ),
                 'dateFormat'     => SettingsService::get( 'appearance', 'date_format', 'mdy' ),

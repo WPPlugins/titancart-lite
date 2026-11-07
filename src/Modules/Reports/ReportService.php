@@ -98,6 +98,17 @@ class ReportService {
 		];
 	}
 
+	/**
+	 * Render a UTC-stored DATETIME as store-local 'Y-m-d H:i:s' (titancart_timezone()),
+	 * the inverse of utcBounds(). Null/unparseable → unchanged input. B90 (S554).
+	 */
+	private function utcToLocal( ?string $utc ): ?string {
+		if ( ! $utc ) return $utc;
+		$dt = \DateTime::createFromFormat( 'Y-m-d H:i:s', $utc, new \DateTimeZone( 'UTC' ) );
+		if ( ! $dt ) return $utc;
+		return $dt->setTimezone( titancart_timezone() )->format( 'Y-m-d H:i:s' );
+	}
+
 	protected function previousPeriod( string $from, string $to ): array {
 		$from_ts = strtotime( $from );
 		$diff    = strtotime( $to ) - $from_ts;
@@ -122,18 +133,21 @@ class ReportService {
 		$cur = $wpdb->get_row( $wpdb->prepare(
 			"SELECT COUNT(*) AS cnt, COALESCE(SUM(o.total),0) AS rev, COALESCE(AVG(o.total),0) AS avg_val,
 			        COALESCE(SUM(o.discount),0) AS disc, COALESCE(SUM(o.shipping_cost),0) AS ship, COALESCE(SUM(o.tax_total),0) AS tax
-			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s",
+			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s AND o.deleted_at IS NULL",
 			$q['from'], $q['to']
 		), ARRAY_A );
 
 		$prv = $wpdb->get_row( $wpdb->prepare(
 			"SELECT COUNT(*) AS cnt, COALESCE(SUM(o.total),0) AS rev, COALESCE(AVG(o.total),0) AS avg_val
-			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s",
+			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s AND o.deleted_at IS NULL",
 			$prev['from'], $prev['to']
 		), ARRAY_A );
 
-		$new_cust  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->users} WHERE user_registered BETWEEN %s AND %s", $q['from'], $q['to'] ) );
-		$prev_cust = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->users} WHERE user_registered BETWEEN %s AND %s", $prev['from'], $prev['to'] ) );
+		// B90 (S554): "New Customers" = tc_customers rows created in the window
+		// (guests included, soft-deleted excluded). Was wp_users.user_registered,
+		// which counted WP accounts of any role and never a guest shopper.
+		$new_cust  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$pfx}customers WHERE created_at BETWEEN %s AND %s AND deleted_at IS NULL", $q['from'], $q['to'] ) );
+		$prev_cust = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$pfx}customers WHERE created_at BETWEEN %s AND %s AND deleted_at IS NULL", $prev['from'], $prev['to'] ) );
 
 		return [
 			'period'    => $range,
@@ -163,7 +177,7 @@ class ReportService {
 		// named-timezone tables, matching the S291 '+00:00' approach).
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT o.created_at, o.total, o.discount, o.shipping_cost, o.tax_total
-			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s",
+			 FROM {$pfx}orders o WHERE {$good} AND o.created_at BETWEEN %s AND %s AND o.deleted_at IS NULL",
 			$b['from'], $b['to']
 		), ARRAY_A );
 
@@ -210,15 +224,18 @@ class ReportService {
 		$order = $sort_by === 'quantity' ? 'total_qty DESC' : 'total_revenue DESC';
 		$b     = $this->utcBounds( $date_from, $date_to );
 
+		// B90 (S554): one row per product (MAX name/code — a renamed product no
+		// longer splits into two rows); avg_price is quantity-weighted
+		// (SUM(total)/SUM(qty)), not the mean of unit prices; soft-deleted orders out.
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT oi.product_id, oi.name AS product_name, oi.sku AS product_sku,
+			"SELECT oi.product_id, MAX(oi.name) AS product_name, MAX(oi.sku) AS product_sku,
 			        SUM(oi.quantity) AS total_qty, SUM(oi.total) AS total_revenue,
-			        AVG(oi.unit_price) AS avg_price, p.stock_quantity AS current_stock
+			        SUM(oi.total) / NULLIF(SUM(oi.quantity), 0) AS avg_price, p.stock_quantity AS current_stock
 			 FROM {$pfx}order_items oi
 			 INNER JOIN {$pfx}orders o ON o.id = oi.order_id
 			 LEFT  JOIN {$pfx}products p ON p.id = oi.product_id
-			 WHERE {$good} AND o.created_at BETWEEN %s AND %s
-			 GROUP BY oi.product_id, oi.name, oi.sku, p.stock_quantity
+			 WHERE {$good} AND o.created_at BETWEEN %s AND %s AND o.deleted_at IS NULL
+			 GROUP BY oi.product_id, p.stock_quantity
 			 ORDER BY {$order} LIMIT %d",
 			$b['from'], $b['to'], $limit
 		), ARRAY_A );

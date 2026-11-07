@@ -1623,12 +1623,13 @@ class ProductRepository {
         $this->db->delete( 'product_images', [ 'product_id' => $product_id ] );
 
         foreach ( $images as $pos => $image ) {
+            $alt = sanitize_text_field( (string) ( $image['alt_text'] ?? '' ) );
             $this->db->insert( 'product_images', [
                 'product_id'       => $product_id,
                 'wp_attachment_id' => (int) ( $image['wp_attachment_id'] ?? 0 ),
                 'position'         => (int) ( $image['position'] ?? $pos ),
                 'is_main'          => $pos === 0 ? 1 : (int) ( $image['is_main'] ?? 0 ),
-                'alt_text'         => sanitize_text_field( $image['alt_text'] ?? '' ),
+                'alt_text'         => $alt !== '' ? $alt : null, // B93: NULL, not '' — templates fall back to the product name
             ] );
         }
     }

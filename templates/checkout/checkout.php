@@ -22,7 +22,9 @@ if ( empty( $data['cart']['items'] ) ) {
     exit;
 }
 
-get_header();
+// B92-1b (S555): embedded via [titancart_checkout] the host page already printed the theme header/footer.
+$is_shortcode = $is_shortcode ?? false;
+if ( ! $is_shortcode ) { get_header(); }
 
 $cart             = $data['cart'];
 $totals           = $cart['totals'];
@@ -1259,7 +1261,7 @@ wp_add_inline_script( 'titancart-stripe-js', $tc_stripe_js, 'after' );
 
 <?php
 // Checkout JS is loaded by StorefrontModule with TitancartCheckout config.
-get_footer();
+if ( ! $is_shortcode ) { get_footer(); }
 
 /**
  * Helper: return country list.

@@ -26,8 +26,9 @@ $show_tax_on_cart       = \TitanCart\Services\SettingsService::bool( 'appearance
 $qty_changer            = \TitanCart\Services\SettingsService::bool( 'appearance', 'use_qty_value_changer', true );
 $qty_dropdown_count     = \TitanCart\Services\SettingsService::int( 'checkout', 'number_available_quantities', 0 );
 
-if ( ! function_exists( 'get_header' ) ) return;
-get_header();
+// B92-1b (S555): embedded via [titancart_cart] the host page already printed the theme header/footer.
+$is_shortcode = $is_shortcode ?? false;
+if ( ! $is_shortcode ) { get_header(); }
 
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
 ?>
@@ -359,4 +360,4 @@ wp_enqueue_script( 'titancart-cart-inline' );
 wp_add_inline_script( 'titancart-cart-inline', $tc_cart_inline_js );
 ?>
 
-<?php get_footer(); ?>
+<?php if ( ! $is_shortcode ) { get_footer(); } ?>

@@ -178,7 +178,7 @@ class CustomerFieldsController {
             return new WP_Error( 'tc_not_found', __( 'Field not found.', 'titancart-lite' ), [ 'status' => 404 ] );
         }
         if ( (int) $row['is_system'] === 1 ) {
-            return new WP_Error( 'tc_forbidden', __( 'System fields cannot be deleted. You can hide them by unchecking "Show".', 'titancart-lite' ), [ 'status' => 422 ] );
+            return new WP_Error( 'tc_forbidden', __( 'Built-in fields cannot be deleted.', 'titancart-lite' ), [ 'status' => 422 ] );
         }
 
         $this->db->query(

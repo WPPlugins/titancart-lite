@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.71
+Stable tag: 0.2.74
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,35 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.74 =
+* Changed: a customer whose account is Disabled (awaiting approval, or deactivated) or Banned can no longer sign in anywhere — wp-login.php, the My Account form, the shortcode form, Google / Facebook / Apple sign-in and Application Passwords — and their open sessions end when the status is changed. Previously only the My Account form checked, and only for Disabled. Administrators are exempt.
+* Fixed: Customers → Customer Groups — deleting a group left its members, Bulk Buys price tiers, Loyalty Rewards rates and subscription-plan links pointing at a group that no longer existed (and they kept paying out). Delete is now refused while anything uses the group, with the counts shown; the built-in Guest, Customer, Wholesale and Vendors groups cannot be deleted; renaming a group no longer changes its internal handle; a duplicate name is reported instead of silently creating nothing; the page shows each group's member count and every server error.
+* Changed: a Disabled customer group no longer grants its members tier pricing, catalog promotions or loyalty rates — the advertised behaviour.
+* Fixed: Customers → Customers — the Search card's Name, Phone and E-mail boxes work as three filters (Phone never matched before); changing a customer's e-mail now changes their WordPress login e-mail too; notes keep their line breaks; a new default address replaces the previous default instead of sitting beside it; deleting a customer schedules the anonymisation of their orders that the card already promised and clears their group memberships; the Spent column uses the store currency; the Tax exempt and Language fields (never saved / one option) are gone until built; the Administrators Status radio (never sent) is gone — change the role instead; Last login is now recorded.
+* Fixed: My Account dashboard "Total Orders / Total Spent" counted only the most recent page of orders. The GDPR export's wishlist section was always empty. The Delete-account button on the profile page read the wrong setting. Password minimum aligned to 6 everywhere.
+* Fixed: Settings → Customer Fields — the Show / Required boxes on built-in rows (name, e-mail, address…) did nothing; they are no longer offered and the hint says what the page does. Field labels can be edited. Five field types that rendered as a plain text box are no longer offered for new fields. The seeded second address line is labelled "Address line 2".
+* Fixed: Settings — "Minimum search query length" was saved in one place and read from another (inert); 15 Logging toggles that no code ever wrote to are gone, and "Shipping rate errors" / "Settings changes" now govern the rows they name; "Products per page" shows the value the storefront uses (24); the packing slip uses TitanCart's date format like the invoice; the Social Login and Site Backup cards describe what exists; the Currencies page says that extra currencies are stored for reference only.
+* Fixed: storefront shortcodes — [titancart_account] showed the login panel to signed-in customers; [titancart_cart], [titancart_checkout] and [titancart_account] on a page rendered the theme header twice and without TitanCart's styles and scripts; [titancart_shop] pagination was stuck on page 1. The fallback header no longer advertises "Free shipping on orders over $50" or links FAQ / Contact / About / Careers to pages that may not exist. An unknown category address returns 404 instead of the shop index; an unknown My Account section says so; a notice asks for pretty permalinks when WordPress is on Plain.
+* Fixed: Settings → API & Integrations — every keyed Store API call counted twice against the key's rate limit and was logged twice (WordPress runs a route's permission check again to build the Allow header). Once now.
+* Changed: Settings → Import / Export history reads "N of M rows processed".
+* Database: two additive columns for customer groups you apply for (coming): membership status and per-group sign-up mode. Existing data is unaffected.
+
+= 0.2.73 =
+* Fixed: none of the Import Settings (import strategy, test import, skip rows with errors, delete additional images, set quantity to zero) reached the import — they were posted as one field the server did not decode — so every import stopped at its first bad row and "Update existing" never applied. They are honoured now.
+* Fixed: Settings → Import / Export processed every row after a failed row a second time (duplicate reviews, order items and addresses) and a file whose last rows kept failing re-ran every 5 seconds forever. Progress now counts rows read separately from rows imported, and a job always finishes.
+* Fixed: "Perform test import — only the first 5 rows" imported up to 100 rows. It stops at 5.
+* Fixed: an order imported with a status the store does not have was saved with no status and hidden from every list. Unknown statuses are now reported as row errors; the single letters the old hint suggested (P, C, O…) are translated to the matching status, and the sample orders file uses status names.
+* Fixed: a blank cell in a yes/no column (Featured, Track Inventory, Free Shipping…) switched the setting off on update, and "no" switched it on. Blank cells are now left alone and no / false / off mean no.
+* Fixed: a categories import set to "Create new only" created the same categories again on every run, and blank cells wiped existing descriptions. Customers are matched to an existing record (including a guest who ordered before) instead of adding a second one, and a re-import updates the customer's billing address instead of adding another. Imported customers no longer carry an unregistered role.
+* Fixed: the import's Tax Class, Search Words, Out-of-stock Action and category Position columns were accepted but never saved; they are saved now. "Page Title" is no longer offered (there is no such field).
+* Fixed: a required field left unmapped no longer starts an import that fails on every row, and a column headed "ID" is no longer auto-mapped to Width. Image download failures are written to the job log and System Logs.
+* Fixed: Storefront → SEO — "Canonical URLs" and "Noindex filter pages" were saved but never read, and the robots.txt tab was never served. Both toggles work, the robots.txt text is served (with the sitemap line), the Default Meta Templates are applied to products without their own title or description, and the cart, checkout, account and search pages are marked noindex. The "Trailing slash" toggle is gone: WordPress Settings → Permalinks already decides it.
+* Fixed: with Yoast SEO, Rank Math, SEOPress or All in One SEO active, TitanCart no longer adds a second canonical tag, document title or Product structured data.
+* Fixed: a sub-category answered at two addresses with a self-referencing canonical on each; the nested address now redirects to the one the catalog links to. Image alt text left blank falls back to the product name. SEO queries follow the storefront language instead of always English.
+* Fixed (Pro): Sales → Revenue Reports — the Tax tab was empty on every store; the per-rate tax lines are now recorded with each new order (orders placed earlier appear as one combined line). Export CSV exports the period shown, not just today; the Referrals tab's Export works; Net Revenue no longer subtracts coupon discounts twice; the Products tab shows one row per product with a quantity-weighted average price; New Customers counts customer records, not WordPress users; the Sales tab has a pager; export files are cleaned up hourly as advertised.
+* Fixed (Pro): the Store API behind Settings → API & Integrations keys never answered with a key — its routes were taken by the public catalog routes. Keyed routes now live under /api/store/, call the real catalog, log every request to the key's Logs panel, return 403 for a revoked key, send a Retry-After header when rate-limited, and a webhook's generated signing secret is shown once on creation.
+* Fixed: a shopper signing in with Google, Facebook or Apple for the first time on an existing WordPress account now gets a customer record straight away, not on the next My Account visit.
 
 = 0.2.71 =
 * Fixed: the "Save your details for next time" card shown after a guest checkout failed with "reCAPTCHA verification failed" on stores where reCAPTCHA protects registration, because the card did not show the reCAPTCHA check. The card now carries it, so the account is created in place.

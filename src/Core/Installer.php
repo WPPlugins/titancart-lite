@@ -375,7 +375,7 @@ class Installer {
             [ 'section' => 'shipping', 'field_name' => 'first_name',  'field_type' => 'input',    'description' => 'First name',       'position' => 10, 'is_visible' => 1, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'shipping', 'field_name' => 'last_name',   'field_type' => 'input',    'description' => 'Last name',        'position' => 20, 'is_visible' => 1, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'shipping', 'field_name' => 'address_1',   'field_type' => 'input',    'description' => 'Address',          'position' => 30, 'is_visible' => 1, 'is_required' => 1, 'is_system' => 1 ],
-            [ 'section' => 'shipping', 'field_name' => 'address_2',   'field_type' => 'input',    'description' => 'Address',          'position' => 40, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 0 ],
+            [ 'section' => 'shipping', 'field_name' => 'address_2',   'field_type' => 'input',    'description' => 'Address line 2', /* B86 (S555) */       'position' => 40, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 0 ],
             [ 'section' => 'shipping', 'field_name' => 'city',        'field_type' => 'input',    'description' => 'City',             'position' => 50, 'is_visible' => 1, 'is_required' => 1, 'is_system' => 1 ],
             [ 'section' => 'shipping', 'field_name' => 'country',     'field_type' => 'country',  'description' => 'Country',          'position' => 60, 'is_visible' => 1, 'is_required' => 1, 'is_system' => 1 ],
             [ 'section' => 'shipping', 'field_name' => 'state',       'field_type' => 'state',    'description' => 'State/province',   'position' => 70, 'is_visible' => 1, 'is_required' => 1, 'is_system' => 1 ],
@@ -392,7 +392,7 @@ class Installer {
             [ 'section' => 'billing',  'field_name' => 'first_name',  'field_type' => 'input',    'description' => 'First name',       'position' => 10, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'billing',  'field_name' => 'last_name',   'field_type' => 'input',    'description' => 'Last name',        'position' => 20, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'billing',  'field_name' => 'address_1',   'field_type' => 'input',    'description' => 'Address',          'position' => 30, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
-            [ 'section' => 'billing',  'field_name' => 'address_2',   'field_type' => 'input',    'description' => 'Address',          'position' => 40, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 0 ],
+            [ 'section' => 'billing',  'field_name' => 'address_2',   'field_type' => 'input',    'description' => 'Address line 2', /* B86 (S555) */       'position' => 40, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 0 ],
             [ 'section' => 'billing',  'field_name' => 'city',        'field_type' => 'input',    'description' => 'City',             'position' => 50, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'billing',  'field_name' => 'country',     'field_type' => 'country',  'description' => 'Country',          'position' => 60, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
             [ 'section' => 'billing',  'field_name' => 'state',       'field_type' => 'state',    'description' => 'State/province',   'position' => 70, 'is_visible' => 0, 'is_required' => 0, 'is_system' => 1 ],
@@ -404,22 +404,8 @@ class Installer {
             $wpdb->insert( $p . 'customer_fields', array_merge( $cf, [ 'status' => 'active' ] ) );
         }
 
-        // ── Default plugin settings ───────────────────────────────────────────
-        $settings = [
-            [ 'section' => 'general',  'key' => 'store_name',         'value' => get_bloginfo( 'name' ) ],
-            [ 'section' => 'general',  'key' => 'store_email',        'value' => get_bloginfo( 'admin_email' ) ],
-            [ 'section' => 'general',  'key' => 'currency',           'value' => 'USD' ],
-            [ 'section' => 'general',  'key' => 'language',           'value' => 'en' ],
-            [ 'section' => 'catalog',  'key' => 'products_per_page',  'value' => '24' ],
-            [ 'section' => 'catalog',  'key' => 'default_sort',       'value' => 'popularity' ],
-            [ 'section' => 'tax',      'key' => 'prices_include_tax', 'value' => '0' ],
-            [ 'section' => 'tax',      'key' => 'tax_based_on',       'value' => 'shipping_address' ],
-            [ 'section' => 'shipping', 'key' => 'ship_to_countries',  'value' => 'all' ],
-        ];
-
-        foreach ( $settings as $setting ) {
-            $wpdb->insert( $p . 'settings', array_merge( $setting, [ 'autoload' => 1 ] ) );
-        }
+        // B89 (S555): the former default-settings seed was removed — none of its nine
+        // rows had a reader (schema defaults cover every settings page).
 
         // ── Default product tabs (storefront) ────────────────────────────────
         $default_tabs = [
@@ -547,6 +533,14 @@ class Installer {
         // (withdrawn S504 — see PaymentReconciler::FLOOR_OPTION, KI-151).
         if ( ! wp_next_scheduled( \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK ) ) {
             wp_schedule_event( time() + ( 10 * MINUTE_IN_SECONDS ), 'hourly', \TitanCart\Modules\Payments\PaymentReconciler::CRON_HOOK );
+        }
+        // B90 (S554): hourly cleanup of Revenue Reports CSV exports
+        // (uploads/titancart/exports/). The class ships in both editions but the
+        // scheduling method is a Pro-only region (Lite has no report exports), so
+        // guard on the METHOD, not the class. Idempotent; existing stores get it
+        // from Plugin Migration 81.
+        if ( method_exists( \TitanCart\Modules\Reports\ReportsModule::class, 'scheduleCron' ) ) {
+            \TitanCart\Modules\Reports\ReportsModule::scheduleCron();
         }
     }
 

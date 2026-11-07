@@ -68,7 +68,8 @@ class CartModule {
     public function cart_shortcode(): string {
         $manager = new CartManager();
         $cart    = $manager->get_cart();
-        return \TitanCart\Storefront\TemplateLoader::get_template( 'cart/cart.php', compact( 'cart' ), true );
+        // B92-1b (S555): is_shortcode → the template skips get_header()/get_footer().
+        return \TitanCart\Storefront\TemplateLoader::get_template( 'cart/cart.php', [ 'cart' => $cart, 'is_shortcode' => true ], true );
     }
 
     /**

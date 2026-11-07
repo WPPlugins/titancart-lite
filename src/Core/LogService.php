@@ -202,9 +202,6 @@ class LogService {
         // Some actions map to parent toggles (e.g. 'status' on orders maps to 'log_orders_change').
         $alias_map = [
             'orders_status'             => 'log_orders_change',
-            'orders_note'               => 'log_orders_note',
-            'users_login'               => 'log_users_session',
-            'users_logout'              => 'log_users_session',
             'users_register'            => 'log_users_create',
             'payments_charge'           => 'log_payments_success',
             'payments_capture'          => 'log_payments_success',
@@ -215,10 +212,12 @@ class LogService {
             'checkout_stock_error'      => 'log_checkout_cart_errors',
             'checkout_add_failed'       => 'log_checkout_cart_errors',
             'security_ip_blocked'       => 'log_security_blocked',
-            'security_unauthorized'     => 'log_security_permission',
             'requests_webhook'          => 'log_requests_http',
             'requests_payment'          => 'log_requests_http',
-            'general_system'            => 'log_general_runtime',
+            // B89 (S555): ShippingManager logs ('shipping','rate_error') — governed by the Shipping rate errors toggle.
+            'shipping_rate_error'       => 'log_requests_shipping_err',
+            // B89 (S555): every 'Settings saved' / settings-type row is ('general','update') — governed by Settings changes.
+            'general_update'            => 'log_general_settings',
             'general_php_error'         => 'log_php_errors',
         ];
         $alias_key = $type . '_' . $action;

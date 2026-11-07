@@ -14,6 +14,7 @@ defined( 'ABSPATH' ) || exit;
 
 $base    = home_url( '/my-account/' );
 $section = $section ?? 'dashboard';
+$is_shortcode = $is_shortcode ?? false; // B92-1b (S555): [titancart_account] host page prints its own header/footer.
 $symbol  = \TitanCart\Services\CurrencyService::primary_symbol();
 
 // ── Login POST handler ──────────────────────────────────────────────────
@@ -30,20 +31,10 @@ if ( $tc_login_ok ) {
     ];
     $login = wp_signon( $creds, is_ssl() );
     if ( ! is_wp_error( $login ) ) {
-        // Check if customer account is disabled (awaiting admin activation).
-        global $wpdb;
-        $tc_p   = $wpdb->prefix . TITANCART_TABLE_PREFIX;
-        $cust_status = $wpdb->get_var( $wpdb->prepare(
-            "SELECT status FROM {$tc_p}customers WHERE wp_user_id = %d AND deleted_at IS NULL LIMIT 1",
-            $login->ID
-        ) );
-        if ( $cust_status === 'disabled' ) {
-            wp_logout();
-            $login_error = __( 'Your account is pending approval. An administrator will activate it shortly.', 'titancart-lite' );
-        } else {
-            wp_safe_redirect( $base );
-            exit;
-        }
+        // B88 (S555): disabled / banned customers are refused inside wp_signon()
+        // by CustomerLoginGate (authenticate filter) — no post-login status check.
+        wp_safe_redirect( $base );
+        exit;
     } else {
         $login_error = $login->get_error_message();
     }
@@ -165,15 +156,23 @@ if ( $tc_reg_nonce_ok ) {
             if ( $admin_activate ) {
                 $register_success = __( 'Your account has been created and is pending admin approval. You will be notified once it is activated.', 'titancart-lite' );
             } else {
-                wp_signon( [ 'user_login' => $reg_data['email'], 'user_password' => $reg_data['password'], 'remember' => true ], is_ssl() );
-                wp_safe_redirect( $base );
-                exit;
+                $tc_signon = wp_signon( [ 'user_login' => $reg_data['email'], 'user_password' => $reg_data['password'], 'remember' => true ], is_ssl() );
+                // B88 (S555): honour the gate's answer instead of discarding it.
+                if ( is_wp_error( $tc_signon ) && $tc_signon->get_error_code() === 'tc_account_disabled' ) {
+                    $register_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
+                } elseif ( is_wp_error( $tc_signon ) ) {
+                    $register_error = $tc_signon->get_error_message();
+                } else {
+                    wp_safe_redirect( $base );
+                    exit;
+                }
             }
         }
     }
 }
 
 // ── Helper: render an order table row ───────────────────────────────────
+if ( ! function_exists( 'titancart_render_order_row' ) ) : // B92 (S555): the block editor renders page content twice per save (content + excerpt), so a shortcode template can be included twice in one request.
 function titancart_render_order_row( $o, $base, $symbol, $show_view = true ) {
     $ourl   = $base . 'orders/?view=' . (int) $o['id'];
     $scolor = $o['status_color'] ?? '#71797E';
@@ -213,6 +212,7 @@ function titancart_render_order_row( $o, $base, $symbol, $show_view = true ) {
     </tr>
     <?php
 }
+endif;
 ?>
 
 <?php
@@ -236,7 +236,7 @@ if ( ! empty( $logged_in ) && $section === 'rewards'
 }
 ?>
 
-<?php get_header(); ?>
+<?php if ( ! $is_shortcode ) { get_header(); } ?>
 
 <?php
 $_tc_is_theme = defined( 'TITANCART_THEME_ACTIVE' );
@@ -295,6 +295,9 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     'token'  => __( 'Could not complete sign-in. Please try again or use email/password.', 'titancart-lite' ),
                     'email'  => __( 'No email address was provided by the social account. Please use email/password.', 'titancart-lite' ),
                     'create' => __( 'Could not create your account. Please try registering with email/password.', 'titancart-lite' ),
+                    // B88 (S555): CustomerLoginGate refusals from social sign-in.
+                    'disabled' => __( 'Your account is pending approval or has been deactivated.', 'titancart-lite' ),
+                    'banned'   => __( 'Your account has been suspended.', 'titancart-lite' ),
                 ];
                 $tc_auth_msg = $tc_auth_messages[ $tc_auth_error ] ?? __( 'Social login failed. Please try again.', 'titancart-lite' );
             ?>
@@ -1474,7 +1477,19 @@ JS;
 
     <?php else :
         // Allow extensions to render custom account sections (e.g. Subscriptions).
+        // B92-6b (S555, KI-107): when no extension answers, say so instead of a blank panel.
+        ob_start();
         do_action( 'titancart_account_section', $section, $customer ?? [] );
+        $_tc_section_html = (string) ob_get_clean();
+        if ( trim( $_tc_section_html ) === '' ) : ?>
+            <div class="tc-dash__empty">
+                <i class="bi bi-exclamation-circle" style="font-size:48px;color:#71797E;display:block;margin-bottom:12px"></i>
+                <p><?php esc_html_e( 'This section is not available.', 'titancart-lite' ); ?></p>
+                <a href="<?php echo esc_url( $base ); ?>" class="tc-btn tc-btn--primary"><?php esc_html_e( 'Back to My Account', 'titancart-lite' ); ?></a>
+            </div>
+        <?php else :
+            echo $_tc_section_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- extension-rendered section markup, escaped at its own echo sites.
+        endif;
         endif;
     endif; ?>
 
@@ -1485,4 +1500,4 @@ JS;
 
 </div><!-- #tc-account -->
 
-<?php get_footer(); ?>
+<?php if ( ! $is_shortcode ) { get_footer(); } ?>
