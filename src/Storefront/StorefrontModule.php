@@ -624,8 +624,9 @@ class StorefrontModule {
         // ── Brand page 404 (0.2.44) ───────────────────────────────────────
         // /brands/{slug}/ for an unknown slug, a hidden choice or a choice under
         // a disabled attribute is a real 404 (status + the theme's 404 template),
-        // not an empty grid — the tag archive's stub-object behaviour is the
-        // thing this deliberately does NOT copy.
+        // not an empty grid. (The tag archive used to answer an unknown slug
+        // with a stub object and an empty grid; since B105 / 0.2.77 that is a
+        // 404 too, set in flag_missing_routes().)
         if ( get_query_var( 'tc_brand' ) ) {
             $brand = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug(
                 sanitize_title( (string) get_query_var( 'tc_brand' ) )
@@ -663,7 +664,10 @@ class StorefrontModule {
                     // inside the data builder — serve the theme's 404 template.
                     // B95 (S556): products too (the "Product not found." stub in
                     // product/single.php stays for theme overrides that call it).
-                    if ( in_array( $query_var, [ 'tc_category', 'tc_product' ], true ) ) {
+                    // B105 (0.2.77): tags too — flag_missing_routes() flags an
+                    // unknown tag slug; without this a GET sent the 404 status
+                    // but still rendered the empty stub archive.
+                    if ( in_array( $query_var, [ 'tc_category', 'tc_product', 'tc_tag' ], true ) ) {
                         global $wp_query;
                         if ( $wp_query instanceof \WP_Query && $wp_query->is_404 ) {
                             return get_404_template() ?: $template;
@@ -731,6 +735,8 @@ class StorefrontModule {
      * answers before template_include — gets the status too. Same predicates
      * the data builders use, so a GET behaves exactly as before (the builders
      * still flag it; this just runs earlier). A renamed slug 301s first.
+     * B105 (0.2.77): an unknown tag slug too — the tag builder does not flag,
+     * so for tags this is the only place the 404 is set.
      * redirect_canonical's 404 guessing is switched off for the request so an
      * unknown /product/foo/ is never bounced to a WordPress post named foo.
      */
@@ -760,6 +766,22 @@ class StorefrontModule {
                 if ( $slug !== '' ) {
                     $brand   = ( new \TitanCart\Modules\Products\BrandRepository() )->get_by_slug( sanitize_title( $slug ) );
                     $missing = ! $brand || ( $brand['status'] ?? '' ) !== 'active';
+                } else {
+                    // B105 (0.2.77): /product-tag/{slug}/ for a slug with no tags
+                    // row answered 200 with an empty grid. Same predicate as the
+                    // tag archive builder; the table has no status column, and a
+                    // real tag with zero products is a row, so it stays 200.
+                    $slug = (string) get_query_var( 'tc_tag' );
+                    if ( $slug !== '' ) {
+                        // Both spellings: a non-Latin tag is stored percent-encoded
+                        // (sanitize_title) while the rewrite hands the slug over
+                        // decoded — a raw-only lookup would 404 a REAL tag.
+                        $missing = ! (int) $wpdb->get_var( $wpdb->prepare(
+                            "SELECT id FROM {$p}tags WHERE slug IN ( %s, %s ) LIMIT 1",
+                            sanitize_text_field( $slug ),
+                            sanitize_title( $slug )
+                        ) );
+                    }
                 }
             }
         }
@@ -1151,9 +1173,13 @@ class StorefrontModule {
                 $tag_product_ids = [];
 
                 if ( $tag_slug ) {
+                    // B105 (0.2.77): also match the stored (sanitize_title) spelling —
+                    // a non-Latin tag's URL arrives decoded and never matched, so
+                    // its page was an empty grid.
                     $tag_row = $wpdb->get_row( $wpdb->prepare(
-                        "SELECT id, name, slug, product_count FROM {$p}tags WHERE slug = %s LIMIT 1",
-                        sanitize_text_field( $tag_slug )
+                        "SELECT id, name, slug, product_count FROM {$p}tags WHERE slug IN ( %s, %s ) LIMIT 1",
+                        sanitize_text_field( $tag_slug ),
+                        sanitize_title( $tag_slug )
                     ) );
                     if ( $tag_row ) {
                         $tag = $tag_row;
@@ -2919,13 +2945,18 @@ JS;
 
         // View mode (grid / list / compact) — S520: shared by the shop, category,
         // tag AND search results pages (templates/shop/view-toggle.php).
+        // B103 (0.2.77): a WordPress page carrying [titancart_shop] prints the same
+        // toolbar as the route but got neither script — sort, filters, view
+        // toggle and pager were all dead. Both gates widen together: shop.js
+        // lists view-mode as a dependency and is dropped without it.
+        $shop_sc = $sc_content !== '' && has_shortcode( $sc_content, 'titancart_shop' );
         $vm_js = TITANCART_PATH . 'assets/js/view-mode.js';
-        if ( file_exists( $vm_js ) && ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) || get_query_var( 'tc_search' ) ) ) {
+        if ( file_exists( $vm_js ) && ( $shop_sc || get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) || get_query_var( 'tc_search' ) ) ) {
             wp_enqueue_script( 'titancart-view-mode', TITANCART_URL . 'assets/js/view-mode.js', [], filemtime( $vm_js ), true );
         }
 
         // Shop JS (category/shop/tag/brand pages — offcanvas filter, AJAX product grid).
-        if ( get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) ) {
+        if ( $shop_sc || get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) ) {
             $shop_js = TITANCART_PATH . 'assets/js/shop.js';
             if ( file_exists( $shop_js ) ) {
                 wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart', 'titancart-view-mode' ], TITANCART_VERSION, true );
@@ -3154,10 +3185,16 @@ JS;
         $lang   = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
         $page   = max( 1, (int) get_query_var( 'tc_page', 1 ) );
 
+        // B103 (0.2.77): same 1..48 clamp as the public products endpoint, so the
+        // server-rendered page and shop.js's AJAX pages are the same size (a
+        // mismatch skipped products); parent_id 0 matches the /shop/ route query.
+        $per_page = min( 48, max( 1, (int) $atts['per_page'] ) );
+
         $result = $repo->get_list( [
             'status'         => sanitize_key( $atts['status'] ),
+            'parent_id'      => 0,
             'page'           => $page,
-            'items_per_page' => (int) $atts['per_page'],
+            'items_per_page' => $per_page,
             'hide_single_group_members' => true, // roadmap #15
             'sort_by'        => 'date',
             'sort_order'     => 'desc',
@@ -3630,13 +3667,16 @@ JS;
             $p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
             $slug = sanitize_text_field( get_query_var( 'tc_tag' ) );
             $name = $wpdb->get_var( $wpdb->prepare(
-                "SELECT name FROM {$p}tags WHERE slug = %s LIMIT 1",
-                $slug
+                "SELECT name FROM {$p}tags WHERE slug IN ( %s, %s ) LIMIT 1",
+                $slug,
+                sanitize_title( $slug )
             ) );
-            if ( $name ) {
+            // B105 (0.2.77): an unknown tag is a 404 (flag_missing_routes) — leave
+            // WordPress's "Page not found" title alone there, as the brand branch does.
+            if ( $name && ! is_404() ) {
                 /* translators: %s = tag name */
                 $parts['title'] = sprintf( __( 'Products tagged "%s"', 'titancart-lite' ), $name );
-            } else {
+            } elseif ( ! is_404() ) {
                 $parts['title'] = __( 'Tag', 'titancart-lite' );
             }
         } elseif ( get_query_var( 'tc_brand' ) ) {

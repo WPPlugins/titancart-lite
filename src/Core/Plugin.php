@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 84;
+    public const MIGRATION_LATEST = 85;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3886,7 +3886,42 @@ JS;
                     titancart_log( '[TitanCart] Migration 84: ' . (int) $tc_removed . ' customer-group link row(s) removed (customer missing or deleted — B101).' );
                 }
                 update_option( 'titancart_migration_version', 84, false );
-                // ⚠️ Adding Migration 85+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 85 (0.2.77, S560): two repairs.
+            // (1) B110 — a CSV re-import whose first Categories entry differed
+            //     from the product's main category inserted a SECOND is_main
+            //     link. Keep one per product: the lowest category_id, which is
+            //     what ORDER BY is_main DESC, position ASC resolves to today
+            //     (every imported link sat at position 0) — no visible change.
+            // (2) B119 — arm the hourly Import / Export cleanup on stores that
+            //     activated before Installer::schedule_cron() scheduled it. Its
+            //     first run deletes export CSVs older than 24 h and marks
+            //     imports stuck for 24 h as failed. Idempotent.
+            if ( $migration_version < 85 ) {
+                global $wpdb;
+                $tc_pc = $wpdb->prefix . 'tc_product_categories';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_pc ) ) ) {
+                    $tc_fixed = $wpdb->query(
+                        "UPDATE {$tc_pc} pc
+                         INNER JOIN (
+                             SELECT product_id, MIN( category_id ) AS keep_id
+                               FROM {$tc_pc}
+                              WHERE is_main = 1
+                              GROUP BY product_id
+                             HAVING COUNT(*) > 1
+                         ) d ON d.product_id = pc.product_id
+                            SET pc.is_main = 0
+                          WHERE pc.is_main = 1 AND pc.category_id <> d.keep_id"
+                    );
+                    titancart_log( '[TitanCart] Migration 85: ' . (int) $tc_fixed . ' duplicate main-category link(s) cleared (B110).' );
+                }
+                if ( method_exists( \TitanCart\Modules\ImportExport\ImportExportModule::class, 'scheduleCron' ) ) {
+                    \TitanCart\Modules\ImportExport\ImportExportModule::scheduleCron();
+                    titancart_log( '[TitanCart] Migration 85: Import / Export cleanup cron scheduled (B119).' );
+                }
+                update_option( 'titancart_migration_version', 85, false );
+                // ⚠️ Adding Migration 86+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

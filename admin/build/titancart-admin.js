@@ -30520,7 +30520,7 @@
         useEffect(function() {
             if (tab === 'import') {
                 setListLoad(true);
-                apiFetch('/import/jobs').then(function(d){ setJobList(Array.isArray(d)?d:[]); setListLoad(false); }).catch(function(){ setListLoad(false); });
+                apiFetch('/import/jobs?per_page=5').then(function(d){ setJobList(Array.isArray(d)?d:[]); setListLoad(false); }).catch(function(){ setListLoad(false); }); // B112 (S560): the card renders five rows and each carries its log
                 apiFetch('/import/fields/' + ieType).then(function(d){
                     setFieldMap(d);
                 }).catch(function(){});
@@ -30542,10 +30542,15 @@
                     setImpPct(d.percent || 0);
                     setImpStatus(d.status || '');
                     setImpErrors(d.errors || 0);
-                    if (d.status === 'completed' || d.status === 'failed') {
+                    // B106 (S560): 'cancelled' is terminal too (a job cancelled from Recent Imports
+                    // left this step on "Processing in background…" until a reload), and the
+                    // Recent Imports card is refreshed when the job ends — it used to keep the
+                    // "running" badge and its Cancel button until the tab was switched.
+                    if (d.status === 'completed' || d.status === 'failed' || d.status === 'cancelled') {
                         clearInterval(interval);
                         setImpStep('done');
                         setImpDone(d);
+                        apiFetch('/import/jobs?per_page=5').then(function(l){ if (Array.isArray(l)) setJobList(l); }).catch(function(){});
                     }
                 }).catch(function(){});
             }, 1500);
@@ -30633,6 +30638,9 @@
                     setImpStep('progress');
                     setImpPct(0);
                     setImpStatus('running');
+                    // B106 (S560): show the new job in Recent Imports at once — its row (and
+                    // its Cancel button) used to appear only after a tab switch.
+                    apiFetch('/import/jobs?per_page=5').then(function(l){ if (Array.isArray(l)) setJobList(l); }).catch(function(){});
                 }).catch(function(){ setStarting(false); alert('Failed to start import.'); });
         }
 
@@ -30868,12 +30876,12 @@
                     // Step 4: Done
                     impStep === 'done' && impDone && h(Card, { cardBg, borderColor, dark },
                         h('div', { style:{ textAlign:'center', padding:S.xl } },
-                            h('div', { style:{ fontSize:40, marginBottom:S.md } }, impDone.status === 'completed' ? '✅' : '❌'),
-                            h('h3', { style:{ fontSize:16, fontWeight:600, marginBottom:S.sm } }, impDone.status === 'completed' ? 'Import Complete' : 'Import Failed'),
+                            h('div', { style:{ fontSize:40, marginBottom:S.md } }, impDone.status === 'completed' ? '✅' : impDone.status === 'cancelled' ? '⏹' : '❌'),
+                            h('h3', { style:{ fontSize:16, fontWeight:600, marginBottom:S.sm } }, impDone.status === 'completed' ? 'Import Complete' : impDone.status === 'cancelled' ? 'Import Cancelled' : 'Import Failed'),
                             h('div', { style:{ fontSize:13, color:mutedColor, marginBottom:S.xl } },
                                 impDone.processed + ' rows processed' + (impDone.errors > 0 ? ` · ${impDone.errors} error(s)` : '')
                             ),
-                            impDone.log && h('pre', { style:{ textAlign:'left', background:dark?'#171717':'#FAFAFA', borderRadius:8, padding:S.md, fontSize:11, color:TC.error, maxHeight:150, overflowY:'auto', marginBottom:S.xl } }, impDone.log),
+                            impDone.log && h('pre', { style:{ textAlign:'left', background:dark?'#171717':'#FAFAFA', borderRadius:8, padding:S.md, fontSize:11, color:(impDone.status === 'failed' || impDone.errors > 0) ? TC.error : mutedColor, maxHeight:150, overflowY:'auto', whiteSpace:'pre-wrap', marginBottom:S.xl } }, impDone.log),
                             h(Btn, { variant:'primary', onClick:function(){ resetImport(); setTab('import'); }, mutedColor, borderColor }, '← Import Another File')
                         )
                     )
@@ -30896,9 +30904,12 @@
                                     (j.status === 'queued' || j.status === 'running') && h('button', {
                                         onClick:function(){
                                             if (!confirm('Cancel import ' + j.type + ' #' + j.id + '? The uploaded file is discarded.')) return;
-                                            apiFetch('/import/jobs/' + j.id, { method:'DELETE' }).then(function(){
-                                                return apiFetch('/import/jobs');
-                                            }).then(function(d){ setJobList(Array.isArray(d)?d:[]); }).catch(function(e){ alert(e.message || 'Cancel failed.'); });
+                                            // B106 (S560): this page's apiFetch resolves on a 4xx, so a refusal
+                                            // (the job finished first) arrives here as an error body — show it.
+                                            apiFetch('/import/jobs/' + j.id, { method:'DELETE' }).then(function(r){
+                                                if (r && r.code) alert(r.message || 'Cancel failed.');
+                                                return apiFetch('/import/jobs?per_page=5');
+                                            }).then(function(d){ if (Array.isArray(d)) setJobList(d); }).catch(function(e){ alert(e.message || 'Cancel failed.'); });
                                         },
                                         style:{ background:'none', border:'1px solid '+borderColor, borderRadius:4, color:TC.error, cursor:'pointer', fontSize:10, padding:'1px 6px' } }, 'Cancel')
                                 )
@@ -30911,6 +30922,13 @@
                             ),
                             j.status === 'running' && h('div', { style:{ marginTop:4, background:dark?'#262626':'#F5F5F5', borderRadius:4, height:4, overflow:'hidden' } },
                                 h('div', { style:{ height:'100%', borderRadius:4, background:TC.accent, width:j.percent+'%' } })
+                            ),
+                            // B112 (S560): a past job's log (row errors, warnings, "Cancelled by…",
+                            // the 24 h time-out note) was reachable only on the Step 4 card of the
+                            // job just run. Native <details>: no state, no component.
+                            j.log && h('details', { style:{ marginTop:4 } },
+                                h('summary', { style:{ fontSize:11, color:mutedColor, cursor:'pointer' } }, 'Log'),
+                                h('pre', { style:{ textAlign:'left', background:dark?'#171717':'#FAFAFA', borderRadius:6, padding:S.sm, fontSize:10, color:mutedColor, maxHeight:150, overflowY:'auto', whiteSpace:'pre-wrap', margin:'4px 0 0' } }, j.log)
                             )
                         );
                     })

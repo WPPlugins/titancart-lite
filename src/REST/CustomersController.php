@@ -305,10 +305,18 @@ class CustomersController {
             'created_at' => current_time( 'mysql' ),
         ];
 
-        // Optionally create a WordPress user too
+        // A customer added here always gets a WordPress login (B118, 0.2.77).
+        // The form has always required a password; the route did not, and a
+        // password-less call made a record with no login — in no customer
+        // group (guest-shaped rows never hold one), yet announced by the
+        // welcome mail, the loyalty sign-up handler and the customer-created
+        // webhook as if someone could sign in.
         $wp_user_id = 0;
-        $password   = $body['password'] ?? '';
-        if ( $password ) {
+        $password   = (string) ( $body['password'] ?? '' );
+        if ( $password === '' ) {
+            return new WP_REST_Response( [ 'error' => 'Password is required for new customers.' ], 422 );
+        }
+        if ( $password !== '' ) { // always true here; a truthiness test let the password "0" skip the login.
             if ( $too_short = $this->password_too_short( (string) $password ) ) {
                 return $too_short;
             }

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.76
+Stable tag: 0.2.77
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -136,6 +136,23 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.77 =
+* Fixed: CSV import — an empty Description, Short Description, Meta Title or Meta Description cell erased the saved text of a product that already existed (a price-list update with an empty Description column wiped every description). An empty cell now changes nothing anywhere in a products, categories or customers import.
+* Fixed: CSV import — a product's URL slug was regenerated from its name on every re-import, replacing a hand-set address; it is now written only when the file supplies one or the product has none. A file with just Product Code and URL Slug now updates the slug, supplied and auto-created product and category slugs are made unique, and a deleted product's slug no longer forces "-2" on a live one.
+* Fixed: CSV import — the first entry of the Categories column is now the product's one main category. A re-import with a different first entry used to leave the product with two main categories.
+* Fixed: CSV import (customers) — empty Company, Address 2, City, State, Postcode or Country cells no longer blank the customer's saved billing address.
+* New: CSV import — the check before a run now covers orders, order items, product reviews and waitlist files (e-mail, order status, rating, known order number and Product Code), and List Price / Cost Price must be numeric.
+* Fixed: the Import / Export clean-up never ran. Exported CSV files are now deleted after 24 hours, as the page has always said, and an import with no progress for 24 hours is marked failed. After updating, export files older than a day are removed at the first hourly run.
+* Fixed: import wizard — cancelling a job from Recent Imports now ends the wizard with "Import Cancelled" instead of leaving "Processing in background…"; Recent Imports refreshes when a job ends, says why a Cancel was refused, and each job has a Log you can open.
+* Changed: products export — Categories now holds the main category as a full Parent///Child path, and a new Secondary Categories column holds the rest. This is the format the importer reads, so an export re-imports into the same tree. Note: re-importing a products export made before this version sets each product's main category to the first name in its Categories cell.
+* Fixed: a WordPress page carrying [titancart_shop] — sorting, filters, the view toggle and the page buttons did nothing. They work now, the page buttons are real links, and per_page is limited to 48.
+* Fixed: the product page printed "Free shipping & returns: On all orders over $200!" and "Estimated Delivery: 5–10 business days" on every store. Both lines are gone; an extension can still print a delivery estimate there.
+* Fixed: an unknown product-tag address now answers 404 instead of an empty tag page, and a tag with a non-Latin name (Cyrillic, Greek, CJK…) now shows its products instead of an empty page.
+* Fixed: product reviews import — a Status written with a capital ("Pending") was stored as approved.
+* Fixed: [titancart_wishlist], [titancart_reviews] and [titancart_review_form] were printed as raw text when the feature was switched off.
+* Fixed: adding a customer through the REST API without a password is refused instead of creating a record nobody can sign in to.
+* Database: Migration 85 — clears duplicate main-category links left by earlier imports and schedules the Import / Export clean-up.
 
 = 0.2.76 =
 * Fixed: Customers → + Add Customer with a password saved the login but not the record — the Status, phone, date of birth, notes and address typed on the form were lost, no welcome e-mail went out, and the form stayed open ("A customer with this email already exists." on a second Save). The record is now saved in full and opens after Save.

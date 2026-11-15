@@ -1000,25 +1000,15 @@ wp_add_inline_script( 'titancart-single-inline', $tc_age_js );
 
       <!-- Delivery -->
       <?php
-      // Allow an extension (e.g. TitanCart Essentials -> Estimated Delivery Date)
-      // to replace this block with a configurable estimate. A null/empty return
-      // keeps the default block below unchanged.
+      // An extension (e.g. TitanCart Essentials -> Estimated Delivery Date) can
+      // print a delivery estimate here. B104 (0.2.77): the block prints nothing
+      // unless a listener returns markup — the old hard-coded "free over $200 /
+      // 5–10 business days" lines promised terms no store setting backed.
       $tc_delivery_html = apply_filters( 'titancart_pdp_delivery_html', null, $product );
       if ( is_string( $tc_delivery_html ) && $tc_delivery_html !== '' ) :
           echo wp_kses_post( $tc_delivery_html ); // WP.org R2 item 6: kses at echo — filter output is third-party markup.
-      else :
+      endif;
       ?>
-      <div class="tc-pdp__delivery">
-        <p class="tc-pdp__delivery-item">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1" y="4" width="9" height="7" rx="1"/><path d="M10 7h3l2 2v2h-5V7z"/><circle cx="5" cy="12" r="1.2"/><circle cx="13" cy="12" r="1.2"/></svg>
-          <span><strong>Free shipping &amp; returns:</strong> On all orders over $200!</span>
-        </p>
-        <p class="tc-pdp__delivery-item">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="6.5"/><path d="M8 4v4l3 2"/></svg>
-          <span><strong>Estimated Delivery:</strong> 5–10 business days</span>
-        </p>
-      </div>
-      <?php endif; ?>
 
       <!-- Divider + Meta -->
       <hr class="tc-pdp__divider">

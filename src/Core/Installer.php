@@ -545,6 +545,13 @@ class Installer {
         if ( method_exists( \TitanCart\Modules\Reports\ReportsModule::class, 'scheduleCron' ) ) {
             \TitanCart\Modules\Reports\ReportsModule::scheduleCron();
         }
+        // B119 (0.2.77): hourly cleanup of Import / Export CSVs (24 h) and of
+        // imports stuck for 24 h. The handler has been bound since the module
+        // shipped, but nothing ever scheduled the event. Both editions.
+        // Idempotent; existing stores get it from Plugin Migration 85.
+        if ( method_exists( \TitanCart\Modules\ImportExport\ImportExportModule::class, 'scheduleCron' ) ) {
+            \TitanCart\Modules\ImportExport\ImportExportModule::scheduleCron();
+        }
     }
 
     /**

@@ -25,6 +25,10 @@ class WishlistModule {
     private static WishlistManager $manager;
 
     public static function init(): void {
+        // B116 (0.2.77): with Wish List off a placed [titancart_wishlist] printed
+        // as raw text — register an empty handler; the real one replaces it below.
+        add_shortcode( 'titancart_wishlist', '__return_empty_string' );
+
         // Skip all wishlist functionality if the extension is disabled.
         if ( ! ExtensionsController::is_active( 'wishlist' ) ) {
             return;

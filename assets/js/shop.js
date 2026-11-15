@@ -18,6 +18,9 @@
     var BRAND_SLUG = app.dataset.brandSlug || '';   // 0.2.44: brand archive scope (/brands/{slug}/)
     var SYMBOL   = app.dataset.symbol || '$';
     var QV_ON    = app.dataset.enableQv !== '0';
+    // B103 (0.2.77): the page size the server rendered with ([titancart_shop per_page="N"]).
+    // Sent on every request so page 2 starts where the rendered page 1 ended; 0 = API default.
+    var PER_PAGE = parseInt(app.dataset.perPage) || 0;
 
     // DOM refs
     var grid         = document.getElementById('tc-product-grid');
@@ -613,6 +616,7 @@
 
         var params = new URLSearchParams();
         params.set('page', currentPage);
+        if (PER_PAGE) params.set('per_page', PER_PAGE); // B103 (0.2.77)
         params.set('sort', currentSort);
         params.set('order', currentOrder);
 

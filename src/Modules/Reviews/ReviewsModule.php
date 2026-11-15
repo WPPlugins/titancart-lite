@@ -26,6 +26,11 @@ class ReviewsModule {
     private static ReviewManager $manager;
 
     public static function init(): void {
+        // B116 (0.2.77): with Product Reviews off the placed shortcodes printed as
+        // raw text — register empty handlers; the real ones replace them below.
+        add_shortcode( 'titancart_reviews',     '__return_empty_string' );
+        add_shortcode( 'titancart_review_form', '__return_empty_string' );
+
         // Extension guard — skip module if "reviews" extension is disabled.
         if ( ! ExtensionsController::is_active( 'reviews' ) ) {
             return;

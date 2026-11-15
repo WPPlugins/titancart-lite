@@ -20,6 +20,9 @@ defined( 'ABSPATH' ) || exit;
 
 class ExportService {
 
+	/** @var array<string,array<int,string>> Category id → full path, per language (B114). */
+	private array $category_paths = [];
+
 	/** Max rows fetched in a single query. */
 	const CHUNK_SIZE = 500;
 
@@ -113,6 +116,7 @@ class ExportService {
 				'weight'            => 'Weight',
 				'weight_unit'       => 'Weight Unit',
 				'categories'        => 'Categories',
+				'secondary_categories' => 'Secondary Categories',
 				'short_description' => 'Short Description',
 				'description'       => 'Description',
 				'free_shipping'     => 'Free Shipping',
@@ -315,17 +319,34 @@ class ExportService {
 
 		$rows = [];
 		foreach ( $results as $r ) {
-			// Get category names.
-			$cat_names = [];
-			if ( in_array( 'categories', $columns, true ) ) {
-				$cat_names = $wpdb->get_col(
+			// Categories (B114, 0.2.77): written in the importer's own format —
+			// the full Parent///Child path, main category in "Categories", every
+			// other link in "Secondary Categories". The export used to write
+			// flat names in no order, so a re-import created any unmatched name
+			// at the root and could cross two same-named categories.
+			$main_path       = '';
+			$secondary_paths = [];
+			if ( in_array( 'categories', $columns, true ) || in_array( 'secondary_categories', $columns, true ) ) {
+				$paths   = $this->categoryPaths( $lang );
+				$cat_ids = $wpdb->get_col(
 					$wpdb->prepare(
-						"SELECT ct.name FROM {$p}product_categories pc
-						 JOIN {$p}category_translations ct ON ct.category_id = pc.category_id AND ct.language_code = %s
-						 WHERE pc.product_id = %d",
-						$lang, $r->id
+						"SELECT category_id FROM {$p}product_categories
+						  WHERE product_id = %d
+						  ORDER BY is_main DESC, position ASC, category_id ASC",
+						$r->id
 					)
 				);
+				foreach ( $cat_ids as $cat_id ) {
+					$path = $paths[ (int) $cat_id ] ?? ''; // '' = category deleted.
+					if ( $path === '' ) {
+						continue;
+					}
+					if ( $main_path === '' ) {
+						$main_path = $path;
+					} else {
+						$secondary_paths[] = $path;
+					}
+				}
 			}
 
 			// Get image URLs.
@@ -375,7 +396,8 @@ class ExportService {
 				'quantity'          => $r->stock_quantity,
 				'weight'            => rtrim( rtrim( $r->weight, '0' ), '.' ) ?: '0',
 				'weight_unit'       => $r->weight_unit,
-				'categories'        => implode( '|', $cat_names ),
+				'categories'        => $main_path,
+				'secondary_categories' => implode( '|', $secondary_paths ),
 				'short_description' => $r->short_desc,
 				'description'       => $r->description,
 				'free_shipping'     => $r->free_shipping,
@@ -399,6 +421,56 @@ class ExportService {
 		}
 
 		return $rows;
+	}
+
+	/**
+	 * Map every live category id to its full "Parent///Child///Leaf" path in
+	 * one language (B114, 0.2.77). Built by walking parent_id — the CSV
+	 * importer creates categories with parent_id only, so the nested-set
+	 * columns cannot be trusted on a store that imported. One query per
+	 * service instance; soft-deleted categories are left out (their name
+	 * used to be exported and re-created at the root on import).
+	 *
+	 * @return array<int,string>
+	 */
+	private function categoryPaths( string $lang ): array {
+		if ( isset( $this->category_paths[ $lang ] ) ) {
+			return $this->category_paths[ $lang ];
+		}
+		global $wpdb;
+		$p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT c.id, c.parent_id, ct.name
+				   FROM {$p}categories c
+				   LEFT JOIN {$p}category_translations ct ON ct.category_id = c.id AND ct.language_code = %s
+				  WHERE c.deleted_at IS NULL",
+				$lang
+			)
+		);
+
+		$nodes = [];
+		foreach ( $rows ?: [] as $row ) {
+			$nodes[ (int) $row->id ] = [ (int) $row->parent_id, trim( (string) $row->name ) ];
+		}
+
+		$paths = [];
+		foreach ( $nodes as $id => $node ) {
+			$segments = [];
+			$cursor   = $id;
+			$depth    = 0;
+			// Walk up until the root, a missing / deleted parent, or a cycle.
+			while ( $cursor > 0 && isset( $nodes[ $cursor ] ) && $depth++ < 25 ) {
+				if ( $nodes[ $cursor ][1] !== '' ) {
+					array_unshift( $segments, $nodes[ $cursor ][1] );
+				}
+				$cursor = $nodes[ $cursor ][0];
+			}
+			$paths[ $id ] = $node[1] === '' ? '' : implode( '///', $segments );
+		}
+
+		$this->category_paths[ $lang ] = $paths;
+		return $paths;
 	}
 
 	private function fetchCategories( array $filters, array $columns, int $limit, int $offset ): array {

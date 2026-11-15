@@ -90,11 +90,20 @@ class ImportExportModule {
 	}
 
 	/**
-	 * Schedule the export cleanup cron on plugin activation.
+	 * Schedule the hourly Import / Export cleanup (export CSVs older than 24 h
+	 * + imports stuck for 24 h). Idempotent.
+	 *
+	 * B119 (0.2.77): nothing ever called this — the handler was bound but the
+	 * event never existed, so export files were never deleted and a stuck
+	 * import never timed out. Now called from Installer::schedule_cron() and
+	 * Plugin Migration 85. Uses WP core's own 'hourly' recurrence, NOT
+	 * titancart_hourly: both call sites run before this module's
+	 * cron_schedules filter is attached, and wp_schedule_event() refuses a
+	 * recurrence it cannot see.
 	 */
 	public static function scheduleCron(): void {
 		if ( ! wp_next_scheduled( 'titancart_export_cleanup_ie' ) ) {
-			wp_schedule_event( time(), 'titancart_hourly', 'titancart_export_cleanup_ie' );
+			wp_schedule_event( time() + ( 20 * MINUTE_IN_SECONDS ), 'hourly', 'titancart_export_cleanup_ie' );
 		}
 	}
 

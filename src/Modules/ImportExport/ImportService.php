@@ -49,6 +49,9 @@ class ImportService {
 	 */
 	private array $row_warnings = [];
 
+	/** @var array<string,bool> Existence cache for the validation preview (B113). */
+	private array $validate_known = [];
+
 	/** Allowed MIME types for upload. */
 	const ALLOWED_MIMES = [ 'text/csv', 'text/plain', 'application/csv', 'application/octet-stream' ];
 
@@ -1068,6 +1071,13 @@ class ImportService {
 			if ( isset( $row['status'] ) && $row['status'] !== '' && ! $this->normalizeStatus( $row['status'], null ) ) {
 				$errors[] = "Line {$line_num}: Status must be active, disabled, or hidden.";
 			}
+			// B113 (0.2.77): the writer casts these two with (float) — "$249"
+			// became 0 and "1,299.00" became 1 without a word.
+			foreach ( [ 'list_price' => 'List Price', 'cost_price' => 'Cost Price' ] as $money_key => $money_label ) {
+				if ( isset( $row[ $money_key ] ) && $row[ $money_key ] !== '' && ! is_numeric( $row[ $money_key ] ) ) {
+					$errors[] = "Line {$line_num}: {$money_label} must be numeric.";
+				}
+			}
 		} elseif ( $type === 'categories' ) {
 			if ( empty( $row['name'] ) ) {
 				$errors[] = "Line {$line_num}: Category name is required.";
@@ -1078,9 +1088,94 @@ class ImportService {
 			} elseif ( ! is_email( $row['email'] ) ) {
 				$errors[] = "Line {$line_num}: '{$row['email']}' is not a valid email address.";
 			}
+		} elseif ( $type === 'orders' ) {
+			// B113 (0.2.77): orders, order items, reviews and waitlist files had
+			// no pre-run check at all — every problem surfaced only as a row
+			// error after the job had run (and for the two append-only types,
+			// after the good rows were already written).
+			$email = (string) ( $row['billing_email'] ?? $row['email'] ?? '' );
+			if ( $email === '' ) {
+				$errors[] = "Line {$line_num}: Order email is required.";
+			} elseif ( ! is_email( $email ) ) {
+				$errors[] = "Line {$line_num}: '{$email}' is not a valid email address.";
+			}
+			$status_raw = trim( (string) ( $row['status'] ?? '' ) );
+			if ( ! $this->orderStatusExists( $this->normalizeOrderStatus( $status_raw ) ) ) {
+				$errors[] = "Line {$line_num}: Unknown order status '{$status_raw}' — use a status handle such as pending, processing, completed.";
+			}
+			foreach ( [ 'subtotal' => 'Subtotal', 'discount' => 'Discount', 'shipping_cost' => 'Shipping Cost', 'tax_amount' => 'Tax Amount', 'total' => 'Total' ] as $money_key => $money_label ) {
+				if ( isset( $row[ $money_key ] ) && $row[ $money_key ] !== '' && ! is_numeric( $row[ $money_key ] ) ) {
+					$errors[] = "Line {$line_num}: {$money_label} must be numeric.";
+				}
+			}
+		} elseif ( $type === 'order_items' ) {
+			$order_number = trim( (string) ( $row['order_number'] ?? $row['order_id'] ?? '' ) );
+			$code         = trim( (string) ( $row['sku'] ?? $row['product_code'] ?? '' ) );
+			if ( $order_number === '' ) {
+				$errors[] = "Line {$line_num}: Order ID is required.";
+			} elseif ( ! $this->validateKnown( 'order', $order_number ) ) {
+				$errors[] = "Line {$line_num}: Order '{$order_number}' does not exist — import the orders file first.";
+			}
+			if ( $code === '' ) {
+				$errors[] = "Line {$line_num}: Product Code is required.";
+			} elseif ( ! $this->validateKnown( 'product', $code ) ) {
+				$errors[] = "Line {$line_num}: Product Code '{$code}' does not exist.";
+			}
+			$qty = (string) ( $row['quantity'] ?? $row['amount'] ?? '' );
+			if ( $qty !== '' && ( ! ctype_digit( $qty ) || (int) $qty < 1 ) ) {
+				$errors[] = "Line {$line_num}: Quantity must be a whole number, 1 or more.";
+			}
+			$price = (string) ( $row['unit_price'] ?? $row['price'] ?? '' );
+			if ( $price !== '' && ! is_numeric( $price ) ) {
+				$errors[] = "Line {$line_num}: Price must be numeric.";
+			}
+		} elseif ( $type === 'reviews' ) {
+			$code = trim( (string) ( $row['product_code'] ?? '' ) );
+			if ( $code === '' ) {
+				$errors[] = "Line {$line_num}: Product Code is required.";
+			} elseif ( ! $this->validateKnown( 'product', $code ) ) {
+				$errors[] = "Line {$line_num}: Product Code '{$code}' does not exist.";
+			}
+			$rating = (string) ( $row['rating'] ?? '' );
+			if ( ! ctype_digit( $rating ) || (int) $rating < 1 || (int) $rating > 5 ) {
+				$errors[] = "Line {$line_num}: Rating must be a whole number from 1 to 5.";
+			}
+			$status = strtolower( trim( (string) ( $row['status'] ?? '' ) ) );
+			if ( $status !== '' && ! in_array( $status, [ 'pending', 'approved', 'rejected', 'spam' ], true ) ) {
+				$errors[] = "Line {$line_num}: Status must be pending, approved, rejected or spam.";
+			}
+			$email = (string) ( $row['email'] ?? '' );
+			if ( $email !== '' && ! is_email( $email ) ) {
+				$errors[] = "Line {$line_num}: '{$email}' is not a valid email address.";
+			}
+		} elseif ( $type === 'waitlist' ) {
+			$email = (string) ( $row['email'] ?? '' );
+			if ( $email === '' ) {
+				$errors[] = "Line {$line_num}: Email is required.";
+			} elseif ( ! is_email( $email ) ) {
+				$errors[] = "Line {$line_num}: '{$email}' is not a valid email address.";
+			}
 		}
 
 		return $errors;
+	}
+
+	/**
+	 * Does an order number / product code exist? Cached for the life of this
+	 * instance so the 500-row validation preview asks once per distinct value
+	 * (B113, 0.2.77).
+	 *
+	 * @param string $kind  'order' or 'product'.
+	 * @param string $value Order number or product code.
+	 */
+	private function validateKnown( string $kind, string $value ): bool {
+		$key = $kind . ':' . $value;
+		if ( ! isset( $this->validate_known[ $key ] ) ) {
+			$this->validate_known[ $key ] = $kind === 'order'
+				? $this->lookupOrderByNumber( $value ) !== null
+				: $this->lookupProductBySku( $value ) !== null;
+		}
+		return $this->validate_known[ $key ];
 	}
 
 	/**
@@ -1291,35 +1386,76 @@ class ImportService {
 			}
 		}
 
+		// URL slug (B109, 0.2.77). It lives on the products table, so it is
+		// written whether or not the row carries a name — a file that mapped
+		// only Product Code + URL Slug used to be ignored. A supplied slug is
+		// made unique among live products. With none supplied the slug is
+		// generated (from the name, else the product code) ONLY when the
+		// product has no slug yet: it used to be regenerated on every re-import
+		// that carried a name, replacing a hand-set storefront URL.
+		$name     = sanitize_text_field( $row['name'] ?? '' );
+		$csv_slug = isset( $row['slug'] ) ? sanitize_title( (string) $row['slug'] ) : '';
+		if ( $csv_slug !== '' ) {
+			$wpdb->update( $products_table, [ 'slug' => $this->uniqueSlug( $csv_slug, $products_table, $product_id ) ], [ 'id' => $product_id ] );
+		} else {
+			$current_slug = (string) $wpdb->get_var(
+				$wpdb->prepare( "SELECT slug FROM {$products_table} WHERE id = %d", $product_id )
+			);
+			if ( $current_slug === '' ) {
+				$base_slug = sanitize_title( $name !== '' ? $name : $sku );
+				if ( $base_slug !== '' ) {
+					$wpdb->update( $products_table, [ 'slug' => $this->uniqueSlug( $base_slug, $products_table, $product_id ) ], [ 'id' => $product_id ] );
+				}
+			}
+		}
+
 		// Translation row (only if name or description fields present).
 		$has_trans = ! empty( $row['name'] ) || ! empty( $row['description'] ) || ! empty( $row['short_description'] )
 					|| ! empty( $row['meta_title'] ) || ! empty( $row['meta_description'] );
 
 		if ( $has_trans ) {
-			$name = sanitize_text_field( $row['name'] ?? '' );
-
-			// Slug goes on the products table, not translations
-			if ( ! empty( $row['slug'] ) || $name ) {
-				$slug = ! empty( $row['slug'] ) ? sanitize_title( $row['slug'] ) : $this->generateSlug( $name, $products_table, 'slug', $product_id );
-				$wpdb->update( $products_table, [ 'slug' => $slug ], [ 'id' => $product_id ] );
-			}
-
-			$trans_data = [
-				'product_id'    => $product_id,
-				'language_code' => $lang,
-			];
-			if ( $name )                                      $trans_data['name']          = $name;
-			if ( isset( $row['description'] ) )               $trans_data['description']   = wp_kses_post( $row['description'] );
-			if ( isset( $row['short_description'] ) )         $trans_data['short_desc']    = sanitize_textarea_field( $row['short_description'] );
-			if ( isset( $row['meta_title'] ) )                $trans_data['meta_title']    = sanitize_text_field( $row['meta_title'] );
-			if ( isset( $row['meta_description'] ) )          $trans_data['meta_desc']     = sanitize_textarea_field( $row['meta_description'] );
-
 			$existing_trans = $wpdb->get_var(
 				$wpdb->prepare(
 					"SELECT id FROM {$trans_table} WHERE product_id = %d AND language_code = %s LIMIT 1",
 					$product_id, $lang
 				)
 			);
+
+			$trans_data = [
+				'product_id'    => $product_id,
+				'language_code' => $lang,
+			];
+			if ( $name ) {
+				$trans_data['name'] = $name;
+			}
+
+			// B108 (0.2.77): on an EXISTING language row a mapped-but-blank cell
+			// leaves the stored text alone — the rule every other product column
+			// and the category writer already follow. These four used isset(),
+			// and mapRow() hands a blank cell over as '', so a price-list
+			// re-import that kept an empty Description column erased every
+			// description. A new row still takes the blank.
+			foreach ( [
+				'description'       => 'description',
+				'short_description' => 'short_desc',
+				'meta_title'        => 'meta_title',
+				'meta_description'  => 'meta_desc',
+			] as $csv_key => $column ) {
+				if ( ! isset( $row[ $csv_key ] ) ) {
+					continue;
+				}
+				$value = (string) $row[ $csv_key ];
+				if ( $existing_trans && $value === '' ) {
+					continue;
+				}
+				if ( $csv_key === 'description' ) {
+					$trans_data[ $column ] = wp_kses_post( $value );
+				} elseif ( $csv_key === 'meta_title' ) {
+					$trans_data[ $column ] = sanitize_text_field( $value );
+				} else {
+					$trans_data[ $column ] = sanitize_textarea_field( $value );
+				}
+			}
 
 			if ( $existing_trans ) {
 				$wpdb->update( $trans_table, $trans_data, [ 'product_id' => $product_id, 'language_code' => $lang ] );
@@ -1410,7 +1546,11 @@ class ImportService {
 			// name on every re-import churned category URLs.
 			$cat_data = [ 'updated_at' => current_time( 'mysql' ) ];
 			if ( $has_slug ) {
-				$cat_data['slug'] = sanitize_title( $row['slug'] );
+				// B109 (0.2.77): a supplied slug is made unique among live categories.
+				$supplied_slug = $this->uniqueSlug( sanitize_title( $row['slug'] ), $cats_table, $existing_id );
+				if ( $supplied_slug !== '' ) {
+					$cat_data['slug'] = $supplied_slug;
+				}
 			}
 			if ( $has_status ) {
 				$cat_data['status'] = $this->normalizeStatus( $row['status'], 'active' );
@@ -1421,9 +1561,14 @@ class ImportService {
 			$wpdb->update( $cats_table, $cat_data, [ 'id' => $existing_id ] );
 			$cat_id = $existing_id;
 		} else {
+			// B109 (0.2.77): supplied or generated, the slug is unique among live categories.
+			$new_slug = $has_slug ? $this->uniqueSlug( sanitize_title( $row['slug'] ), $cats_table, 0 ) : '';
+			if ( $new_slug === '' ) {
+				$new_slug = $this->generateSlug( $name, $cats_table, 'slug', 0 );
+			}
 			$cat_data = [
 				'parent_id'  => $parent_id,
-				'slug'       => $has_slug ? sanitize_title( $row['slug'] ) : $this->generateSlug( $name, $cats_table, 'slug', 0 ),
+				'slug'       => $new_slug,
 				'status'     => $has_status ? $this->normalizeStatus( $row['status'], 'active' ) : 'active',
 				'created_at' => current_time( 'mysql' ),
 				'updated_at' => current_time( 'mysql' ),
@@ -1571,6 +1716,13 @@ class ImportService {
 			// billing row is the default one when a default exists.
 			$billing = $repo->get_addresses( $tc_customer_id, 'billing' );
 			if ( $billing ) {
+				// B111 (0.2.77): on the existing address a mapped-but-blank cell
+				// leaves the saved value alone, like the name and phone above.
+				foreach ( [ 'company', 'address_2', 'city', 'state', 'postcode', 'country' ] as $addr_key ) {
+					if ( isset( $addr_data[ $addr_key ] ) && $addr_data[ $addr_key ] === '' ) {
+						unset( $addr_data[ $addr_key ] );
+					}
+				}
 				$repo->update_address( (int) $billing[0]['id'], $tc_customer_id, $addr_data );
 			} else {
 				$addr_data['customer_id'] = $tc_customer_id;
@@ -2323,8 +2475,11 @@ class ImportService {
 		// session if the use case emerges.
 
 		// reviews.status ENUM at S201: pending|approved|rejected|spam.
-		$status = in_array( $row['status'] ?? 'approved', [ 'pending', 'approved', 'rejected', 'spam' ], true )
-			? $row['status']
+		// Case-insensitive (0.2.77): "Pending" used to miss the list and was
+		// stored — and published — as approved.
+		$status_in = strtolower( trim( (string) ( $row['status'] ?? '' ) ) );
+		$status    = in_array( $status_in, [ 'pending', 'approved', 'rejected', 'spam' ], true )
+			? $status_in
 			: 'approved';
 
 		// CSV field names: prefer canonical `body` if the operator mapped to it,
@@ -2917,7 +3072,14 @@ class ImportService {
 		// Each entry may be a simple name ("Electronics") or a hierarchical
 		// path using /// as the depth separator ("Electronics///Audio///Headphones").
 		$entries = array_filter( array_map( 'trim', explode( '|', $categories_raw ) ) );
-		$is_first = ! $is_secondary; // Only the first primary category gets is_main=1
+		$is_first = ! $is_secondary; // The first resolvable primary entry becomes THE main category.
+
+		// B110 (0.2.77): new links are appended after the product's existing
+		// ones. Every imported link used to sit at position 0, and the main
+		// category is read with ORDER BY is_main DESC, position ASC.
+		$next_pos = (int) $wpdb->get_var(
+			$wpdb->prepare( "SELECT COALESCE( MAX( position ), -1 ) + 1 FROM {$pivot_table} WHERE product_id = %d", $product_id )
+		);
 
 		foreach ( $entries as $entry ) {
 			// Resolve (or create) the full category path, return the leaf category ID.
@@ -2938,10 +3100,24 @@ class ImportService {
 				$wpdb->insert( $pivot_table, [
 					'product_id'  => $product_id,
 					'category_id' => $cat_id,
-					'is_main'     => $is_first ? 1 : 0,
+					'is_main'     => 0,
+					'position'    => $next_pos++,
 				] );
 			}
-			$is_first = false;
+
+			if ( $is_first ) {
+				// B110 (0.2.77): exactly one main per product — the file's first
+				// entry. Before, a new first entry was inserted as a SECOND main
+				// beside the old one, and an already-linked one could never be
+				// promoted. Existing links are kept, only the flag moves.
+				$wpdb->query(
+					$wpdb->prepare(
+						"UPDATE {$pivot_table} SET is_main = CASE WHEN category_id = %d THEN 1 ELSE 0 END WHERE product_id = %d",
+						$cat_id, $product_id
+					)
+				);
+				$is_first = false;
+			}
 		}
 	}
 
@@ -2987,8 +3163,8 @@ class ImportService {
 			}
 
 			if ( ! $cat_id ) {
-				// Auto-create the category.
-				$slug = sanitize_title( $name );
+				// Auto-create the category (B109, 0.2.77: slug unique among live categories).
+				$slug = $this->uniqueSlug( sanitize_title( $name ), $cats_table, 0 );
 				$wpdb->insert( $cats_table, [
 					'parent_id'  => $parent_id,
 					'slug'       => $slug,
@@ -3016,23 +3192,38 @@ class ImportService {
 	// ── Slug generation ───────────────────────────────────────────────────────
 
 	/**
-	 * Generate a unique slug for a name within a table/column.
-	 * If the base slug conflicts with a different record's slug, append -2, -3, etc.
+	 * Generate a unique slug for a name within a products / categories table.
+	 * The column argument is kept for the existing callers; both tables name
+	 * it `slug`.
 	 */
 	private function generateSlug( string $name, string $table, string $col, int $own_id ): string {
+		return $this->uniqueSlug( sanitize_title( $name ), $table, $own_id );
+	}
+
+	/**
+	 * Make an already-sanitised slug unique among the LIVE rows of a products
+	 * or categories table (B109, 0.2.77): -2, -3 … on a clash. Soft-deleted
+	 * rows are ignored — their URL is unreachable, so the slug is free (the
+	 * rule the product and category forms follow); the old lookup counted
+	 * them and suffixed a live row for nothing. '' in, '' out.
+	 */
+	private function uniqueSlug( string $base, string $table, int $own_id ): string {
 		global $wpdb;
-		$base = sanitize_title( $name );
+		if ( $base === '' ) {
+			return '';
+		}
 		$slug = $base;
 		$i    = 2;
 
 		while ( true ) {
 			$conflict_id = (int) $wpdb->get_var(
 				$wpdb->prepare(
-					"SELECT id FROM {$table} WHERE {$col} = %s LIMIT 1",
-					$slug
+					"SELECT id FROM {$table} WHERE slug = %s AND deleted_at IS NULL AND id != %d LIMIT 1",
+					$slug,
+					$own_id
 				)
 			);
-			if ( ! $conflict_id || $conflict_id === $own_id ) {
+			if ( ! $conflict_id ) {
 				break;
 			}
 			$slug = $base . '-' . $i++;

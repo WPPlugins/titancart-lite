@@ -181,6 +181,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
      data-allow-compare="<?php echo $allow_compare ? '1' : '0'; ?>"
 data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is_active( 'wishlist' ) ? '1' : '0'; ?>"
      data-total-pages="<?php echo (int) $params['total_pages']; ?>"
+     data-per-page="<?php echo (int) ( $params['per_page'] ?? $params['items_per_page'] ?? 0 ); // B103 (0.2.77): shop.js forwards it so AJAX pages match the rendered page size. Routes pass per_page; the shortcode passes the product list's own items_per_page. ?>"
      style="--tc-grid-cols: <?php echo (int) $grid_columns; ?>">
 
   <?php if ( ! $_ph_rendered ) : ?>
@@ -290,6 +291,19 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
       </div>
 
       <?php
+      // B103 (0.2.77): pager links carry a real ?tc_page=N so they work before /
+      // without shop.js (which still intercepts the click via data-page). A shop
+      // hosted on the front page keeps "#": WordPress would resolve the extra
+      // query var there to the blog index. A closure, not a named function —
+      // a shortcode can include this template twice in one request.
+      $tc_pager_front = is_front_page();
+      $tc_pager_href  = static function ( int $n ) use ( $tc_pager_front ): string {
+          if ( $tc_pager_front ) {
+              return '#';
+          }
+          return $n > 1 ? add_query_arg( 'tc_page', $n ) : remove_query_arg( 'tc_page' );
+      };
+
       // Top pagination — only for numbered pages mode.
       $pagination_on_top = \TitanCart\Services\SettingsService::bool( 'appearance', 'pagination_on_top', false );
       if ( $pagination_on_top && $pag_type === 'numbers' && (int) $params['total_pages'] > 1 ) :
@@ -297,13 +311,13 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
           $total   = (int) $params['total_pages'];
       ?>
       <nav class="tc-pagination tc-pagination--top" id="tc-pagination-top" style="margin-bottom:16px">
-        <a href="#" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
+        <a href="<?php echo esc_url( $tc_pager_href( max( 1, $current - 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
         <?php for ( $i = 1; $i <= $total; $i++ ) :
             $cls = $i === $current ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
         ?>
-            <a href="#" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
+            <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
         <?php endfor; ?>
-        <a href="#" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
+        <a href="<?php echo esc_url( $tc_pager_href( min( $total, $current + 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
       </nav>
       <?php endif; ?>
 
@@ -338,13 +352,13 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
             $current = (int) $params['page'];
             $total   = (int) $params['total_pages'];
             ?>
-            <a href="#" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
+            <a href="<?php echo esc_url( $tc_pager_href( max( 1, $current - 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
             <?php for ( $i = 1; $i <= $total; $i++ ) :
               $cls = $i === $current ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
             ?>
-              <a href="#" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
+              <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
             <?php endfor; ?>
-            <a href="#" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
+            <a href="<?php echo esc_url( $tc_pager_href( min( $total, $current + 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
           </nav>
         <?php endif; ?>
       <?php endif; ?>
