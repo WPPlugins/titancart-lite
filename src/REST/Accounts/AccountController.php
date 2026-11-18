@@ -64,6 +64,7 @@ class AccountController extends WP_REST_Controller {
                     'last_name'        => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
                     'email'            => [ 'type' => 'string', 'format' => 'email' ],
                     'phone'            => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
+                    'company'          => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ], // B117 (0.2.78)
                     'current_password' => [ 'type' => 'string' ],
                     'new_password'     => [ 'type' => 'string', 'minLength' => 6 ],
                 ],

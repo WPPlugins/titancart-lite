@@ -50,6 +50,11 @@ class StorefrontModule {
         add_action( 'wp_head', static function () {
             if ( ExtensionsController::is_active( 'seo' ) ) { SeoService::output_meta_tags(); }
         }, 5 );
+        // B125 (0.2.78): page N of a [titancart_shop] page is canonical to itself
+        // (WordPress's own tag — the routes get theirs from output_canonical()).
+        add_filter( 'get_canonical_url', static function ( $url, $post ) {
+            return ExtensionsController::is_active( 'seo' ) ? SeoService::filter_page_canonical( $url, $post ) : $url;
+        }, 10, 2 );
         // B93: `noindex, follow` on cart / checkout / order-received / account /
         // search and (Settings → SEO → "Noindex filter pages") on filtered or
         // sorted listings — same render-time gate as the two hooks above.
@@ -147,6 +152,12 @@ class StorefrontModule {
         // B92-3 (S555): cart / checkout / account shortcodes are owned by their
         // modules (CartModule, CheckoutModule, AccountsModule) — only shop lives here.
         add_shortcode( 'titancart_shop',     [ self::class, 'shortcode_shop'     ] );
+        // B129 (0.2.78): the gift-cards purchase shortcode is owned by a Pro-only
+        // module. This placeholder stops a page that still holds the tag from
+        // printing it as text on an edition without that module; the module's own
+        // handler replaces it when present (init order), the same way the wishlist
+        // and reviews placeholders work (B116).
+        add_shortcode( 'titancart_gift_cards', '__return_empty_string' );
 
         // ── Body classes ──────────────────────────────────────────────────────
         add_filter( 'body_class', [ self::class, 'body_classes' ] );
@@ -871,7 +882,7 @@ class StorefrontModule {
             case 'tc_shop':
             case 'tc_category':
                 $page        = max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-                $per_page    = SettingsService::int( 'appearance', 'products_per_page', 24 );
+                $per_page    = self::products_per_page();
                 $cat_slug    = get_query_var( 'tc_category' ) ?: '';
                 $filter_mode = sanitize_key( $_GET['filter'] ?? '' );
 
@@ -935,8 +946,8 @@ class StorefrontModule {
                     'parent_id'      => 0,
                     'page'           => $page,
                     'items_per_page' => $per_page,
-                    'sort_by'        => 'date',
-                    'sort_order'     => 'desc',
+                    'sort_by'        => self::default_sort()[0], // B120 (0.2.78): the Appearance default, not newest-first
+                    'sort_order'     => self::default_sort()[1],
                 ];
 
                 // ── User-applied filter GET params ────────────────────────────
@@ -1210,7 +1221,7 @@ class StorefrontModule {
                 }
 
                 $page     = max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-                $per_page = SettingsService::int( 'appearance', 'products_per_page', 24 );
+                $per_page = self::products_per_page();
 
                 // No matching tag, or tag has zero products → render an empty grid.
                 // archive.php handles the "no results" state already.
@@ -1240,8 +1251,8 @@ class StorefrontModule {
                     'ids'            => $tag_product_ids,
                     'page'           => $page,
                     'items_per_page' => $per_page,
-                    'sort_by'        => 'date',
-                    'sort_order'     => 'desc',
+                    'sort_by'        => self::default_sort()[0], // B120
+                    'sort_order'     => self::default_sort()[1],
                 ];
 
                 $active_filters = [
@@ -1404,7 +1415,7 @@ class StorefrontModule {
                 $brand_repo = new \TitanCart\Modules\Products\BrandRepository();
                 $brand      = $brand_repo->get_by_slug( sanitize_title( (string) get_query_var( 'tc_brand' ) ), $lang );
                 $page       = max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-                $per_page   = SettingsService::int( 'appearance', 'products_per_page', 24 );
+                $per_page   = self::products_per_page();
 
                 $list_params = [
                     'status'           => 'active',
@@ -1413,8 +1424,8 @@ class StorefrontModule {
                     'ids'              => $brand ? [] : [ 0 ],
                     'page'             => $page,
                     'items_per_page'   => $per_page,
-                    'sort_by'          => 'date',
-                    'sort_order'       => 'desc',
+                    'sort_by'          => self::default_sort()[0], // B120
+                    'sort_order'       => self::default_sort()[1],
                 ];
                 [ $list_params, $active_filters ] = self::parse_archive_filters( $list_params );
 
@@ -2197,7 +2208,7 @@ class StorefrontModule {
             case 'tc_search':
                 $query    = sanitize_text_field( wp_unslash( $_GET['q'] ?? $_GET['s'] ?? '' ) );
                 $page     = max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-                $per_page = SettingsService::int( 'appearance', 'products_per_page', 24 );
+                $per_page = self::products_per_page();
 
                 $products = [];
                 $params   = [ 'page' => $page, 'total_items' => 0, 'total_pages' => 1 ];
@@ -2985,7 +2996,7 @@ JS;
                         'placing'    => __( 'Placing order…', 'titancart-lite' ),
                         'placeOrder' => __( 'Place Order', 'titancart-lite' ),
                         'error'      => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
-                        'recaptcha'  => __( 'Please complete the reCAPTCHA.', 'titancart-lite' ),
+                        'recaptcha'  => __( 'Please complete the verification.', 'titancart-lite' ), // B131: provider-neutral (reCAPTCHA or Turnstile)
                     ],
                 ] );
             }
@@ -3172,13 +3183,48 @@ JS;
         ] );
     }
 
+    /**
+     * B120 (0.2.78): Appearance → "Product list default sorting" as get_list()
+     * arguments. The server-rendered first page of every listing used to be
+     * newest-first whatever the setting, while the sort select and shop.js's
+     * AJAX pages followed it — page 2 did not continue page 1. One map for the
+     * routes, the shortcode, the public products endpoint and archive.php.
+     *
+     * @return array{0:string,1:string} [ sort_by, sort_order ]
+     */
+    public static function default_sort(): array {
+        static $pair = null;
+        if ( $pair === null ) {
+            $map  = [
+                'newest'      => [ 'date',   'desc' ], 'oldest'      => [ 'date',   'asc'  ],
+                'alpha_az'    => [ 'name',   'asc'  ], 'alpha_za'    => [ 'name',   'desc' ],
+                'price_low'   => [ 'price',  'asc'  ], 'price_high'  => [ 'price',  'desc' ],
+                'popularity'  => [ 'rating', 'desc' ], 'bestselling' => [ 'sales',  'desc' ],
+            ];
+            $key  = SettingsService::get( 'appearance', 'product_list_default_sort', 'alpha_az' );
+            $pair = $map[ $key ] ?? [ 'date', 'desc' ];
+        }
+        return $pair;
+    }
+
+    /**
+     * B121 (0.2.78): Appearance → products per page, clamped to 1..48 like the
+     * public products endpoint. A larger value rendered N products on page 1
+     * while every AJAX page returned 48; 0 divided by zero in the pager maths.
+     */
+    public static function products_per_page(): int {
+        return min( 48, max( 1, SettingsService::int( 'appearance', 'products_per_page', 24 ) ) );
+    }
+
     // ── Shortcodes (allow embedding in a WP page as fallback) ─────────────────
     // B92-3 (S555): cart / checkout / account shortcodes live in their modules.
 
     public static function shortcode_shop( array $atts ): string {
+        // B125 (0.2.78): the `status` attribute is gone — it reached only the
+        // server-rendered first page (the public products endpoint lists active
+        // products only, by design), so page 2 never matched page 1.
         $atts = shortcode_atts( [
-            'per_page' => SettingsService::int( 'appearance', 'products_per_page', 24 ),
-            'status'   => 'active',
+            'per_page' => self::products_per_page(),
         ], $atts, 'titancart_shop' );
 
         $repo   = new \TitanCart\Modules\Products\ProductRepository();
@@ -3191,13 +3237,13 @@ JS;
         $per_page = min( 48, max( 1, (int) $atts['per_page'] ) );
 
         $result = $repo->get_list( [
-            'status'         => sanitize_key( $atts['status'] ),
+            'status'         => 'active',
             'parent_id'      => 0,
             'page'           => $page,
             'items_per_page' => $per_page,
             'hide_single_group_members' => true, // roadmap #15
-            'sort_by'        => 'date',
-            'sort_order'     => 'desc',
+            'sort_by'        => self::default_sort()[0], // B120
+            'sort_order'     => self::default_sort()[1],
         ], $lang );
 
         return TemplateLoader::get_template( 'shop/archive.php', [

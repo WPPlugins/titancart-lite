@@ -31,38 +31,65 @@ class ExportService {
 	// ──────────────────────────────────────────────────────────────────────────
 
 	/**
-	 * Generate a CSV file for the given entity type and return its public URL.
+	 * Issue a download link for a CSV export of the given entity type.
+	 *
+	 * B107 (0.2.78): nothing is written to disk any more. The link is an
+	 * admin-only REST URL (ExportDownload) that generates and streams the CSV
+	 * when it is opened; it expires after fifteen minutes. Before, the file sat
+	 * publicly readable under uploads/titancart/exports/ for 24 hours.
 	 *
 	 * @param  string   $type     products|categories|orders|customers
 	 * @param  array    $filters  e.g. ['status' => 'A', 'date_from' => '...']
 	 * @param  string[] $columns  Column keys to include (empty = all)
-	 * @return array{ url: string, filename: string, rows: int }
+	 * @return array{ url: string, filename: string, rows: null }
 	 * @throws \RuntimeException
 	 */
 	public function generate( string $type, array $filters = [], array $columns = [] ): array {
 		$this->assertValidType( $type );
+		$columns  = $this->resolveColumns( $type, $columns );
+		$filename = $type . '_export_' . gmdate( 'Y-m-d_His' ) . '.csv';
 
+		return ExportDownload::issue( 'ie', $type, $filters, $columns, $filename );
+	}
+
+	/**
+	 * Generate the CSV straight into the HTTP response (B107). Called by the
+	 * download route once the ticket, capability and nonce have been checked.
+	 *
+	 * @return int Rows written.
+	 * @throws \RuntimeException
+	 */
+	public function stream( string $type, array $filters, array $columns, string $filename ): int {
+		$this->assertValidType( $type );
+		$columns = $this->resolveColumns( $type, $columns );
+
+		ExportDownload::send_headers( $filename );
+		$handle = fopen( 'php://output', 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- the HTTP response body; fputcsv needs a stream.
+		$rows   = $this->writeCsv( $handle, $type, $filters, $columns );
+		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		return $rows;
+	}
+
+	/**
+	 * Keep only known column keys; empty = every column. Throws when none survive.
+	 */
+	private function resolveColumns( string $type, array $columns ): array {
 		$all_columns = $this->getColumns( $type );
-		if ( empty( $columns ) ) {
-			$columns = array_keys( $all_columns );
-		} else {
-			$columns = array_intersect( $columns, array_keys( $all_columns ) );
-		}
-
+		$columns     = empty( $columns ) ? array_keys( $all_columns ) : array_values( array_intersect( $columns, array_keys( $all_columns ) ) );
 		if ( empty( $columns ) ) {
 			throw new \RuntimeException( esc_html( "No valid columns specified for export type '{$type}'." ) );
 		}
+		return $columns;
+	}
 
-		$dir      = $this->exportsDir();
-		// B91: a random suffix makes the public download URL unguessable — the
-		// timestamp alone was enumerable for the 24 h the file stays on disk.
-		$filename = $type . '_export_' . gmdate( 'Y-m-d_His' ) . '_' . wp_generate_password( 16, false ) . '.csv';
-		$filepath = $dir['path'] . '/' . $filename;
-
-		$handle = @fopen( $filepath, 'w' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streamed CSV export write via fputcsv; WP_Filesystem has no streaming or fputcsv equivalent.
-		if ( ! $handle ) {
-			throw new \RuntimeException( esc_html( "Could not create export file at: {$filepath}" ) );
-		}
+	/**
+	 * Write BOM, header row and every data row (chunked) to an open handle.
+	 *
+	 * @param  resource $handle
+	 * @return int Rows written.
+	 */
+	private function writeCsv( $handle, string $type, array $filters, array $columns ): int {
+		$all_columns = $this->getColumns( $type );
 
 		// UTF-8 BOM for Excel compatibility.
 		fwrite( $handle, "\xEF\xBB\xBF" ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- BOM prefix on the streaming CSV handle.
@@ -87,13 +114,7 @@ class ExportService {
 			$offset += $count;
 		} while ( $count === self::CHUNK_SIZE );
 
-		fclose( $handle ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- closes the streaming CSV export handle.
-
-		return [
-			'url'      => $dir['url'] . '/' . $filename,
-			'filename' => $filename,
-			'rows'     => $row_count,
-		];
+		return $row_count;
 	}
 
 	/**
@@ -112,7 +133,7 @@ class ExportService {
 				'list_price'        => 'List Price',
 				'cost_price'        => 'Cost Price',
 				'status'            => 'Status',
-				'quantity'          => 'Stock Qty',
+				'quantity'          => 'Quantity',           // B124 (0.2.78): the importer's labels, so an export pre-maps on re-import
 				'weight'            => 'Weight',
 				'weight_unit'       => 'Weight Unit',
 				'categories'        => 'Categories',
@@ -124,11 +145,11 @@ class ExportService {
 				'min_qty'           => 'Min Qty',
 				'max_qty'           => 'Max Qty',
 				'qty_step'          => 'Qty Step',
-				'tracking'          => 'Inventory Tracking',
+				'tracking'          => 'Track Inventory',    // B124
 				'product_type'      => 'Product Type',
 				'slug'              => 'URL Slug',
 				'position'          => 'Position',
-				'images'            => 'Image URLs',
+				'images'            => 'Images',             // B124
 				'meta_title'        => 'Meta Title',
 				'meta_description'  => 'Meta Description',
 				'variation_group_code'     => 'Variation Group Code',
@@ -702,8 +723,9 @@ class ExportService {
 		$rows = [];
 		foreach ( $results as $r ) {
 			// Default-address lookup serves both country and company (parallel pattern).
-			// Note: tc_customers has no company column — it lives only on tc_customer_addresses,
-			// so the customer's "Company" export field reflects their default address.
+			// B117 (0.2.78): the customer record carries `company` too (registration,
+			// editor, My Account); the default address's company wins when it has one,
+			// else the record's — a registration-only company no longer exports blank.
 			$country = '';
 			$company = '';
 			$need_country = in_array( 'country', $columns, true );
@@ -718,6 +740,9 @@ class ExportService {
 				if ( $addr ) {
 					$country = $addr->country ?? '';
 					$company = $addr->company ?? '';
+				}
+				if ( $company === '' ) {
+					$company = (string) ( $r->company ?? '' ); // B117
 				}
 			}
 
@@ -894,6 +919,10 @@ class ExportService {
 		}, $raw ?: [] );
 	}
 
+	/**
+	 * The directory earlier versions wrote export files to. Since 0.2.78 (B107)
+	 * nothing new lands here; cleanupOldExports() keeps sweeping what is left.
+	 */
 	private function exportsDir(): array {
 		$upload = wp_upload_dir();
 		$path   = $upload['basedir'] . '/titancart/exports';

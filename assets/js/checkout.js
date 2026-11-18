@@ -26,9 +26,10 @@
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /**
-     * Obtain a reCAPTCHA token for guest checkout, if the surface is protected.
+     * Obtain a bot-protection token for guest checkout, if the surface is protected.
      * Returns '' when unprotected so the caller omits the field.
-     * v3 — execute inline; v2 — read the auto-rendered g-recaptcha-response.
+     * v3 — execute inline; v2 and Cloudflare Turnstile (B131, 0.2.78) — read the
+     * auto-rendered g-recaptcha-response field (Turnstile posts under that name).
      */
     async function recaptchaToken() {
         if ( ! RC || ! RC.siteKey ) return '';
@@ -189,8 +190,8 @@
         // reCAPTCHA — attach a token for guest checkout when protected.
         if ( RC && RC.siteKey ) {
             const token = await recaptchaToken();
-            if ( ! token && RC.version === 'v2' ) {
-                showBanner( I18N.recaptcha || 'Please complete the reCAPTCHA.' );
+            if ( ! token && RC.version !== 'v3' ) { // v2 and Turnstile both show a box the visitor must complete (B131)
+                showBanner( I18N.recaptcha || 'Please complete the verification.' );
                 return null;
             }
             data.recaptcha_token = token;

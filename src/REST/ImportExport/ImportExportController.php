@@ -41,6 +41,7 @@ namespace TitanCart\REST\ImportExport;
 
 use TitanCart\Modules\ImportExport\ImportService;
 use TitanCart\Modules\ImportExport\ExportService;
+use TitanCart\Modules\ImportExport\ExportDownload;
 use TitanCart\Modules\ImportExport\DemoExportService;
 use TitanCart\Modules\ImportExport\DemoImportService;
 use TitanCart\Core\LogService;
@@ -137,6 +138,16 @@ class ImportExportController {
 				'columns' => [ 'required' => false, 'type' => 'array', 'default' => [] ],
 				'filters' => [ 'required' => false, 'type' => 'object', 'default' => [] ],
 			],
+		] );
+
+		// B107 (0.2.78): the one way an export reaches a browser — admin-only,
+		// nonce in the query (a plain <a download> cannot send a header), ticket
+		// from ExportDownload::issue(). Serves Import / Export, Categories and
+		// Revenue Reports exports alike.
+		register_rest_route( self::NAMESPACE, '/export/download/(?P<token>[a-f0-9]{32})', [
+			'methods'             => 'GET',
+			'callback'            => [ $this, 'download' ],
+			'permission_callback' => [ $this, 'adminOnly' ],
 		] );
 
 		// ── Demo packages (Prism demo importer — DEMO_IMPORT_PLAN.md) ───────────
@@ -447,16 +458,65 @@ class ImportExportController {
 		try {
 			$result = ( new ExportService() )->generate( $type, $safe_filters, $columns );
 
-			LogService::info( 'general', 'create', 'Export generated: ' . $type . ' (' . ( $result['rows'] ?? 0 ) . ' rows)', [
+			// B107 (0.2.78): the CSV is generated on download now, so the row
+			// count is logged there; this entry records that a link was issued.
+			LogService::info( 'general', 'create', 'Export link issued: ' . $type, [
 				'object_type' => 'export',
 				'type'        => $type,
-				'rows'        => $result['rows'] ?? 0,
 			] );
 
 			return new \WP_REST_Response( $result, 200 );
 		} catch ( \Throwable $e ) {
 			return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
 		}
+	}
+
+	/**
+	 * GET /export/download/{token} — B107 (0.2.78).
+	 *
+	 * Generates the CSV the ticket describes straight into the response and
+	 * exits. The ticket (ExportDownload, 15 min) is bound to the user who
+	 * issued it; the capability is re-checked by the route's permission
+	 * callback and the nonce by REST cookie auth.
+	 */
+	public function download( \WP_REST_Request $request ) {
+		$token  = strtolower( (string) $request['token'] );
+		$ticket = ExportDownload::lookup( $token );
+		if ( ! $ticket ) {
+			return new \WP_REST_Response( [ 'error' => 'This download link has expired — generate the export again.' ], 410 );
+		}
+		if ( (int) ( $ticket['user'] ?? 0 ) !== get_current_user_id() ) {
+			return new \WP_REST_Response( [ 'error' => 'This download link was issued to another user.' ], 403 );
+		}
+
+		$type     = (string) ( $ticket['type'] ?? '' );
+		$filters  = (array) ( $ticket['filters'] ?? [] );
+		$columns  = (array) ( $ticket['columns'] ?? [] );
+		$filename = (string) ( $ticket['filename'] ?? 'export.csv' );
+
+		try {
+			if ( 'reports' === ( $ticket['source'] ?? '' ) ) {
+				// Revenue Reports exports are a Pro surface; the class is absent from Lite.
+				if ( ! class_exists( \TitanCart\Modules\Reports\ExportService::class ) ) {
+					return new \WP_REST_Response( [ 'error' => 'Report exports are not available on this edition.' ], 404 );
+				}
+				$rows = ( new \TitanCart\Modules\Reports\ExportService() )->stream( $type, $filters, $columns, $filename );
+			} else {
+				$rows = ( new ExportService() )->stream( $type, $filters, $columns, $filename );
+			}
+		} catch ( \Throwable $e ) {
+			if ( ! headers_sent() ) {
+				return new \WP_REST_Response( [ 'error' => $e->getMessage() ], 422 );
+			}
+			exit;
+		}
+
+		LogService::info( 'general', 'create', 'Export downloaded: ' . $type . ' (' . (int) $rows . ' rows)', [
+			'object_type' => 'export',
+			'type'        => $type,
+			'rows'        => (int) $rows,
+		] );
+		exit; // the response body is the CSV — nothing may follow it.
 	}
 
 	/**

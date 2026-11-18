@@ -126,6 +126,7 @@
                 email:      qs('#tc-prof-email').value,
                 phone:      qs('#tc-prof-phone').value,
             };
+            if (qs('#tc-prof-company')) data.company = qs('#tc-prof-company').value; // B117 (0.2.78)
 
             // Collect custom (non-system) contact field values (S127.C-1).
             // Inputs follow the tc_cf_<id> convention. For checkboxes, two

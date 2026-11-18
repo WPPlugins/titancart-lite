@@ -210,7 +210,7 @@ class CustomerRepository {
                         if ( in_array( $col, [ 'id', 'email', 'wp_user_id', 'created_at', 'total_orders', 'total_spent', 'last_ordered_at', 'deleted_at', 'erasure_scheduled_at' ], true ) ) {
                             continue;
                         }
-                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone' ], true ) && (string) $val === '' ) {
+                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone', 'company' ], true ) && (string) $val === '' ) {
                             continue;
                         }
                         if ( $col === 'status' && ( $own['status'] ?? 'active' ) !== 'active' ) {
@@ -227,7 +227,7 @@ class CustomerRepository {
 
             if ( $wp_user_id > 0 ) {
                 $guest = $db->getRow(
-                    "SELECT id, first_name, last_name, phone, status
+                    "SELECT id, first_name, last_name, phone, company, status
                      FROM {$db->table('customers')}
                      WHERE email = ?s AND wp_user_id IS NULL AND deleted_at IS NULL
                      LIMIT 1",
@@ -241,7 +241,7 @@ class CustomerRepository {
                         }
                         // Names and phone: keep what the guest typed at checkout
                         // unless the caller actually has a value and the row is empty.
-                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone' ], true ) ) {
+                        if ( in_array( $col, [ 'first_name', 'last_name', 'phone', 'company' ], true ) ) {
                             if ( (string) ( $guest[ $col ] ?? '' ) === '' && (string) $val !== '' ) {
                                 $adopt[ $col ] = $val;
                             }

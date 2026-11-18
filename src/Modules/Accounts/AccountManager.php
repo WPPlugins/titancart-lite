@@ -219,6 +219,7 @@ class AccountManager {
             if ( $fname !== '' ) { $update['first_name'] = $fname; }
             if ( $lname !== '' ) { $update['last_name']  = $lname; }
             if ( $phone !== '' ) { $update['phone']      = $phone; }
+            if ( $company !== '' ) { $update['company']  = $company; } // B117 (0.2.78)
             // The row may be an adopted guest record (KI-164). An admin who
             // disabled or banned that guest keeps the decision; otherwise the
             // usual activation rule applies.
@@ -239,6 +240,7 @@ class AccountManager {
                 'first_name' => $fname,
                 'last_name'  => $lname,
                 'phone'      => $phone,
+                'company'    => $company, // B117 (0.2.78)
                 'status'     => $initial_status,
                 'referral_code' => $own_referral_code,
                 'created_at' => current_time( 'mysql' ),
@@ -288,10 +290,9 @@ class AccountManager {
          */
         do_action( 'titancart_customer_registered', $customer_id, $wp_user_id, $data, $needs_activation );
 
-        // Store company as WP user meta (tc_customers table has no company column).
-        if ( $company !== '' ) {
-            update_user_meta( $wp_user_id, 'tc_company', $company );
-        }
+        // B117 (0.2.78): Company is a column on the customer record now (written
+        // above). It used to be WordPress user meta `tc_company` that nothing read
+        // back — Migration 86 copied those values into the column.
 
         // Stamp password age for password_validity_days enforcement.
         update_user_meta( $wp_user_id, 'tc_password_changed_at', time() );
@@ -466,6 +467,9 @@ class AccountManager {
         }
         if ( isset( $data['phone'] ) ) {
             $update_tc['phone'] = sanitize_text_field( $data['phone'] );
+        }
+        if ( isset( $data['company'] ) ) {
+            $update_tc['company'] = sanitize_text_field( $data['company'] ); // B117 (0.2.78)
         }
         // Date of birth (S276, #5 / KI-13 birthday bonus). Stored as DATE or NULL.
         // Empty string clears it (writes NULL — '' is not a valid DATE). A

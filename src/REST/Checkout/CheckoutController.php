@@ -144,7 +144,7 @@ class CheckoutController extends WP_REST_Controller {
             && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'checkout', (string) ( $body['recaptcha_token'] ?? '' ) ) ) {
             return new WP_Error(
                 'tc_recaptcha_failed',
-                __( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' ),
+                __( 'Verification failed. Please try again.', 'titancart-lite' ), // B131: provider-neutral
                 [ 'status' => 422 ]
             );
         }

@@ -175,9 +175,19 @@ class PagesController {
 
 		update_option( $descriptor['option'], $page_id, false );
 
+		// B115 (0.2.78): saved either way — a page without the feature's shortcode
+		// (an Elementor-built host keeps its content in post meta, so a hard
+		// filter would hide legitimate pages) just comes back with a warning the
+		// SPA shows under the select.
+		$row     = $this->decorate( $descriptor );
+		$warning = ( false === $row['shortcode_present'] )
+			? sprintf( 'This page does not contain %s — the feature renders nothing there until you add it.', $descriptor['shortcode'] )
+			: '';
+
 		return new WP_REST_Response( [
 			'ok'        => true,
-			'row'       => $this->decorate( $descriptor ),
+			'row'       => $row,
+			'warning'   => $warning,
 			'pages'     => $this->decorated_rows(),
 			'available' => $this->available_pages(),
 		] );
@@ -220,6 +230,13 @@ class PagesController {
 
 		$assignable = ( 'shortcode' === $descriptor['type'] && '' !== $descriptor['option'] );
 
+		// B115 (0.2.78): null = not applicable, true / false = the hosting page
+		// does / does not carry the feature's shortcode (advisory, see assign_page()).
+		$shortcode_present = null;
+		if ( $assignable && $page_id > 0 ) {
+			$shortcode_present = self::page_has_shortcode( $page_id, (string) $descriptor['shortcode'] );
+		}
+
 		$edit_url   = '';
 		$view_url   = '';
 		$page_title = '';
@@ -246,7 +263,32 @@ class PagesController {
 			'view_url'    => $view_url,
 			'creatable'   => $creatable,
 			'assignable'  => $assignable,
+			'shortcode_present' => $shortcode_present,
 		];
+	}
+
+	/**
+	 * B115 (0.2.78): does the page carry the shortcode tag — in post_content or,
+	 * for a page built with the Elementor extension, in its `_elementor_data`
+	 * tree (post meta)? A plain tag match, not has_shortcode(): that helper
+	 * answers false for any tag not registered in the current request.
+	 */
+	private static function page_has_shortcode( int $page_id, string $shortcode ): bool {
+		$tag = trim( $shortcode, "[] \t" );
+		$tag = (string) preg_replace( '/\s.*$/s', '', $tag );
+		if ( '' === $tag ) {
+			return true;
+		}
+		$post = get_post( $page_id );
+		if ( ! $post ) {
+			return false;
+		}
+		$pattern = '/\[' . preg_quote( $tag, '/' ) . '(?=[\s\]\/])/';
+		if ( preg_match( $pattern, (string) $post->post_content ) ) {
+			return true;
+		}
+		$elementor = (string) get_post_meta( $page_id, '_elementor_data', true );
+		return '' !== $elementor && false !== strpos( $elementor, $tag );
 	}
 
 	/**

@@ -5502,7 +5502,7 @@
                     setTaxClasses(Array.isArray(d) ? d : (d.classes||[]));
                 }).catch(function(){});
             } else {
-                apiFetch('/categories?format=flat&per_page=200').then(function(d) {
+                apiFetch('/categories?format=flat&per_page=500').then(function(d) { // B126 rider (0.2.78): 200 truncated larger stores silently
                     setCats(Array.isArray(d) ? d : (d.categories||[]));
                 }).catch(function(){});
 
@@ -6074,10 +6074,12 @@
                                             form.category_ids.map(function(cid) {
                                                 const cat = cats.find(function(c){ return Number(c.category_id||c.id)===Number(cid); });
                                                 if (!cat) return null;
+                                                const catPath = catParentPath(cat, cats); // B126 (0.2.78)
                                                 return h('span', { key:cid,
                                                     style:{ display:'inline-flex', alignItems:'center', gap:4, padding:'2px 8px', borderRadius:5,
                                                             background:dark?'rgba(37,99,235,.15)':TC.accentBg, color:TC.accent, fontSize:12 } },
                                                     cat.name,
+                                                    catPath ? h('span', { style:{ opacity:.7, fontSize:11 } }, '\u00B7 ' + catPath) : null,
                                                     h('button', { onClick:e=>{ e.stopPropagation(); toggleCat(cid); },
                                                         style:{ background:'transparent', border:'none', cursor:'pointer', color:TC.accent, fontSize:14, padding:'0 2px', lineHeight:1 } }, '×')
                                                 );
@@ -6124,7 +6126,8 @@
                                                     onMouseLeave:function(e){ if(!checked)e.currentTarget.style.background='transparent'; }
                                                 },
                                                     h('input', { type:'checkbox', checked:checked, readOnly:true, style:{ accentColor:TC.accent, pointerEvents:'none' } }),
-                                                    prefix + o.name
+                                                    prefix + o.name,
+                                                    o.parent_id ? h('span', { style:{ color:mutedColor, fontSize:11, marginLeft:6 } }, catParentPath(o, cats)) : null // B126 (0.2.78)
                                                 );
                                             })
                                     )
@@ -8385,13 +8388,30 @@
         return flat.filter(function(c) { return vis.has(Number(c.id || c.category_id)); });
     }
 
+    /** B126 (0.2.78): "Electronics › Audio" — the ancestors of a category, root first,
+     *  built from parent_id (the categories payload carries no path). The product
+     *  editor shows it muted beside the name so two categories called the same
+     *  thing (a root "Accessories" and Electronics › Accessories) can be told apart. */
+    function catParentPath(cat, flat) {
+        var idMap = {};
+        (flat || []).forEach(function(c) { idMap[Number(c.id || c.category_id)] = c; });
+        var parts = [];
+        var pid = parseInt(cat && cat.parent_id) || 0;
+        var guard = 0;
+        while (pid && idMap[pid] && guard++ < 20) {
+            parts.unshift(idMap[pid].name || '');
+            pid = parseInt(idMap[pid].parent_id) || 0;
+        }
+        return parts.join(' \u203A ');
+    }
+
     /** Flatten the full tree in depth-first order for dropdown <option> lists. */
     function catTreeOptions(flat) {
         var tree = catBuildTree(flat);
         var out = [];
         function walk(nodes, depth) {
             nodes.forEach(function(node) {
-                out.push({ id: Number(node.id || node.category_id), name: node.name, depth: depth });
+                out.push({ id: Number(node.id || node.category_id), name: node.name, depth: depth, parent_id: parseInt(node.parent_id) || 0 });
                 if (node.children && node.children.length) walk(node.children, depth + 1);
             });
         }
@@ -12538,7 +12558,7 @@
     /* ── Customer Editor (add / edit) ── */
     function CustomerEditor({ id, dark, cardBg, textColor, mutedColor, borderColor }) {
         var isNew = !id || id === 0;
-        var _fm = useState({ email:'', password:'', confirm_password:'', first_name:'', last_name:'', phone:'', date_of_birth:'', status:'active', tax_exempt:false, language:'en', notes:'',
+        var _fm = useState({ email:'', password:'', confirm_password:'', first_name:'', last_name:'', phone:'', company:'', date_of_birth:'', status:'active', tax_exempt:false, language:'en', notes:'',
             address:{ type:'shipping', address_1:'', address_2:'', city:'', state:'', country:'US', postcode:'', company:'', phone:'' } });
         var form = _fm[0], setForm = _fm[1];
         var _sv = useState(false), saving = _sv[0], setSaving = _sv[1];
@@ -12569,7 +12589,7 @@
                 var addr = (c.addresses && c.addresses[0]) || {};
                 setForm({
                     email: c.email||'', password:'', confirm_password:'', first_name: c.first_name||'', last_name: c.last_name||'',
-                    phone: c.phone||'', status: c.status||'active', tax_exempt: !!c.tax_exempt, language: c.language||'en', notes: c.notes||'',
+                    phone: c.phone||'', company: c.company||'', status: c.status||'active', tax_exempt: !!c.tax_exempt, language: c.language||'en', notes: c.notes||'',
                     date_of_birth: c.date_of_birth||'',
                     address:{ id: addr.id||0, type: addr.type||'shipping', address_1: addr.address_1||'', address_2: addr.address_2||'',
                         city: addr.city||'', state: addr.state||'', country: addr.country||'US', postcode: addr.postcode||'', company: addr.company||'', phone: addr.phone||'' }
@@ -12615,8 +12635,8 @@
             if (isNew && !form.password) { setErr('Password is required for new customers.'); return; }
             if (form.password && form.password !== form.confirm_password) { setErr('Passwords do not match.'); return; }
             setSaving(true);
-            var body = { email:form.email, first_name:form.first_name, last_name:form.last_name, phone:form.phone,
-                status:form.status, notes:form.notes, date_of_birth:form.date_of_birth }; // B88 (S555): Tax exempt / Language dropped until built
+            var body = { email:form.email, first_name:form.first_name, last_name:form.last_name, phone:form.phone, company:form.company,
+                status:form.status, notes:form.notes, date_of_birth:form.date_of_birth }; // B88 (S555): Tax exempt / Language dropped until built; B117 (0.2.78): company
             if (form.password) body.password = form.password;
             if (form.address.address_1) body.address = form.address;
             // B33 (S556): the full set of ticked groups — a group left out is removed; managed rows are skipped server-side.
@@ -12737,6 +12757,11 @@
                                 h('label', { style:labelSty }, 'Date of Birth'),
                                 h('input', { type:'date', value:form.date_of_birth, max:(new Date()).toISOString().slice(0,10), onChange:function(e){ setField('date_of_birth', e.target.value); }, style:fs })
                             )
+                        ),
+                        /* B117 (0.2.78): the Company the registration form collects — on the record now. */
+                        h('div', { style:{ marginBottom:S.md } },
+                            h('label', { style:labelSty }, 'Company'),
+                            h('input', { value:form.company, onChange:function(e){ setField('company', e.target.value); }, style:fs })
                         )
                     ),
                     /* Custom contact fields — admin counterpart to storefront /my-account/profile rendering.
@@ -12773,9 +12798,11 @@
                 ),
                 /* ── Right column ── */
                 h('div', null,
-                    /* Shipping address */
+                    /* Address card — B127 (0.2.78): titled by the loaded row's type. The card
+                       shows the customer's default address of either type (billing for every
+                       imported customer); it was always labelled "Shipping Address". */
                     h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark, style:{ marginBottom:S.lg } },
-                        sectionHead('Shipping Address'),
+                        sectionHead(form.address.type === 'billing' ? 'Billing Address' : 'Shipping Address'),
                         h('div', { style:{ marginBottom:S.md } },
                             h('label', { style:labelSty }, 'Address'),
                             h('input', { value:form.address.address_1, onChange:function(e){ setAddr('address_1', e.target.value); }, style:fs })
@@ -15560,7 +15587,8 @@
             setBusyKey(key);
             apiFetch('/pages/' + encodeURIComponent(key) + '/assign', { method:'PUT', body:{ page_id: id } }).then(function(d) {
                 applyPayload(d);
-                flash('success', 'Hosting page updated.');
+                // B115 (0.2.78): saved, but the page may not carry the shortcode — say so.
+                if (d && d.warning) { flash('warning', d.warning); } else { flash('success', 'Hosting page updated.'); }
                 setBusyKey('');
             }).catch(function(e){ flash('error', (e && e.message) || 'Failed to assign page.'); setBusyKey(''); });
         }
@@ -15624,6 +15652,9 @@
                             return h('option', { key:o.id, value:String(o.id) }, o.title);
                         })
                     ),
+                    // B115 (0.2.78): the hosting page lacks the feature's shortcode — the feature renders nothing there.
+                    row.shortcode_present === false && h('div', { style:{ fontSize:11, lineHeight:1.4, color:'#B45309', background: dark ? 'rgba(217,119,6,.14)' : '#FFFBEB', borderRadius:6, padding:'4px 8px' } },
+                        'This page does not contain ' + row.shortcode + ' \u2014 the feature renders nothing there until you add it.'),
                     hostLinks(row)
                 );
             }
@@ -15654,8 +15685,8 @@
         return h(PageWrap, { title:'Pages', sub:'Manage the WordPress pages that host your TitanCart storefront features.', mutedColor:mutedColor, action:createBtn },
 
             msg && h('div', { style:{ padding:'10px 16px', borderRadius:8, marginBottom:S.lg, fontSize:13, fontWeight:500,
-                background: msg.type==='success' ? (dark?'rgba(22,163,74,.12)':'#ECFDF5') : (dark?'rgba(220,38,38,.12)':'#FEF2F2'),
-                color: msg.type==='success' ? '#16A34A' : '#DC2626' } }, msg.text),
+                background: msg.type==='success' ? (dark?'rgba(22,163,74,.12)':'#ECFDF5') : msg.type==='warning' ? (dark?'rgba(217,119,6,.14)':'#FFFBEB') : (dark?'rgba(220,38,38,.12)':'#FEF2F2'),
+                color: msg.type==='success' ? '#16A34A' : msg.type==='warning' ? '#B45309' : '#DC2626' } }, msg.text),
 
             h(Card, { cardBg:cardBg, borderColor:borderColor, dark:dark },
 
@@ -30580,7 +30611,9 @@
                 body: fd,
             }).then(function(r){ return r.json(); }).then(function(d) {
                 setUploading(false);
-                if (d.error) { alert(d.error); return; }
+                // B130 (0.2.78): a WordPress auth reply ({code, message}, no `error`)
+                // used to fall through to the bare "Upload failed." alert.
+                if (d.error || d.code || !d.field_map) { alert(d.error || d.message || 'Upload failed.'); return; }
                 setJobId(d.job_id);
                 setHeaders(d.headers || []);
                 setPreview(d.preview || []);
@@ -30610,7 +30643,7 @@
                 var initialMap = auto;
                 setColMap(initialMap);
                 setImpStep('map');
-            }).catch(function(){ setUploading(false); alert('Upload failed.'); });
+            }).catch(function(e){ setUploading(false); alert('Upload failed: ' + ((e && e.message) || 'no response')); });
         }
 
         // ── Validate then start ──────────────────────────────────────────────
@@ -30998,9 +31031,12 @@
                         h(Btn, { variant:'primary', onClick:handleExport, disabled:exporting || selCols.length === 0, mutedColor, borderColor },
                             exporting ? 'Generating…' : '⬇ Generate CSV'
                         ),
-                        exportUrl && h('a', { href:exportUrl, download:ieType + '_export.csv',
+                        // B107 (0.2.78): the CSV is built when the link is opened, so the row count is not known here;
+                        // the server names the file (Content-Disposition) — no download attribute, so an expired link
+                        // (15 minutes) shows its message instead of saving it as a .csv.
+                        exportUrl && h('a', { href:exportUrl,
                             style:{ fontSize:12, color:TC.accent, fontWeight:500, textDecoration:'none' } },
-                            '⬇ Download (' + exportRows + ' rows)'
+                            '⬇ Download CSV'
                         )
                     )
                 ),
@@ -31010,9 +31046,9 @@
                     h('h4', { style:{ fontSize:13, fontWeight:600, marginBottom:S.lg } }, '💡 Export Tips'),
                     ...[
                         'Files are UTF-8 with BOM for full Excel compatibility.',
-                        'Exported CSVs can be re-imported from the Import tab — re-check the column mapping first, a few export labels differ from the import fields.',
+                        'Exported CSVs can be re-imported from the Import tab — the column labels match the import fields, so the mapping is suggested for you.',
                         'Use Date filters to export only new or recent records.',
-                        'Files are available for 24 hours then auto-deleted.',
+                        'The Download link is valid for 15 minutes and builds the file when opened — nothing is stored on the server. Generate again if it has expired.',
                         'Large exports (1 000+ rows) may take a few seconds.',
                     ].map(function(tip, i){
                         return h('div', { key:i, style:{ fontSize:12, color:mutedColor, marginBottom:S.md, paddingLeft:S.md, borderLeft:`2px solid ${borderColor}` } }, tip);

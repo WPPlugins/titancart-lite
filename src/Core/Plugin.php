@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 85;
+    public const MIGRATION_LATEST = 86;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3921,7 +3921,33 @@ JS;
                     titancart_log( '[TitanCart] Migration 85: Import / Export cleanup cron scheduled (B119).' );
                 }
                 update_option( 'titancart_migration_version', 85, false );
-                // ⚠️ Adding Migration 86+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 86 (0.2.78, S562): B117 — the registration form's
+            // Company box was saved only as WordPress user meta (`tc_company`)
+            // that nothing read back. The customer record now carries `company`
+            // (editor, My Account profile, export and checkout pre-fill read it);
+            // the column is added on updated stores and the meta values copied
+            // in. Idempotent: the ALTER is guarded, the copy fills blanks only.
+            if ( $migration_version < 86 ) {
+                global $wpdb;
+                $tc_customers = $wpdb->prefix . 'tc_customers';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_customers ) ) ) {
+                    $col = $wpdb->get_row( "SHOW COLUMNS FROM {$tc_customers} LIKE 'company'" );
+                    if ( ! $col ) {
+                        $wpdb->query( "ALTER TABLE {$tc_customers} ADD COLUMN company VARCHAR(128) NOT NULL DEFAULT '' AFTER phone" );
+                    }
+                    $copied = $wpdb->query(
+                        "UPDATE {$tc_customers} c
+                         INNER JOIN {$wpdb->usermeta} um
+                                 ON um.user_id = c.wp_user_id AND um.meta_key = 'tc_company'
+                            SET c.company = LEFT( um.meta_value, 128 )
+                          WHERE c.company = '' AND um.meta_value <> ''"
+                    );
+                    titancart_log( '[TitanCart] Migration 86: company column ready, ' . (int) $copied . ' registration value(s) copied from user meta (B117).' );
+                }
+                update_option( 'titancart_migration_version', 86, false );
+                // ⚠️ Adding Migration 87+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

@@ -1367,7 +1367,7 @@ class CheckoutManager {
             $wp_user_id = get_current_user_id();
 
             $customer_profile = $db->getRow(
-                "SELECT id, email, first_name, last_name, phone
+                "SELECT id, email, first_name, last_name, phone, company
                  FROM {$db->table('customers')}
                  WHERE wp_user_id = ?i LIMIT 1",
                 $wp_user_id
@@ -1388,7 +1388,7 @@ class CheckoutManager {
             if ( ! is_array( $address ) ) {
                 $address = [];
             }
-            foreach ( [ 'phone', 'email', 'first_name', 'last_name' ] as $field ) {
+            foreach ( [ 'phone', 'email', 'first_name', 'last_name', 'company' ] as $field ) { // B117 (0.2.78): company pre-fills from the record too
                 if ( empty( $address[ $field ] ) && ! empty( $customer_profile[ $field ] ) ) {
                     $address[ $field ] = $customer_profile[ $field ];
                 }

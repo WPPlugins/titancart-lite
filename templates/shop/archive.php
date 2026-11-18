@@ -51,15 +51,9 @@ foreach ( $sort_map as $setting_key => $opt ) {
 if ( empty( $sort_options ) ) {
     $sort_options[] = [ 'value' => 'date-desc', 'label' => __( 'New Arrivals', 'titancart-lite' ) ];
 }
-// Default sort from settings.
-$default_sort_map = [
-    'newest'      => 'date-desc',   'oldest'     => 'date-asc',
-    'alpha_az'    => 'name-asc',    'alpha_za'   => 'name-desc',
-    'price_low'   => 'price-asc',   'price_high' => 'price-desc',
-    'popularity'  => 'rating-desc', 'bestselling' => 'sales-desc',
-];
-$default_sort_key = $_ss::get( 'appearance', 'product_list_default_sort', 'alpha_az' );
-$default_sort     = $default_sort_map[ $default_sort_key ] ?? 'date-desc';
+// Default sort from settings — the same map the server-side lists use (B120, 0.2.78).
+$default_sort_pair = \TitanCart\Storefront\StorefrontModule::default_sort();
+$default_sort      = $default_sort_pair[0] . '-' . $default_sort_pair[1];
 $grid_columns     = $_ss::int( 'appearance', 'columns_in_product_list', 4 );
 $pag_type         = $_ss::get( 'appearance', 'pagination_type', 'numbers' );
 
@@ -181,6 +175,8 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
      data-allow-compare="<?php echo $allow_compare ? '1' : '0'; ?>"
 data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is_active( 'wishlist' ) ? '1' : '0'; ?>"
      data-total-pages="<?php echo (int) $params['total_pages']; ?>"
+     data-page="<?php echo (int) ( $params['page'] ?? 1 ); // B125 (0.2.78): the page the server rendered — Load more / infinite scroll / the pager continue from it. ?>"
+     data-front-page="<?php echo is_front_page() ? '1' : '0'; // B125: a shop hosted on the front page keeps the address bar unchanged (its pager hrefs are "#"). ?>"
      data-per-page="<?php echo (int) ( $params['per_page'] ?? $params['items_per_page'] ?? 0 ); // B103 (0.2.77): shop.js forwards it so AJAX pages match the rendered page size. Routes pass per_page; the shortcode passes the product list's own items_per_page. ?>"
      style="--tc-grid-cols: <?php echo (int) $grid_columns; ?>">
 

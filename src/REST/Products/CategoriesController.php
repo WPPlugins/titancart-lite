@@ -152,11 +152,11 @@ class CategoriesController extends WP_REST_Controller {
             }
 
             $label = str_replace( '_', ' ', $mode );
-            LogService::info( 'general', 'create', "Categories export ({$label}, " . ( $result['rows'] ?? 0 ) . ' rows)', [
+            // B107 (0.2.78): generated on download now — the row count is logged there.
+            LogService::info( 'general', 'create', "Categories export link issued ({$label})", [
                 'object_type' => 'export',
                 'type'        => 'categories',
                 'mode'        => $mode,
-                'rows'        => $result['rows'] ?? 0,
             ] );
 
             return new WP_REST_Response( $result, 200 );

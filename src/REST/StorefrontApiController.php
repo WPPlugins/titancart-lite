@@ -386,9 +386,10 @@ class StorefrontApiController {
             'price_min'      => $request->get_param( 'price_min' ) !== null ? (float) $request->get_param( 'price_min' ) : null,
             'price_max'      => $request->get_param( 'price_max' ) !== null ? (float) $request->get_param( 'price_max' ) : null,
             'stock_status'   => $request->get_param( 'stock' ) === 'in_stock' ? 'in_stock' : '',
-            'sort_by'        => sanitize_key( $request->get_param( 'sort' ) ?? 'date' ),
-            'sort_order'     => strtolower( $request->get_param( 'order' ) ?? 'desc' ) === 'asc' ? 'asc' : 'desc',
-            'items_per_page' => min( 48, max( 1, (int) ( $request->get_param( 'per_page' ) ?? SettingsService::int( 'appearance', 'products_per_page', 24 ) ) ) ),
+            // B120 (0.2.78): no sort given → the Appearance default, the same one the rendered page used.
+            'sort_by'        => sanitize_key( $request->get_param( 'sort' ) ?? \TitanCart\Storefront\StorefrontModule::default_sort()[0] ),
+            'sort_order'     => strtolower( $request->get_param( 'order' ) ?? \TitanCart\Storefront\StorefrontModule::default_sort()[1] ) === 'asc' ? 'asc' : 'desc',
+            'items_per_page' => min( 48, max( 1, (int) ( $request->get_param( 'per_page' ) ?? \TitanCart\Storefront\StorefrontModule::products_per_page() ) ) ),
             'page'           => max( 1, (int) ( $request->get_param( 'page' ) ?? 1 ) ),
         ];
 

@@ -48,7 +48,7 @@
     var dsParts       = defaultSort.split('-');
     var filters       = {};   // { price_min, price_max, category: '5', availability: ['in_stock','on_sale'], attr_1: ['2','5'] }
     var filterDefs    = [];   // from /store/filters
-    var currentPage   = 1;
+    var currentPage   = parseInt(app.dataset.page) || 1; // B125 (0.2.78): the page the server rendered (?tc_page=N), not always 1
     var currentSort   = dsParts[0] || 'date';
     var currentOrder  = dsParts[1] || 'desc';
     var isLoading     = false;
@@ -102,12 +102,12 @@
 // Initialize infinite scroll / load-more for server-rendered first page.
     if (totalPages > 1) {
         if (PAG_TYPE === 'infinite_scroll') {
-            initInfiniteScroll(1, totalPages);
+            initInfiniteScroll(currentPage, totalPages); // B125: continue from the rendered page
         } else if (PAG_TYPE === 'load_more') {
             var lmBtn = document.getElementById('tc-load-more');
             if (lmBtn) {
                 lmBtn.addEventListener('click', function () {
-                    currentPage = 2;
+                    currentPage = currentPage + 1; // B125: was hard-coded 2
                     isAppending = true;
                     loadProducts(true);
                 });
@@ -609,10 +609,46 @@
      *  Load products via AJAX
      * ──────────────────────────────────────────────────────────────────────── */
 
+    // ── B125 (0.2.78): the address bar follows the pager ──────────────────────
+    // A pager click used to be AJAX-only: page 2 could not be bookmarked, shared
+    // or returned to with Back. Pager clicks push ?tc_page=N (bare URL on page 1),
+    // popstate reloads that page, and a filter change that resets to page 1
+    // replaces the entry instead of pushing one. A shop hosted on the front page
+    // never touches the address bar (WordPress would send ?tc_page there to the
+    // blog index) — its rendered pager hrefs are "#" for the same reason.
+    var HISTORY_ON = !!(window.history && window.history.pushState && window.URL) && app.dataset.frontPage !== '1';
+
+    function pageUrl(n) {
+        var url = new URL(window.location.href);
+        if (n > 1) { url.searchParams.set('tc_page', n); } else { url.searchParams.delete('tc_page'); }
+        return url.toString();
+    }
+    function pagerHref(n) {
+        return HISTORY_ON ? pageUrl(n) : '#';
+    }
+    function pushPageState(n) {
+        if (!HISTORY_ON) return;
+        window.history.pushState({ tcPage: n }, '', pageUrl(n));
+    }
+    function syncPageState() {
+        if (!HISTORY_ON) return;
+        var inUrl = parseInt(new URLSearchParams(window.location.search).get('tc_page')) || 1;
+        if (inUrl !== currentPage) window.history.replaceState({ tcPage: currentPage }, '', pageUrl(currentPage));
+    }
+    if (HISTORY_ON) {
+        window.addEventListener('popstate', function (ev) {
+            var n = (ev.state && ev.state.tcPage) || parseInt(new URLSearchParams(window.location.search).get('tc_page')) || 1;
+            if (n === currentPage) return;
+            currentPage = n;
+            loadProducts();
+        });
+    }
+
     function loadProducts(append) {
         if (isLoading) return;
         isLoading = true;
         if (!append && loading) loading.hidden = false;
+        if (!append) syncPageState(); // B125: a reset to page 1 (filters, sort) drops ?tc_page from the address
 
         var params = new URLSearchParams();
         params.set('page', currentPage);
@@ -899,7 +935,7 @@
         var html = '';
         for (var i = 1; i <= totalPages; i++) {
             var cls = i === page ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
-            html += '<a href="javascript:;" class="' + cls + '" data-page="' + i + '">' + i + '</a>';
+            html += '<a href="' + pagerHref(i) + '" class="' + cls + '" data-page="' + i + '">' + i + '</a>'; // B125: real hrefs survive the redraw
         }
         pagination.innerHTML = html;
 
@@ -915,7 +951,10 @@
         document.querySelectorAll('#tc-pagination [data-page], #tc-pagination-top [data-page]').forEach(function (btn) {
             btn.addEventListener('click', function (e) {
                 e.preventDefault();
-                currentPage = parseInt(btn.dataset.page);
+                var n = parseInt(btn.dataset.page) || 1;
+                if (n === currentPage || isLoading) return; // the active number, « on page 1, » on the last page: nothing to do (no duplicate history entry)
+                currentPage = n;
+                pushPageState(currentPage); // B125
                 loadProducts();
                 window.scrollTo({ top: 0, behavior: 'smooth' });
             });

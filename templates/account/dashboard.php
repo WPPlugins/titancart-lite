@@ -23,7 +23,7 @@ $symbol  = \TitanCart\Services\CurrencyService::primary_symbol();
 // ── Login POST handler ──────────────────────────────────────────────────
 $tc_login_ok = ! empty( $_POST['tc_login_nonce'] ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_login_nonce'] ) ), 'tc_login' ); // WP.org R1 🅱2: sanitize nonce input.
 if ( $tc_login_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'login' ) ) {
-    $login_error = __( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' );
+    $login_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
     $tc_login_ok = false;
 }
 if ( $tc_login_ok ) {
@@ -87,7 +87,7 @@ if ( ! empty( $_POST['tc_register_nonce'] ) ) {
 }
 
 if ( $tc_reg_nonce_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'register' ) ) {
-    $register_error = __( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' );
+    $register_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
     $tc_reg_nonce_ok = false;
 }
 
@@ -1263,6 +1263,10 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     <div class="tc-field--row-2col">
                         <div class="tc-field"><label for="tc-prof-email">Email</label><input type="email" id="tc-prof-email" name="email" value="<?php echo esc_attr( $customer['email'] ?? '' ); ?>"></div>
                         <div class="tc-field"><label for="tc-prof-phone">Phone</label><input type="tel" id="tc-prof-phone" name="phone" value="<?php echo esc_attr( $customer['phone'] ?? '' ); ?>"></div>
+                    </div>
+                    <?php // B117 (0.2.78): the Company collected at registration is on the record now — show and edit it here. ?>
+                    <div class="tc-field--row-2col">
+                        <div class="tc-field"><label for="tc-prof-company">Company</label><input type="text" id="tc-prof-company" name="company" autocomplete="organization" value="<?php echo esc_attr( $customer['company'] ?? '' ); ?>"></div>
                     </div>
                     <?php
                     // Custom (non-system) contact fields (S127.C-1). Pre-fills

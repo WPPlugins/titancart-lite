@@ -1,13 +1,21 @@
 <?php
 /**
- * Google reCAPTCHA Extension
+ * Bot Protection Extension — Google reCAPTCHA / Cloudflare Turnstile
  *
  * Adds bot protection to storefront forms. Gated on the 'recaptcha' extension
- * toggle. Supports v2 (checkbox) and v3 (invisible, score-based), chosen by the
- * admin via the 'recaptcha_version' setting.
+ * toggle. Supports reCAPTCHA v2 (checkbox), reCAPTCHA v3 (invisible,
+ * score-based) and — since 0.2.78 (B131) — Cloudflare Turnstile, chosen by the
+ * admin via the 'recaptcha_version' setting. Turnstile is one more value on
+ * that switch, not a second extension: its widget posts its token under the
+ * same `g-recaptcha-response` field name (data-response-field-name), so every
+ * token reader below and in checkout.js / reviews.js is shared.
  *
  * Settings read from tc_settings section = 'recaptcha':
- *   recaptcha_version            v2 | v3
+ *   recaptcha_version            v2 | v3 | turnstile
+ *   turnstile_site_key           Turnstile site key
+ *   turnstile_secret             Turnstile secret key
+ *   turnstile_theme              auto | light | dark
+ *   turnstile_size               normal | compact | flexible
  *   recaptcha_site_key           v2 site key
  *   recaptcha_secret             v2 secret
  *   recaptcha_theme              light | dark   (v2 widget)
@@ -127,6 +135,10 @@ class RecaptchaExtension {
 			'recaptcha_v3_site_key'      => $vals['recaptcha_v3_site_key']      ?? '',
 			'recaptcha_v3_secret'        => $vals['recaptcha_v3_secret']        ?? '',
 			'recaptcha_v3_success_score' => $vals['recaptcha_v3_success_score'] ?? '0.5',
+			'turnstile_site_key'         => $vals['turnstile_site_key']         ?? '',
+			'turnstile_secret'           => $vals['turnstile_secret']           ?? '',
+			'turnstile_theme'            => $vals['turnstile_theme']            ?? 'auto',
+			'turnstile_size'             => $vals['turnstile_size']             ?? 'normal',
 			'protect_login'              => ( $vals['protect_login']    ?? '1' ) === '1',
 			'protect_register'           => ( $vals['protect_register'] ?? '1' ) === '1',
 			'protect_checkout'           => ( $vals['protect_checkout'] ?? '0' ) === '1',
@@ -137,18 +149,28 @@ class RecaptchaExtension {
 		return self::$settings;
 	}
 
+	/** 'v2' | 'v3' | 'turnstile' — anything unknown is v2 (the pre-0.2.78 default). */
 	public static function active_version(): string {
-		return self::settings()['recaptcha_version'] === 'v3' ? 'v3' : 'v2';
+		$v = (string) self::settings()['recaptcha_version'];
+		return in_array( $v, [ 'v3', 'turnstile' ], true ) ? $v : 'v2';
 	}
 
 	private static function site_key(): string {
 		$s = self::settings();
-		return self::active_version() === 'v3' ? $s['recaptcha_v3_site_key'] : $s['recaptcha_site_key'];
+		switch ( self::active_version() ) {
+			case 'v3':        return $s['recaptcha_v3_site_key'];
+			case 'turnstile': return $s['turnstile_site_key'];
+			default:          return $s['recaptcha_site_key'];
+		}
 	}
 
 	private static function secret(): string {
 		$s = self::settings();
-		return self::active_version() === 'v3' ? $s['recaptcha_v3_secret'] : $s['recaptcha_secret'];
+		switch ( self::active_version() ) {
+			case 'v3':        return $s['recaptcha_v3_secret'];
+			case 'turnstile': return $s['turnstile_secret'];
+			default:          return $s['recaptcha_secret'];
+		}
 	}
 
 	private static function min_score(): float {
@@ -231,6 +253,25 @@ class RecaptchaExtension {
 			return;
 		}
 
+		if ( self::active_version() === 'turnstile' ) {
+			// B131 (0.2.78): Cloudflare's api.js auto-renders any .cf-turnstile.
+			// data-response-field-name makes it post its token as
+			// g-recaptcha-response, so the templates, token_from_request(),
+			// checkout.js and reviews.js read it unchanged; the .tc-recaptcha
+			// wrapper keeps checkout.js's field selector working. Managed /
+			// Non-interactive / Invisible is a property of the widget in the
+			// Cloudflare dashboard, not a setting here.
+			$s = self::settings();
+			echo '<div class="tc-recaptcha tc-recaptcha--turnstile" style="margin:14px 0;">';
+			echo '<div class="cf-turnstile" data-sitekey="' . esc_attr( $site_key ) . '"'
+				. ' data-theme="' . esc_attr( $s['turnstile_theme'] ) . '"'
+				. ' data-size="' . esc_attr( $s['turnstile_size'] ) . '"'
+				. ' data-action="' . esc_attr( self::ACTIONS[ $surface ] ?? 'tc_form' ) . '"'
+				. ' data-response-field-name="g-recaptcha-response"></div>';
+			echo '</div>';
+			return;
+		}
+
 		// v2 checkbox widget. Google's api.js auto-renders any .g-recaptcha and
 		// posts its token as g-recaptcha-response within the enclosing form.
 		$s = self::settings();
@@ -296,6 +337,13 @@ JS;
 			wp_register_script( 'titancart-recaptcha-inline', false, [], TITANCART_VERSION, true );
 			wp_enqueue_script( 'titancart-recaptcha-inline' );
 			wp_add_inline_script( 'titancart-recaptcha-inline', $tc_rc_js );
+			return;
+		}
+
+		if ( $version === 'turnstile' ) {
+			// B131 (0.2.78): Cloudflare's loader, verbatim (implicit rendering of
+			// .cf-turnstile — no glue, the v3 interception above stays Google-only).
+			wp_enqueue_script( 'titancart-recaptcha-api', 'https://challenges.cloudflare.com/turnstile/v0/api.js', [], null, [ 'in_footer' => true, 'strategy' => 'defer' ] ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- api.js URL is verbatim per Cloudflare.
 			return;
 		}
 
@@ -407,7 +455,7 @@ JS;
 		if ( ! self::passes( 'login' ) ) {
 			return new \WP_Error(
 				'tc_recaptcha_failed',
-				__( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' )
+				__( 'Verification failed. Please try again.', 'titancart-lite' ) // B131: provider-neutral
 			);
 		}
 		return $user;

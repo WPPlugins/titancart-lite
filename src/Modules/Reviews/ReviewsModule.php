@@ -273,7 +273,7 @@ class ReviewsModule {
                 // next visit while the review is pending — flash and page agree.
                 'pendingNote'      => __( 'Thanks for your review. It is awaiting approval and will appear here once published.', 'titancart-lite' ),
                 'errorGeneric'     => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
-                'recaptcha'        => __( 'Please complete the reCAPTCHA.',          'titancart-lite' ),
+                'recaptcha'        => __( 'Please complete the verification.',       'titancart-lite' ), // B131: provider-neutral
                 'loginRequired'    => __( 'Please log in to leave a review.',    'titancart-lite' ),
                 'alreadyVoted'     => __( 'You have already voted on this review.', 'titancart-lite' ),
                 'voteRecorded'     => __( 'Thanks for your feedback!',           'titancart-lite' ),

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.77
+Stable tag: 0.2.78
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -71,6 +71,13 @@ TitanCart Lite connects to the following external services. Every connection is 
 * What data is sent, and when: on pages with a protected form, Google's `api.js` loads from `www.google.com` in the visitor's browser (Google's script collects the signals it uses for its bot score — see its privacy policy); on submit, the server sends the response token, the site secret and the visitor's IP address to Google's `siteverify` endpoint to obtain the verdict.
 * Terms and privacy: [Google Terms of Service](https://policies.google.com/terms), [Google Privacy Policy](https://policies.google.com/privacy).
 
+**Cloudflare Turnstile (spam and abuse protection — alternative to reCAPTCHA)**
+
+* What it is: Cloudflare's Turnstile bot-detection service.
+* What it is used for: protecting the same login, registration, checkout, review and contact surfaces from bots — only if the store owner selects Turnstile as the bot-protection provider and supplies their own Turnstile site key and secret key.
+* What data is sent, and when: on pages with a protected form, Cloudflare's `api.js` loads from `challenges.cloudflare.com` in the visitor's browser (the script collects the signals Cloudflare uses for its verdict — see its privacy policy); on submit, the server sends the response token, the secret key and the visitor's IP address to Cloudflare's `siteverify` endpoint to obtain the verdict.
+* Terms and privacy: [Cloudflare Website and Online Services Terms of Use](https://www.cloudflare.com/website-terms/), [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/).
+
 **Google Maps Places (address autocomplete)**
 
 * What it is: the Google Maps JavaScript API with the Places library.
@@ -136,6 +143,25 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.78 =
+* New: Cloudflare Turnstile can replace Google reCAPTCHA. Extensions → Bot Protection (reCAPTCHA / Turnstile) → Provider; paste the Turnstile site key and secret key from your Cloudflare dashboard (the widget's Managed / Non-interactive / Invisible mode is chosen there). Existing reCAPTCHA keys and settings are untouched; the default stays reCAPTCHA v2. Visitors now see "Please complete the verification." and "Verification failed. Please try again." whichever provider is on.
+* Fixed: CSV exports (Import / Export, the Categories exports, Revenue Reports) are no longer written as public files under wp-content/uploads — anyone holding the link could read customer and order data for 24 hours without logging in. The Download link is now an admin-only address that builds the file when opened and expires after 15 minutes; nothing is stored on disk. Files from earlier versions are still removed by the hourly clean-up.
+* New: the Company a customer enters at registration is now on their record — shown in the customer editor and under My Account → Profile, included in the customers export and pre-filled at checkout. Before, it was stored where nothing read it.
+* Fixed: Appearance → "Product list default sorting" applies to the first page of the shop, category, tag and brand pages and of [titancart_shop]. The first page was always newest-first while the sort box and the following pages used the setting, so page 2 skipped or repeated products.
+* Fixed: Appearance → "Products per page" is limited to 48, the most the storefront loads per page; a larger value showed N products on page 1 and 48 on every later page, and 0 broke the category, tag and brand pages.
+* Fixed: shop paging — the address bar now follows the page buttons, so page 2 can be bookmarked, shared and returned to with Back; Load more and infinite scroll continue from the page that was opened (they restarted at page 2); each page is its own canonical address, on a [titancart_shop] page too. The [titancart_shop] status attribute, which never reached the following pages, is removed — the shortcode lists active products.
+* Fixed: a published page that still contains [titancart_gift_cards] on an edition without the Gift Cards feature printed the shortcode as text.
+* Fixed: Storefront → Pages — assigning FAQ, Testimonials or Gift Cards to a page that does not contain the feature's shortcode now shows a warning under the selector (the page is still saved; pages built with Elementor are recognised).
+* Fixed: product editor — a chosen category now shows its parent path ("Accessories · Electronics") so two categories with the same name can be told apart; the category picker loads up to 500 categories (was 200).
+* Fixed: customer editor — the address card is titled Billing Address or Shipping Address after the address it shows; an imported customer's billing address was labelled "Shipping Address".
+* Fixed: CSV import — a file with Product Code and URL Slug only no longer fails the pre-run check with "Product name is required"; a name is required only for a product that does not exist yet. A name made only of symbols now gets its slug from the Product Code. The categories Status hint lists H = Hidden.
+* Fixed: CSV import — a row the pre-run check flagged was still written when you continued past the errors (a row without a name became a blank, published product). The same check now runs row by row during the import: a flagged row is skipped and logged as "Row N: reason", or fails the import when skipping errors is off. The upload step now shows the server's reason instead of a bare "Upload failed.".
+* Fixed: CSV import (orders) — the pre-run check no longer flags the Status of a row that updates an existing order, where the status is never written.
+* Changed: products export — the Quantity, Track Inventory and Images columns now use the importer's labels (were Stock Qty, Inventory Tracking, Image URLs), so a re-import maps them automatically.
+* Fixed: an upload that was never started no longer sits in Recent Imports as "queued" and then "failed — timed out"; it is removed with its file after 24 hours. A job that times out now loses its uploaded file too.
+* Fixed: cancelling an import in its final seconds could leave it marked "Import Complete" without the "Cancelled by…" line in its log.
+* Database: Migration 86 — adds the Company column to customers and copies the values saved by earlier registrations.
 
 = 0.2.77 =
 * Fixed: CSV import — an empty Description, Short Description, Meta Title or Meta Description cell erased the saved text of a product that already existed (a price-list update with an empty Description column wiped every description). An empty cell now changes nothing anywhere in a products, categories or customers import.

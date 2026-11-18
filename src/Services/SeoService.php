@@ -823,6 +823,38 @@ class SeoService {
     }
 
     /**
+     * B125 (0.2.78): a paginated listing is canonical to ITSELF (?tc_page=N);
+     * page 1 stays the bare URL. Before, every page pointed at page 1.
+     */
+    private static function with_listing_page( string $url ): string {
+        $n = absint( wp_unslash( $_GET['tc_page'] ?? 0 ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination)
+        return $n > 1 ? add_query_arg( 'tc_page', $n, $url ) : $url;
+    }
+
+    /**
+     * B125 (0.2.78): a WordPress page carrying [titancart_shop] keeps WordPress's
+     * own rel=canonical (get_current_canonical() covers the shop / category / tag /
+     * brand ROUTES only). Hooked on 'get_canonical_url' so page 2 of such a page
+     * is canonical to itself too. Steps aside for a dedicated SEO plugin and for
+     * Settings → SEO → "Canonical URLs" = no, like output_canonical().
+     *
+     * @param string        $url  WordPress's canonical for the page.
+     * @param \WP_Post|mixed $post The queried post.
+     */
+    public static function filter_page_canonical( $url, $post ) {
+        if ( ! is_string( $url ) || ! ( $post instanceof \WP_Post ) || ! is_page( $post ) ) {
+            return $url;
+        }
+        if ( SettingsService::get( 'seo', 'canonical_urls', 'yes' ) === 'no' || self::seo_plugin_active() ) {
+            return $url;
+        }
+        if ( ! has_shortcode( (string) $post->post_content, 'titancart_shop' ) ) {
+            return $url;
+        }
+        return self::with_listing_page( $url );
+    }
+
+    /**
      * Return the canonical URL for the current TitanCart page.
      */
     private static function get_current_canonical(): ?string {
@@ -837,16 +869,16 @@ class SeoService {
             // Always the flat form (B93): every URL builder emits /{prefix}/{slug}/
             // and the nested /{prefix}/{parent}/{child}/ request 301s there
             // (StorefrontModule category route), so this is the one true URL.
-            return home_url( "/{$cat_pfx}/{$category}/" );
+            return self::with_listing_page( home_url( "/{$cat_pfx}/{$category}/" ) );
         }
         if ( get_query_var( 'tc_shop' ) ) {
-            return home_url( "/{$cat_pfx}/" );
+            return self::with_listing_page( home_url( "/{$cat_pfx}/" ) );
         }
         if ( $tag = get_query_var( 'tc_tag' ) ) {
-            return home_url( self::tag_base() . '/' . $tag . '/' );
+            return self::with_listing_page( home_url( self::tag_base() . '/' . $tag . '/' ) );
         }
         if ( $brand = get_query_var( 'tc_brand' ) ) {
-            return self::brand_url( sanitize_title( (string) $brand ) );
+            return self::with_listing_page( self::brand_url( sanitize_title( (string) $brand ) ) );
         }
         if ( get_query_var( 'tc_brands' ) ) {
             return self::brands_url();

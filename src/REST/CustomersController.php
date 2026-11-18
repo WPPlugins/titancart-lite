@@ -296,6 +296,7 @@ class CustomersController {
             'first_name' => sanitize_text_field( $body['first_name'] ?? '' ),
             'last_name'  => sanitize_text_field( $body['last_name'] ?? '' ),
             'phone'      => sanitize_text_field( $body['phone'] ?? '' ),
+            'company'    => sanitize_text_field( $body['company'] ?? '' ), // B117 (0.2.78)
             'date_of_birth' => $dob,
             'status'     => in_array( $body['status'] ?? '', [ 'active', 'disabled', 'banned' ], true )
                 ? $body['status'] : 'active',
@@ -390,7 +391,7 @@ class CustomersController {
             return $too_short;
         }
 
-        $allowed = [ 'first_name', 'last_name', 'phone', 'status', 'language', 'currency', 'notes' ];
+        $allowed = [ 'first_name', 'last_name', 'phone', 'company', 'status', 'language', 'currency', 'notes' ]; // B117 (0.2.78): company
         $data    = [];
         $mutated = false;
         foreach ( $allowed as $key ) {

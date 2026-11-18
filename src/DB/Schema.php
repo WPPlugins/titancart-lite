@@ -1690,6 +1690,7 @@ class Schema {
             first_name      VARCHAR(64)     NOT NULL DEFAULT '',
             last_name       VARCHAR(64)     NOT NULL DEFAULT '',
             phone           VARCHAR(32)     NULL,
+            company         VARCHAR(128)    NOT NULL DEFAULT '',
             date_of_birth   DATE            NULL,
             referral_code   VARCHAR(32)     NULL,
             referred_by     BIGINT UNSIGNED NULL,

@@ -55,8 +55,8 @@ class ExtensionsController extends WP_REST_Controller {
                 'default' => 'active',
             ],
             'recaptcha' => [
-                'name'    => 'Google reCAPTCHA',
-                'desc'    => 'Protect login, registration, checkout, and review forms from bots using Google reCAPTCHA v2 or v3.',
+                'name'    => 'Bot Protection (reCAPTCHA / Turnstile)',
+                'desc'    => 'Protect login, registration, checkout and review forms from bots with Google reCAPTCHA v2 / v3 or Cloudflare Turnstile.',
                 'version' => '1.0.0',
                 'default' => 'active',
             ],
@@ -504,21 +504,24 @@ class ExtensionsController extends WP_REST_Controller {
 
 
     // ─────────────────────────────────────────────────────────────────────
-    // 5. GOOGLE reCAPTCHA  (section: recaptcha)
-    //    Reference fields: recaptcha_site_key, recaptcha_secret, recaptcha_theme,
-    //    recaptcha_size, recaptcha_type, recaptcha_v3_site_key,
-    //    recaptcha_v3_secret, recaptcha_v3_success_score
+    // 5. BOT PROTECTION — Google reCAPTCHA / Cloudflare Turnstile (section: recaptcha)
+    //    Fields: recaptcha_version (v2 | v3 | turnstile), recaptcha_site_key,
+    //    recaptcha_secret, recaptcha_theme, recaptcha_size, recaptcha_v3_site_key,
+    //    recaptcha_v3_secret, recaptcha_v3_success_score, turnstile_site_key,
+    //    turnstile_secret, turnstile_theme, turnstile_size (B131, 0.2.78).
+    //    The section id and every reCAPTCHA key are unchanged on upgrade.
     // ─────────────────────────────────────────────────────────────────────
     private static function schema_recaptcha(): array {
         return [
-            'title'  => 'Google reCAPTCHA',
+            'title'  => 'Bot Protection (reCAPTCHA / Turnstile)',
             'groups' => [
                 [
                     'id'     => 'mode',
-                    'title'  => 'Mode',
+                    'title'  => 'Provider',
                     'fields' => [
-                        [ 'key' => 'recaptcha_version', 'label' => 'reCAPTCHA version', 'type' => 'select', 'default' => 'v2',
-                          'options' => [['value'=>'v2','label'=>'v2 (checkbox widget)'],['value'=>'v3','label'=>'v3 (invisible, score-based)']] ],
+                        [ 'key' => 'recaptcha_version', 'label' => 'Provider', 'type' => 'select', 'default' => 'v2',
+                          'options' => [['value'=>'v2','label'=>'Google reCAPTCHA v2 (checkbox widget)'],['value'=>'v3','label'=>'Google reCAPTCHA v3 (invisible, score-based)'],['value'=>'turnstile','label'=>'Cloudflare Turnstile']],
+                          'hint' => 'Only the chosen provider\'s keys are used and only its script is loaded on the storefront. Fill in the matching group below.' ],
                     ],
                 ],
                 [
@@ -541,6 +544,19 @@ class ExtensionsController extends WP_REST_Controller {
                         [ 'key' => 'recaptcha_v3_secret',        'label' => 'v3 Secret key',     'type' => 'password', 'default' => '' ],
                         [ 'key' => 'recaptcha_v3_success_score', 'label' => 'v3 success score',  'type' => 'select',   'default' => '0.5',
                           'options' => [['value'=>'0.9','label'=>'0.9 (strict)'],['value'=>'0.7','label'=>'0.7'],['value'=>'0.5','label'=>'0.5 (recommended)'],['value'=>'0.3','label'=>'0.3'],['value'=>'0.1','label'=>'0.1 (permissive)']] ],
+                    ],
+                ],
+                [
+                    'id'     => 'turnstile',
+                    'title'  => 'Cloudflare Turnstile Settings',
+                    'fields' => [
+                        [ 'key' => 'turnstile_site_key', 'label' => 'Site key',   'type' => 'text',     'default' => '',
+                          'hint' => 'From the Cloudflare dashboard → Turnstile → your widget. The widget mode (Managed, Non-interactive or Invisible) is chosen there, not here. The store\'s domain does not need to be on Cloudflare DNS.' ],
+                        [ 'key' => 'turnstile_secret',   'label' => 'Secret key', 'type' => 'password', 'default' => '' ],
+                        [ 'key' => 'turnstile_theme',    'label' => 'Theme',      'type' => 'select',   'default' => 'auto',
+                          'options' => [['value'=>'auto','label'=>'Auto (follows the visitor\'s system)'],['value'=>'light','label'=>'Light'],['value'=>'dark','label'=>'Dark']] ],
+                        [ 'key' => 'turnstile_size',     'label' => 'Size',       'type' => 'select',   'default' => 'normal',
+                          'options' => [['value'=>'normal','label'=>'Normal (300 × 65)'],['value'=>'compact','label'=>'Compact (150 × 140)'],['value'=>'flexible','label'=>'Flexible (fills the form width)']] ],
                     ],
                 ],
                 [

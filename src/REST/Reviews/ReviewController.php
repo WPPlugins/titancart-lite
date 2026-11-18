@@ -266,7 +266,7 @@ class ReviewController extends WP_REST_Controller {
         // reCAPTCHA gate (review surface). Token read from the request body by
         // the extension. Pass-through when the surface isn't protected.
         if ( ! \TitanCart\Extensions\RecaptchaExtension::passes( 'review', (string) $request->get_param( 'recaptcha_token' ) ) ) {
-            return $this->error( 'recaptcha_failed', __( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' ), 422 );
+            return $this->error( 'recaptcha_failed', __( 'Verification failed. Please try again.', 'titancart-lite' ), 422 ); // B131: provider-neutral
         }
 
         $result = $this->manager->create(

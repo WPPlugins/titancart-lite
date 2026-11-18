@@ -323,7 +323,10 @@ class ImportService {
 		}
 
 		if ( empty( $rows ) ) {
-			// Nothing left — mark complete.
+			// Nothing left — mark complete (unless a Cancel got here first, B130).
+			if ( ! $this->jobStillRunning( $job_id, [] ) ) {
+				return;
+			}
 			$settings['rows_read'] = max( $offset, $total_rows );
 			$wpdb->update( $table, [
 				'status'       => 'completed',
@@ -337,6 +340,7 @@ class ImportService {
 		$successes   = 0;
 		$error_count = (int) $job->errors;
 		$log_lines   = $job->log ? explode( "\n", $job->log ) : [];
+		$log_base    = count( $log_lines ); // B130: lines after this index belong to THIS pass.
 
 		foreach ( $rows as $i => $row ) {
 			// Header is CSV line 1, so data row $i of this batch is line
@@ -345,6 +349,17 @@ class ImportService {
 			$mapped  = $this->mapRow( $row, $column_map );
 			$this->row_warnings = [];
 			try {
+				// B122 (0.2.78): the pre-run check and the run agree. Before, a
+				// row the check flagged was still WRITTEN when the operator
+				// continued past the errors — "skip errors" only caught rows
+				// whose write threw, so a nameless product slipped in as a
+				// blank, published product.
+				$row_errors = $this->validateRow( $mapped, $job->type, $row_num );
+				if ( $row_errors ) {
+					throw new \RuntimeException( esc_html( implode( ' ', array_map( static function ( string $m ): string {
+						return (string) preg_replace( '/^Line \d+: /', '', $m );
+					}, $row_errors ) ) ) );
+				}
 				$this->writeRow( $mapped, $job->type, $update_ex );
 				$successes++;
 				foreach ( $this->row_warnings as $warning ) {
@@ -355,6 +370,10 @@ class ImportService {
 				$log_lines[] = sprintf( 'Row %d: %s', $row_num, $e->getMessage() );
 				if ( ! $skip_err ) {
 					$settings['rows_read'] = $offset + $i + 1;
+					if ( ! $this->jobStillRunning( $job_id, array_slice( $log_lines, $log_base ) ) ) {
+						$this->flushReviewRatings(); // B130: cancelled mid-pass — rows already written still count.
+						return;
+					}
 					$wpdb->update( $table, [
 						'status'     => 'failed',
 						'processed'  => (int) $job->processed + $successes,
@@ -377,6 +396,14 @@ class ImportService {
 		$rows_read             = $offset + count( $rows );
 		$settings['rows_read'] = $rows_read;
 
+		// B130 (0.2.78): a Cancel that landed while this pass ran already wrote
+		// `cancelled` and its own log line — never overwrite it from the stale
+		// in-memory copy (the line was lost on every pass that outlived a
+		// Cancel, and the last pass marked a cancelled import "completed").
+		if ( ! $this->jobStillRunning( $job_id, array_slice( $log_lines, $log_base ) ) ) {
+			return;
+		}
+
 		// Update progress.
 		$wpdb->update( $table, [
 			'processed'  => (int) $job->processed + $successes,
@@ -389,12 +416,43 @@ class ImportService {
 		if ( $rows_read < $total_rows ) {
 			wp_schedule_single_event( time() + 5, 'titancart_process_import', [ $job_id ] );
 		} else {
-			$wpdb->update( $table, [
-				'status'       => 'completed',
-				'completed_at' => current_time( 'mysql' ),
-			], [ 'id' => $job_id ] );
-			wp_delete_file( $file_path );
+			// Only a job that is still running completes — a Cancel in the last
+			// seconds keeps its status (B130).
+			$done = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE {$table} SET status = 'completed', completed_at = %s WHERE id = %d AND status = 'running'",
+					current_time( 'mysql' ),
+					$job_id
+				)
+			);
+			if ( $done ) {
+				wp_delete_file( $file_path );
+			}
 		}
+	}
+
+	/**
+	 * B130 (0.2.78): is the job still ours to write? Re-reads the row before
+	 * every end-of-pass write. When a Cancel (or the stale sweep) changed the
+	 * status while this pass ran, only the lines this pass produced are
+	 * appended to the STORED log and nothing else is touched — no status, no
+	 * reschedule, no file delete (Cancel already removed the CSV).
+	 *
+	 * @param  string[] $new_lines Log lines produced by the current pass.
+	 * @return bool True when the row is still queued/running.
+	 */
+	private function jobStillRunning( int $job_id, array $new_lines ): bool {
+		global $wpdb;
+		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT status, log FROM {$table} WHERE id = %d LIMIT 1", $job_id ) );
+		if ( $row && in_array( $row->status, [ 'queued', 'running' ], true ) ) {
+			return true;
+		}
+		if ( $row && $new_lines ) {
+			$merged = trim( (string) $row->log . "\n" . implode( "\n", $new_lines ) );
+			$wpdb->update( $table, [ 'log' => implode( "\n", array_slice( explode( "\n", $merged ), -200 ) ) ], [ 'id' => $job_id ] );
+		}
+		return false;
 	}
 
 	/**
@@ -417,10 +475,15 @@ class ImportService {
 	public function getJobs( int $limit = 20, int $offset = 0 ): array {
 		global $wpdb;
 		$table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'import_jobs';
+		// B128 (0.2.78): an upload that was never started (the wizard was
+		// abandoned before Start) is not a job — it sat here as "queued" with a
+		// Cancel button, then as "failed — timed out" a day later. Rows without
+		// started_at stay out of the list; the hourly sweep deletes them.
 		return $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT id, type, filename, total_rows, processed, errors, status, settings, log, started_at, created_at, completed_at
 				   FROM {$table}
+				  WHERE started_at IS NOT NULL
 				  ORDER BY id DESC
 				  LIMIT %d OFFSET %d",
 				$limit,
@@ -497,6 +560,39 @@ class ImportService {
 		$now   = current_time( 'mysql' ); // same clock created_at/started_at are written with.
 		$note  = sprintf( 'Timed out after %d hours with no progress.', $hours );
 
+		// B128 (0.2.78): uploads that were never started are deleted with their
+		// CSV instead of being failed — nothing ever ran, there is nothing to
+		// report. (Rows the old sweep already marked failed are covered too.)
+		$never = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, settings FROM {$table}
+				  WHERE started_at IS NULL
+				    AND created_at < DATE_SUB( %s, INTERVAL %d HOUR )",
+				$now,
+				$hours
+			)
+		) ?: [];
+		foreach ( $never as $row ) {
+			$this->deleteJobFile( (string) $row->settings );
+			$wpdb->delete( $table, [ 'id' => (int) $row->id ] );
+		}
+
+		// Stale queued/running jobs: fail them AND remove the CSV — the file
+		// used to stay in uploads/titancart/imports/ for ever (B128).
+		$stale = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT id, settings FROM {$table}
+				  WHERE status IN ( 'queued', 'running' )
+				    AND started_at IS NOT NULL
+				    AND GREATEST( created_at, started_at ) < DATE_SUB( %s, INTERVAL %d HOUR )",
+				$now,
+				$hours
+			)
+		) ?: [];
+		foreach ( $stale as $row ) {
+			$this->deleteJobFile( (string) $row->settings );
+		}
+
 		$updated = $wpdb->query(
 			$wpdb->prepare(
 				"UPDATE {$table}
@@ -504,7 +600,8 @@ class ImportService {
 				        completed_at = %s,
 				        log = CONCAT( COALESCE( log, '' ), %s )
 				  WHERE status IN ( 'queued', 'running' )
-				    AND GREATEST( created_at, COALESCE( started_at, created_at ) ) < DATE_SUB( %s, INTERVAL %d HOUR )",
+				    AND started_at IS NOT NULL
+				    AND GREATEST( created_at, started_at ) < DATE_SUB( %s, INTERVAL %d HOUR )",
 				$now,
 				"\n" . $note,
 				$now,
@@ -513,6 +610,17 @@ class ImportService {
 		);
 
 		return (int) $updated;
+	}
+
+	/**
+	 * Remove a job's uploaded CSV, if its settings still point at one (B128).
+	 */
+	private function deleteJobFile( string $settings_json ): void {
+		$settings  = json_decode( $settings_json, true ) ?: [];
+		$file_path = (string) ( $settings['file_path'] ?? '' );
+		if ( $file_path !== '' && file_exists( $file_path ) ) {
+			wp_delete_file( $file_path );
+		}
 	}
 
 	// ──────────────────────────────────────────────────────────────────────────
@@ -644,7 +752,7 @@ class ImportService {
 					'name'             => 'Category name (required)',
 					'parent'           => 'Parent category name (leave blank for root)',
 					'description'      => 'Category description',
-					'status'           => 'A = Active, D = Disabled',
+					'status'           => 'A = Active, D = Disabled, H = Hidden',
 					'meta_title'       => 'SEO meta title',
 					'meta_description' => 'SEO meta description',
 					'slug'             => 'URL slug (auto-generated from name if blank)',
@@ -1059,8 +1167,12 @@ class ImportService {
 			if ( empty( $row['product_code'] ) && empty( $row['sku'] ) ) {
 				$errors[] = "Line {$line_num}: Product Code is required.";
 			}
-			if ( empty( $row['name'] ) ) {
-				$errors[] = "Line {$line_num}: Product name is required.";
+			// B122 (0.2.78): a name is needed only for a product that does not
+			// exist yet — a Product Code + URL Slug file (what the export writes)
+			// updates existing rows, and the field map lists Name as optional.
+			$code = trim( (string) ( $row['product_code'] ?? $row['sku'] ?? '' ) );
+			if ( empty( $row['name'] ) && ( $code === '' || ! $this->validateKnown( 'product', $code ) ) ) {
+				$errors[] = "Line {$line_num}: Product name is required for a new product.";
 			}
 			if ( isset( $row['price'] ) && $row['price'] !== '' && ! is_numeric( $row['price'] ) ) {
 				$errors[] = "Line {$line_num}: Price must be numeric.";
@@ -1099,8 +1211,13 @@ class ImportService {
 			} elseif ( ! is_email( $email ) ) {
 				$errors[] = "Line {$line_num}: '{$email}' is not a valid email address.";
 			}
-			$status_raw = trim( (string) ( $row['status'] ?? '' ) );
-			if ( ! $this->orderStatusExists( $this->normalizeOrderStatus( $status_raw ) ) ) {
+			// B123 (0.2.78): an UPDATE row (order number already exists) never
+			// writes the status — updateExistingOrder() touches addresses and the
+			// note only — so its status cell is not checked.
+			$status_raw   = trim( (string) ( $row['status'] ?? '' ) );
+			$order_number = trim( (string) ( $row['order_number'] ?? $row['order_id'] ?? '' ) );
+			if ( ( $order_number === '' || ! $this->validateKnown( 'order', $order_number ) )
+				&& ! $this->orderStatusExists( $this->normalizeOrderStatus( $status_raw ) ) ) {
 				$errors[] = "Line {$line_num}: Unknown order status '{$status_raw}' — use a status handle such as pending, processing, completed.";
 			}
 			foreach ( [ 'subtotal' => 'Subtotal', 'discount' => 'Discount', 'shipping_cost' => 'Shipping Cost', 'tax_amount' => 'Tax Amount', 'total' => 'Total' ] as $money_key => $money_label ) {
@@ -1171,9 +1288,20 @@ class ImportService {
 	private function validateKnown( string $kind, string $value ): bool {
 		$key = $kind . ':' . $value;
 		if ( ! isset( $this->validate_known[ $key ] ) ) {
-			$this->validate_known[ $key ] = $kind === 'order'
-				? $this->lookupOrderByNumber( $value ) !== null
-				: $this->lookupProductBySku( $value ) !== null;
+			if ( $kind === 'order' ) {
+				$this->validate_known[ $key ] = $this->lookupOrderByNumber( $value ) !== null;
+			} else {
+				// Live products only (B122 review): writeProduct() ignores a soft-deleted
+				// row and INSERTS, so a code that matches only a deleted product is a NEW
+				// product here too. lookupProductBySku() is left as it is — order-item rows
+				// legitimately reference deleted products.
+				global $wpdb;
+				$products_table = $wpdb->prefix . TITANCART_TABLE_PREFIX . 'products';
+				$this->validate_known[ $key ] = $value !== '' && null !== $wpdb->get_var( $wpdb->prepare(
+					"SELECT id FROM {$products_table} WHERE sku = %s AND deleted_at IS NULL LIMIT 1",
+					$value
+				) );
+			}
 		}
 		return $this->validate_known[ $key ];
 	}
@@ -1402,7 +1530,10 @@ class ImportService {
 				$wpdb->prepare( "SELECT slug FROM {$products_table} WHERE id = %d", $product_id )
 			);
 			if ( $current_slug === '' ) {
-				$base_slug = sanitize_title( $name !== '' ? $name : $sku );
+				$base_slug = sanitize_title( $name );
+				if ( $base_slug === '' ) {
+					$base_slug = sanitize_title( $sku ); // B122: a name of symbols only sanitises to nothing.
+				}
 				if ( $base_slug !== '' ) {
 					$wpdb->update( $products_table, [ 'slug' => $this->uniqueSlug( $base_slug, $products_table, $product_id ) ], [ 'id' => $product_id ] );
 				}

@@ -80,7 +80,7 @@ if ( ! $_show_referral && \TitanCart\REST\Extensions\ExtensionsController::is_ac
 
 $tc_lr_reg_ok = ! empty( $_POST['tc_register'] ) && check_admin_referer( 'tc_register' );
 if ( $tc_lr_reg_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'register' ) ) {
-    $reg_error = __( 'reCAPTCHA verification failed. Please try again.', 'titancart-lite' );
+    $reg_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
     $tc_lr_reg_ok = false;
 }
 if ( $tc_lr_reg_ok ) {

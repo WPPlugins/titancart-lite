@@ -91,7 +91,8 @@
             } );
         }
 
-        // v2 — token lives in the textarea Google renders inside the form.
+        // v2 — token lives in the textarea Google renders inside the form;
+        // Cloudflare Turnstile (B131, 0.2.78) posts its token under the same name.
         const field = form.querySelector( '[name="g-recaptcha-response"]' );
         return field ? ( field.value || '' ) : '';
     }
@@ -264,8 +265,8 @@
                     // reCAPTCHA — attach a token when the review surface is protected.
                     if ( cfg.recaptcha && cfg.recaptcha.siteKey ) {
                         const token = await recaptchaToken( form );
-                        if ( ! token && cfg.recaptcha.version === 'v2' ) {
-                            if ( notice ) showNotice( notice, i18n.recaptcha || 'Please complete the reCAPTCHA.', 'error' );
+                        if ( ! token && cfg.recaptcha.version !== 'v3' ) { // v2 and Turnstile (B131)
+                            if ( notice ) showNotice( notice, i18n.recaptcha || 'Please complete the verification.', 'error' );
                             if ( submitBtn ) {
                                 submitBtn.disabled    = false;
                                 submitBtn.textContent = i18n.submit || 'Submit Review';

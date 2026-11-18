@@ -555,7 +555,7 @@ class SettingsController extends WP_REST_Controller {
                     'title'  => 'Customer Settings',
                     'fields' => [
                         [ 'key' => 'orders_per_page',            'label' => 'Orders per page',                                      'type' => 'number',   'default' => '10' ],
-                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '24' /* B89 (S555): readers default to 24 */ ],
+                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '24', /* B89 (S555): readers default to 24 */ 'hint' => 'Between 1 and 48 — the storefront and the public products API page by at most 48 (B121).' ],
                         [ 'key' => 'elements_per_page',          'label' => 'Elements per page',                                    'type' => 'number',   'default' => '10' ],
                         [ 'key' => 'columns_in_product_list',    'label' => 'Number of columns in the product list',                'type' => 'number',   'default' => '4' ],
                         [ 'key' => 'estimate_taxes_default_addr','label' => 'Estimate taxes using default address on cart/checkout', 'type' => 'checkbox', 'default' => '0' ],
