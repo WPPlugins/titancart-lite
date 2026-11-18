@@ -27,6 +27,7 @@ use TitanCart\Modules\Cart\CartManager;
 use TitanCart\Modules\Cart\CartTotals;
 use TitanCart\Modules\Cart\CartSession;
 use TitanCart\Modules\Downloadables\DownloadableManager;
+use TitanCart\Modules\Orders\OrderManager;
 use TitanCart\Modules\Payments\AbstractGateway;
 use TitanCart\Modules\Payments\GatewayRegistry;
 use TitanCart\Modules\Payments\PaymentMethodRepository;
@@ -974,6 +975,49 @@ class CheckoutManager {
             set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
             $this->db()->update( 'orders', [ 'committed_at' => gmdate( 'Y-m-d H:i:s' ) ], [ 'id' => $order_id ] );
             do_action( 'titancart_order_committed', $order_id, $order_data, $totals );
+
+            // ── 14e. Nothing to pay: walk the paid path without a gateway ─────
+            // (B139, S565). A zero-total order — free product, 100 % coupon, a
+            // basket covered by a gift card or reward points — reached here with
+            // the 0 sentinel and NO gateway ran, so nothing advanced it off
+            // `pending`: no confirmation, no admin notice, no download keys, no
+            // extension licences, and the orphan sweep cancelled it a day later.
+            // Offline gateways are the model: they flip the status inside
+            // process_payment() and return a plain success result that
+            // PaymentsModule hands to titancart_payment_processed. Same two
+            // steps here, same order — the status first, so Downloadables'
+            // keys and any extension's status listener (priority 20 mints) exist
+            // when OrdersModule composes the confirmation on the second signal.
+            // notify=false: the first pending→processing customer mail is
+            // suppressed by OrdersModule anyway; the confirmation is the mail.
+            if ( $payment_method_id === 0 ) {
+                $moved = ( new OrderManager() )->update_status(
+                    $order_id,
+                    OrderManager::STATUS_PROCESSING,
+                    __( 'Nothing to pay — the order total was 0.00, so no payment gateway was involved.', 'titancart-lite' ),
+                    false
+                );
+                if ( ! $moved && class_exists( '\TitanCart\Core\LogService' ) ) {
+                    // A store that deleted or renamed the processing status: say
+                    // so instead of leaving the order silently pending (S509).
+                    \TitanCart\Core\LogService::warning( 'orders', 'status_missing', sprintf(
+                        'Order #%d has nothing to pay but could not be moved to "%s" — the status handle is missing.',
+                        $order_id, OrderManager::STATUS_PROCESSING
+                    ), [ 'object_type' => 'order', 'object_id' => $order_id ] );
+                }
+                $free_result = [
+                    'success'        => true,
+                    'transaction_id' => 'free-' . $order_id,
+                    'message'        => __( 'No payment required.', 'titancart-lite' ),
+                    'payment_data'   => [],
+                ];
+                $free_order = array_merge( $order_data, [
+                    'total'             => (float) ( $totals['total'] ?? 0 ),
+                    'payment_method_id' => 0,
+                ] );
+                /** This action is documented in src/Modules/Payments/PaymentsModule.php */
+                do_action( 'titancart_payment_processed', $free_result, $order_id, $free_order );
+            }
         } elseif ( $payment_authorized ) {
             // ── 14d. Placed, not paid: reserve stock + clear the cart ─────────
             // Same stock gate as 14a. stock_state = 'reduced' does double duty:
@@ -1374,11 +1418,11 @@ class CheckoutManager {
             ) ?: null;
 
             if ( $customer_profile ) {
-                $address = $db->getRow(
-                    "SELECT * FROM {$db->table('customer_addresses')}
-                     WHERE customer_id = ?i AND is_default = 1 LIMIT 1",
-                    (int) $customer_profile['id']
-                ) ?: null;
+                // B132 (S565): the BILLING default — is_default is per type, and
+                // this row feeds the billing block only. The repository falls
+                // back to the oldest billing row, then to the shipping default.
+                $address = ( new \TitanCart\Modules\Accounts\CustomerRepository() )
+                    ->get_default_address( (int) $customer_profile['id'], 'billing' );
             }
         }
 
@@ -1587,9 +1631,13 @@ class CheckoutManager {
         $db  = titancart_db();
         $b   = $addresses['billing'];
 
+        // B132 (S565): update the default BILLING row only. This used to match
+        // the first default of ANY type and overwrite it with billing data AND
+        // `type = 'billing'` — a default shipping address silently converted.
         $existing = $db->getField(
             "SELECT id FROM {$db->table('customer_addresses')}
-             WHERE customer_id = ?i AND is_default = 1 LIMIT 1",
+             WHERE customer_id = ?i AND type = 'billing'
+             ORDER BY is_default DESC, id ASC LIMIT 1",
             $customer_id
         );
 
@@ -1612,6 +1660,8 @@ class CheckoutManager {
         if ( $existing ) {
             $db->update( 'customer_addresses', $row, [ 'id' => (int) $existing ] );
         } else {
+            // No billing row yet: this one becomes the billing default — the
+            // shipping default (if any) is untouched.
             $db->insert( 'customer_addresses', $row );
         }
     }

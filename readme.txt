@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.78
+Stable tag: 0.2.79
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,15 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.79 =
+* Fixed: an order with nothing to pay — a free product, a 100% coupon, or a basket fully covered by a gift card or reward points — now completes like a paid one: it moves to Processing, the customer gets the Order Confirmation and any download links, the admin gets the New Order notice, and extensions issue what they sell (licence keys and the like). Such orders used to stay Pending with no e-mail and were cancelled as unpaid a day later. On a store with payment methods the checkout now shows "No payment required for this order." instead of the payment options when the total is zero.
+* Security: the public account-registration API route now runs the Bot Protection "Registration form" check (when Bot Protection is on) and is limited per visitor address — 5 registrations an hour; the newsletter and back-in-stock sign-up routes are limited to 10 an hour (the newsletter route re-sent the activation e-mail on every call). The waitlist and newsletter forms themselves are not bot-checked; the help centre says which forms are.
+* Fixed: the Sign In form on a page that uses the [titancart_account] shortcode no longer sends a visitor to WordPress's own login screen after a wrong password or a failed verification — they return to the same page with the message. Those failures count toward the customer lockout, not the administrator one.
+* Fixed: a customer who holds both a default billing and a default shipping address — checkout pre-fills the billing one and the customers export reads Company and Country from it (the pick was undefined). My Account → Addresses → "Set Default" no longer removes the default of the other type, and a guest who saves their address no longer overwrites a saved shipping address.
+* Fixed: Settings → Site Backup → Download now serves the backup through an admin-only link that expires after 15 minutes. The old link pointed straight at the protected folder and did not download on most hosts.
+* Fixed: demo-store export packages under wp-content/uploads are removed after seven days; they were never cleaned up.
+* Fixed: Settings → Appearance — "Products per page" accepts 1–48 and "Number of columns in the product list" 1–6 on Save (values outside the range were accepted and silently corrected on the storefront; stored values are brought into range on update). A saved 0 in "Orders per page", the product-grid columns or the Access Restriction lockout values no longer empties the My Account orders list, collapses the grid to one column, blocks a visitor on their first failed login or blocks them permanently. The unused "Elements per page" setting is removed.
 
 = 0.2.78 =
 * New: Cloudflare Turnstile can replace Google reCAPTCHA. Extensions → Bot Protection (reCAPTCHA / Turnstile) → Provider; paste the Turnstile site key and secret key from your Cloudflare dashboard (the widget's Managed / Non-interactive / Invisible mode is chosen there). Existing reCAPTCHA keys and settings are untouched; the default stays reCAPTCHA v2. Visitors now see "Please complete the verification." and "Verification failed. Please try again." whichever provider is on.

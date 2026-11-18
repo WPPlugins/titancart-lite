@@ -555,9 +555,13 @@ class SettingsController extends WP_REST_Controller {
                     'title'  => 'Customer Settings',
                     'fields' => [
                         [ 'key' => 'orders_per_page',            'label' => 'Orders per page',                                      'type' => 'number',   'default' => '10' ],
-                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '24', /* B89 (S555): readers default to 24 */ 'hint' => 'Between 1 and 48 — the storefront and the public products API page by at most 48 (B121).' ],
-                        [ 'key' => 'elements_per_page',          'label' => 'Elements per page',                                    'type' => 'number',   'default' => '10' ],
-                        [ 'key' => 'columns_in_product_list',    'label' => 'Number of columns in the product list',                'type' => 'number',   'default' => '4' ],
+                        // B137 (S565): min / max / integer make Save refuse 0 and 100 (the
+                        // storefront already clamps its read, B121); Migration 87 clamps a
+                        // stored out-of-range value so an upgraded store can still save
+                        // this section. The hint no longer cites a ticket id.
+                        [ 'key' => 'products_per_page',          'label' => 'Products per page',                                    'type' => 'number',   'default' => '24', /* B89 (S555): readers default to 24 */ 'min' => 1, 'max' => 48, 'integer' => true, 'hint' => 'Between 1 and 48 — the storefront and the public products API show at most 48 per page.' ],
+                        // "Elements per page" (key elements_per_page) retired S565: injected into the storefront config and read by nothing — Products per page and Orders per page cover it.
+                        [ 'key' => 'columns_in_product_list',    'label' => 'Number of columns in the product list',                'type' => 'number',   'default' => '4', 'min' => 1, 'max' => 6, 'integer' => true, 'hint' => 'Between 1 and 6.' ],
                         [ 'key' => 'estimate_taxes_default_addr','label' => 'Estimate taxes using default address on cart/checkout', 'type' => 'checkbox', 'default' => '0' ],
                         [ 'key' => 'show_tax_on_catalog',        'label' => 'Display prices with taxes on category/product pages',  'type' => 'checkbox', 'default' => '0', 'hint' => 'Only if the tax calculation method is based on unit price.' ],
                         [ 'key' => 'show_tax_on_cart',           'label' => 'Display prices with taxes on cart/checkout pages',     'type' => 'checkbox', 'default' => '0', 'hint' => 'Only if the tax calculation method is based on unit price.' ],

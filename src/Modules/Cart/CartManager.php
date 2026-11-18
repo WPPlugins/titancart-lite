@@ -428,9 +428,9 @@ class CartManager {
 
         // ── Quantity step & min/max clamping ──────────────────────────────────
         // Per-product values take priority; fall back to global settings.
-        $g_min   = SettingsService::int( 'checkout', 'min_qty_per_product', 0 );
-        $g_max   = SettingsService::int( 'checkout', 'max_qty_per_product', 0 );
-        $g_step  = SettingsService::int( 'checkout', 'qty_step', 0 );
+        $g_min   = SettingsService::int( 'checkout', 'min_qty_per_product', 0, 0 );
+        $g_max   = SettingsService::int( 'checkout', 'max_qty_per_product', 0, 0 ); // B136: a negative maximum is truthy and became the line quantity.
+        $g_step  = SettingsService::int( 'checkout', 'qty_step', 0, 0 );
         $min_qty  = max( 1, (int) $product['min_quantity'] ?: $g_min );
         $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
         $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );
@@ -951,9 +951,9 @@ class CartManager {
 
         // Clamp to product limits (per-product takes priority, fall back to global settings).
         if ( $product ) {
-            $g_min   = SettingsService::int( 'checkout', 'min_qty_per_product', 0 );
-            $g_max   = SettingsService::int( 'checkout', 'max_qty_per_product', 0 );
-            $g_step  = SettingsService::int( 'checkout', 'qty_step', 0 );
+            $g_min   = SettingsService::int( 'checkout', 'min_qty_per_product', 0, 0 );
+            $g_max   = SettingsService::int( 'checkout', 'max_qty_per_product', 0, 0 ); // B136: floor 0 keeps "no maximum".
+            $g_step  = SettingsService::int( 'checkout', 'qty_step', 0, 0 );
             $min_qty  = max( 1, (int) $product['min_quantity'] ?: $g_min );
             $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
             $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );

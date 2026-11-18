@@ -68,6 +68,10 @@ class Mailer {
     public const RAW_TOKENS = [
         'order_items', 'order_totals', 'billing_address', 'shipping_address', 'customer_note',
         'payment_instructions', 'downloads', 'site_logo', 'company_footer', 'capture_notice',
+        // B139 (S565): a slot extensions fill through `titancart_template_email_tokens`
+        // (licence keys, tickets…) instead of riding `downloads`; appended as its
+        // own card when the template has no {extension_blocks} placeholder.
+        'extension_blocks',
         // B80 (S544): the shipment mail's blocks (send_shipment()).
         'shipment_items', 'tracking_button', 'shipment_note',
     ];
@@ -331,7 +335,7 @@ class Mailer {
                 'payment_instructions' => $this->payment_instructions_html( $order ),
                 'downloads'            => $this->downloads_block_html( $download_groups ),
             ],
-            [ 'payment_instructions', 'downloads' ]
+            [ 'payment_instructions', 'downloads', 'extension_blocks' ]
         );
 
         // Mark this order's confirmation as having been sent. The keys-issued
@@ -677,12 +681,12 @@ class Mailer {
         $extra = [ 'downloads' => $this->downloads_block_html( $download_groups ) ];
 
         if ( ! $is_resend ) {
-            return $this->send_templated( 'order.downloads_ready', $slug, 'customer', $to, $order, (array) ( $order['items'] ?? [] ), $extra, [ 'downloads' ] );
+            return $this->send_templated( 'order.downloads_ready', $slug, 'customer', $to, $order, (array) ( $order['items'] ?? [] ), $extra, [ 'downloads', 'extension_blocks' ] );
         }
 
         // Resend: render the row directly (no toggle) and send with our headers.
         $built    = $this->order_tokens( $order, (array) ( $order['items'] ?? [] ), $extra );
-        $rendered = TemplateMailer::render( $slug, 'customer', $built['tokens'], $built['raw'], [ 'downloads' ] );
+        $rendered = TemplateMailer::render( $slug, 'customer', $built['tokens'], $built['raw'], [ 'downloads', 'extension_blocks' ] );
         if ( ! $rendered ) {
             titancart_log( sprintf( 'TitanCart Mailer: no "%s" template for the downloads resend of order #%d', $slug, $order_id ) );
             return false;
@@ -908,6 +912,7 @@ class Mailer {
             'customer_note'        => $this->customer_note_html( (string) ( $order['customer_note'] ?? '' ), $receiver ),
             'payment_instructions' => '',
             'downloads'            => '',
+            'extension_blocks'     => '',
             'capture_notice'       => '',
             'site_logo'            => $this->site_logo_html(),
             'company_footer'       => $this->company_footer_html(),

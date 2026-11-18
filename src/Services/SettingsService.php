@@ -51,12 +51,24 @@ class SettingsService {
     /**
      * Get an integer setting.
      */
-    public static function int( string $section, string $key, int $default = 0 ): int {
+    public static function int( string $section, string $key, int $default = 0, ?int $min = null, ?int $max = null ): int {
         $map = self::section( $section );
         if ( ! array_key_exists( $key, $map ) ) {
-            return $default;
+            $value = $default;
+        } else {
+            $value = (int) $map[ $key ];
         }
-        return (int) $map[ $key ];
+        // B136 (S565): optional bounds for a reader that feeds a LIMIT, a loop,
+        // a transient TTL or a CSS repeat count — a stored 0 or a negative
+        // number used to reach those raw (an empty list, a SQL error, a
+        // permanent lockout). The stored value is untouched; only this read is.
+        if ( $min !== null && $value < $min ) {
+            $value = $min;
+        }
+        if ( $max !== null && $value > $max ) {
+            $value = $max;
+        }
+        return $value;
     }
 
     /**

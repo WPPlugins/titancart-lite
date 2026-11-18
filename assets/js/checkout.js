@@ -415,6 +415,49 @@
 
             const total    = subtotal - coupon - points - giftCard + selectedShipCost + tax + adjust;
             summaryTotal.textContent = SYM + Math.max( 0, total ).toFixed( 2 );
+            syncZeroTotal( Math.max( 0, total ) );
+        }
+
+        /**
+         * B139 (S565): keep the payment block in step with the live total. The
+         * template renders the gateway options AND a "No payment required" block
+         * (#tc-no-payment, present only when the store allows a gateway-free $0
+         * order); whichever matches the total shown is the one in play. The
+         * cart total at page load has no shipping or tax yet, so a basket that
+         * looks free can grow a balance once a rate or an address lands — and
+         * a basket with free shipping can reach zero later. The hidden sentinel
+         * carries its name only while it applies; collectFormData() skips a
+         * nameless input, and an unchecked radio is never sent.
+         */
+        function syncZeroTotal( liveTotal ) {
+            const zero = document.getElementById( 'tc-no-payment' );
+            if ( ! zero ) return;
+            const nothing  = liveTotal <= 0.004;
+            const radios   = document.getElementById( 'tc-payment-methods' );
+            const sentinel = zero.querySelector( '[data-tc-zero-name]' );
+            zero.hidden = ! nothing;
+            if ( sentinel ) {
+                sentinel.name = nothing ? ( sentinel.getAttribute( 'data-tc-zero-name' ) || 'payment_method_id' ) : '';
+            }
+            if ( radios ) {
+                radios.hidden = nothing;
+                if ( nothing ) {
+                    radios.querySelectorAll( 'input[type="radio"]' ).forEach( r => { r.checked = false; } );
+                }
+            }
+            // Inline gateway forms live inside the radios block in core and beside
+            // it in the Marketplace layout — fold them away with the radios, and
+            // only undo what this function hid.
+            const fields = document.getElementById( 'tc-payment-fields' );
+            if ( fields ) {
+                if ( nothing ) {
+                    fields.setAttribute( 'data-tc-zero-hidden', '1' );
+                    fields.hidden = true;
+                } else if ( fields.getAttribute( 'data-tc-zero-hidden' ) ) {
+                    fields.removeAttribute( 'data-tc-zero-hidden' );
+                    fields.hidden = false;
+                }
+            }
         }
 
         /**

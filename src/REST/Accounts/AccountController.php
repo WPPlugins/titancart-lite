@@ -138,18 +138,26 @@ class AccountController extends WP_REST_Controller {
         // ── Registration (public) ─────────────────────────────────────────────
         // WP.org R1 🅱4: public by design — account creation necessarily
         // precedes authentication (same model as WP's own registration).
-        // Schema-validated args, reCAPTCHA surface applies when configured.
+        // Schema-validated args. B135 (S565): the handler runs the Bot
+        // Protection "Registration form" check (`recaptcha_token` in the body,
+        // a pass-through on stores without Bot Protection) and the route is
+        // throttled per IP — this route has no first-party caller, and an open,
+        // unthrottled sign-up door was the one left for bots once the storefront
+        // forms carried the widget (KI-171). WordPress's own "anyone can
+        // register" switch is NOT consulted by wp_create_user(), so disabling
+        // native sign-up never closed this route.
         register_rest_route( $this->namespace, '/account/register', [
             [
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => [ $this, 'register' ],
-                'permission_callback' => '__return_true', // Public by design: guest write-in (account registration) — the caller is not logged in yet; validated/sanitized, reCAPTCHA-gated when configured.
+                'permission_callback' => \TitanCart\Core\RestHardening::public_write_gate( 'register', 5, HOUR_IN_SECONDS ), // Public by design: guest write-in (account registration) — the caller is not logged in yet. Per-IP throttle here; Bot Protection check in the handler.
                 'args'                => [
-                    'email'      => [ 'type' => 'string', 'required' => true, 'format' => 'email' ],
-                    'password'   => [ 'type' => 'string', 'required' => true, 'minLength' => 6 ],
-                    'first_name' => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
-                    'last_name'  => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
-                    'phone'      => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
+                    'email'           => [ 'type' => 'string', 'required' => true, 'format' => 'email' ],
+                    'password'        => [ 'type' => 'string', 'required' => true, 'minLength' => 6 ],
+                    'first_name'      => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
+                    'last_name'       => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
+                    'phone'           => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
+                    'recaptcha_token' => [ 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ],
                 ],
             ],
         ] );
@@ -300,6 +308,13 @@ class AccountController extends WP_REST_Controller {
     }
 
     public function register( WP_REST_Request $request ): WP_REST_Response {
+        // Bot Protection, "Registration form" surface (B135, S565) — the same
+        // check the storefront registration forms run, BEFORE the manager so an
+        // ungated caller learns nothing (not even whether the address exists).
+        // A pass-through when Bot Protection is off or the surface is unticked.
+        if ( ! \TitanCart\Extensions\RecaptchaExtension::passes( 'register', (string) $request->get_param( 'recaptcha_token' ) ) ) {
+            return $this->error_response( 'tc_recaptcha_failed', __( 'Verification failed. Please try again.', 'titancart-lite' ), 422 ); // B131: provider-neutral
+        }
         $result = $this->manager->register( $request->get_params() );
         if ( is_wp_error( $result ) ) {
             return $this->error_response( $result->get_error_code(), $result->get_error_message(), 422 );

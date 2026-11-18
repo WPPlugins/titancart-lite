@@ -489,6 +489,14 @@ class ImportExportController {
 			return new \WP_REST_Response( [ 'error' => 'This download link was issued to another user.' ], 403 );
 		}
 
+		// S565: a ticket for a file that already exists (an archive another admin
+		// surface wrote under uploads/titancart/) — streamed as it is, no
+		// generator involved. Checked before `type` so the generator tickets
+		// below are untouched.
+		if ( 'file' === ( $ticket['source'] ?? '' ) ) {
+			return ExportDownload::stream_file( $ticket ); // exits on success
+		}
+
 		$type     = (string) ( $ticket['type'] ?? '' );
 		$filters  = (array) ( $ticket['filters'] ?? [] );
 		$columns  = (array) ( $ticket['columns'] ?? [] );

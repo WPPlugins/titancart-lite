@@ -667,11 +667,18 @@
     }
 
     /** Update totals sidebar on the cart page. */
-    function updateTotalsDisplay( totals ) {
+    function updateTotalsDisplay( totals, couponCode ) {
         if ( ! totals ) return;
         const fmt = fmtPrice;
         setText( 'tc-totals-subtotal',  fmt( totals.subtotal ) );
         setText( 'tc-totals-discount',  totals.coupon_discount > 0 ? '−' + fmt( totals.coupon_discount ) : '' );
+        // S565: the Discount row is always in the markup, shown only with a discount.
+        const discRow = document.getElementById( 'tc-totals-discount-row' );
+        if ( discRow ) discRow.hidden = ! ( totals.coupon_discount > 0 );
+        if ( couponCode !== undefined ) {
+            const codeEl = document.getElementById( 'tc-totals-discount-code' );
+            if ( codeEl ) codeEl.textContent = ( totals.coupon_discount > 0 && couponCode ) ? '(' + couponCode + ')' : '';
+        }
         setText( 'tc-totals-shipping',  totals.shipping_cost > 0 ? fmt( totals.shipping_cost ) : '' );
         setText( 'tc-totals-tax',       totals.tax_total > 0 ? fmt( totals.tax_total ) : '' );
         setText( 'tc-totals-surcharge', totals.payment_surcharge > 0 ? fmt( totals.payment_surcharge ) : '' );

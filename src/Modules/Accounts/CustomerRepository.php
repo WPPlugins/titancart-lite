@@ -410,6 +410,42 @@ class CustomerRepository {
     }
 
     /**
+     * The customer's default address OF ONE TYPE (B132, S565).
+     *
+     * `is_default` is per type — a customer may hold a default billing AND a
+     * default shipping address — so a reader that wants "the" default must say
+     * which. Falls back to the oldest row of that type when none is flagged,
+     * and, for billing only, to the shipping default (an account whose only
+     * saved address is a shipping one still gets its checkout pre-filled).
+     *
+     * @param  int    $customer_id
+     * @param  string $type  'billing'|'shipping'
+     * @return array|null
+     */
+    public function get_default_address( int $customer_id, string $type ): ?array {
+        if ( ! in_array( $type, [ 'billing', 'shipping' ], true ) ) {
+            return null;
+        }
+        $db  = titancart_db();
+        $row = $db->getRow(
+            "SELECT * FROM {$db->table('customer_addresses')}
+             WHERE customer_id = ?i AND type = ?s
+             ORDER BY is_default DESC, id ASC LIMIT 1",
+            $customer_id,
+            $type
+        );
+        if ( ! $row && $type === 'billing' ) {
+            $row = $db->getRow(
+                "SELECT * FROM {$db->table('customer_addresses')}
+                 WHERE customer_id = ?i AND type = 'shipping'
+                 ORDER BY is_default DESC, id ASC LIMIT 1",
+                $customer_id
+            );
+        }
+        return $row ?: null;
+    }
+
+    /**
      * Get a single address, ensuring it belongs to the customer.
      *
      * @param  int $address_id
@@ -473,7 +509,14 @@ class CustomerRepository {
     }
 
     /**
-     * Clear is_default for all addresses of a customer, then set one as default.
+     * Make one address the default OF ITS TYPE: clear is_default on the
+     * customer's other addresses of that type, then set it.
+     *
+     * B132 (S565): this used to clear the customer's defaults of BOTH types, so
+     * marking a billing address default silently un-defaulted the shipping one
+     * (My Account "Set Default", the auto-default on a first address, and the
+     * promotion after a delete all run through here). The Customers editor
+     * already cleared per type; now every writer agrees.
      *
      * @param  int $customer_id
      * @param  int $address_id
@@ -482,7 +525,14 @@ class CustomerRepository {
     public function set_default_address( int $customer_id, int $address_id ): void {
         global $wpdb;
         $table = $wpdb->prefix . 'tc_customer_addresses';
-        $wpdb->update( $table, [ 'is_default' => 0 ], [ 'customer_id' => $customer_id ] );
+        $type  = (string) $wpdb->get_var( $wpdb->prepare(
+            "SELECT type FROM {$table} WHERE id = %d AND customer_id = %d LIMIT 1",
+            $address_id, $customer_id
+        ) );
+        if ( $type === '' ) {
+            return; // Not this customer's address.
+        }
+        $wpdb->update( $table, [ 'is_default' => 0 ], [ 'customer_id' => $customer_id, 'type' => $type ] );
         $wpdb->update( $table, [ 'is_default' => 1 ], [ 'id' => $address_id, 'customer_id' => $customer_id ] );
     }
 }

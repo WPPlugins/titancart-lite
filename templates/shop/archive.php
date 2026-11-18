@@ -54,7 +54,7 @@ if ( empty( $sort_options ) ) {
 // Default sort from settings — the same map the server-side lists use (B120, 0.2.78).
 $default_sort_pair = \TitanCart\Storefront\StorefrontModule::default_sort();
 $default_sort      = $default_sort_pair[0] . '-' . $default_sort_pair[1];
-$grid_columns     = $_ss::int( 'appearance', 'columns_in_product_list', 4 );
+$grid_columns     = $_ss::int( 'appearance', 'columns_in_product_list', 4, 1, 6 ); // B136: feeds CSS repeat() — 0 collapsed the grid to one column.
 $pag_type         = $_ss::get( 'appearance', 'pagination_type', 'numbers' );
 
 // ── View mode settings (S520: one copy in titancart_view_mode_context(),

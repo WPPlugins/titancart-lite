@@ -88,6 +88,76 @@ final class ExportDownload {
 		header( 'X-Content-Type-Options: nosniff' );
 	}
 
+	/**
+	 * Issue a ticket for a FILE that already exists on disk (S565): the same
+	 * 15-minute, user-bound, admin-only download URL as a generated export, for
+	 * an archive another admin surface wrote under uploads/titancart/. Nothing
+	 * is copied; the GET streams the file from where it is.
+	 *
+	 * @param  string $abs_path Absolute path of the file to serve.
+	 * @param  string $filename Suggested file name for the browser.
+	 * @return array{ url: string, filename: string, rows: null, expires_in: int }
+	 */
+	public static function issue_file( string $abs_path, string $filename ): array {
+		$token = bin2hex( random_bytes( 16 ) );
+		set_transient( self::key( $token ), [
+			'source'   => 'file',
+			'path'     => $abs_path,
+			'filename' => sanitize_file_name( $filename ),
+			'user'     => get_current_user_id(),
+		], self::TTL );
+
+		$url = add_query_arg( '_wpnonce', wp_create_nonce( 'wp_rest' ), rest_url( self::ROUTE . $token ) );
+
+		return [
+			'url'        => $url,
+			'filename'   => sanitize_file_name( $filename ),
+			'rows'       => null,
+			'expires_in' => self::TTL,
+		];
+	}
+
+	/**
+	 * Stream the file a `source: 'file'` ticket names and exit. The path must
+	 * resolve inside uploads/titancart/ (realpath — no traversal, no symlink
+	 * out); anything else is a 404, never a disclosure of why.
+	 *
+	 * @return \WP_REST_Response Only when the file cannot be served.
+	 */
+	public static function stream_file( array $ticket ) {
+		$path = (string) ( $ticket['path'] ?? '' );
+		$real = $path !== '' ? realpath( $path ) : false;
+		$root = realpath( trailingslashit( wp_upload_dir()['basedir'] ) . 'titancart' );
+		if ( ! $real || ! $root || ! is_file( $real ) || strpos( $real, trailingslashit( $root ) ) !== 0 ) {
+			return new \WP_REST_Response( [ 'error' => 'This file is no longer available.' ], 404 );
+		}
+
+		$filename = (string) ( $ticket['filename'] ?? basename( $real ) );
+		$ext      = strtolower( pathinfo( $real, PATHINFO_EXTENSION ) );
+		$types    = [ 'zip' => 'application/zip', 'sql' => 'application/sql', 'csv' => 'text/csv; charset=UTF-8', 'json' => 'application/json' ];
+		$mime     = $types[ $ext ] ?? 'application/octet-stream';
+
+		while ( ob_get_level() > 0 ) {
+			ob_end_clean();
+		}
+		nocache_headers();
+		status_header( 200 );
+		header( 'Content-Type: ' . $mime );
+		header( 'Content-Length: ' . (string) filesize( $real ) );
+		header( 'Content-Disposition: attachment; filename="' . str_replace( [ '"', "\r", "\n" ], '', sanitize_file_name( $filename ) ) . '"' );
+		header( 'X-Content-Type-Options: nosniff' );
+
+		$fh = fopen( $real, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming a self-owned file to the response.
+		if ( $fh ) {
+			while ( ! feof( $fh ) ) {
+				echo fread( $fh, 1024 * 1024 ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped,WordPress.WP.AlternativeFunctions.file_system_operations_fread -- binary file body.
+				flush();
+			}
+			fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		}
+		exit;
+	}
+
 	private static function key( string $token ): string {
 		return 'tc_export_' . $token;
 	}

@@ -2265,7 +2265,7 @@ class StorefrontModule {
                 $total_spent   = 0.0;
                 if ( $customer ) {
                     $cid = (int) $customer['id'];
-                    $orders_per_page = SettingsService::int( 'appearance', 'orders_per_page', 10 );
+                    $orders_per_page = SettingsService::int( 'appearance', 'orders_per_page', 10, 1, 100 ); // B136: feeds LIMIT — 0 emptied the panel, a negative broke the query.
                     $raw_orders = $wpdb->get_results( $wpdb->prepare(
                         "SELECT o.id, o.order_number, o.status_id, o.total, o.created_at,
                                 ost.name AS status_label, os.color AS status_color, os.handle AS status_handle
@@ -3154,7 +3154,6 @@ JS;
             'checkoutOnlyFromCart' => SettingsService::bool( 'checkout', 'checkout_only_from_cart', false ),
             'showTaxOnCatalog'    => SettingsService::bool( 'appearance', 'show_tax_on_catalog', false ),
             'allowCompare'        => SettingsService::bool( 'general', 'catalog_allow_compare', true ),
-            'elementsPerPage'     => SettingsService::int( 'appearance', 'elements_per_page', 10 ),
             'weightSymbol'        => SettingsService::get( 'general', 'weight_symbol', 'lbs' ),
             'dimensionsUnit'      => SettingsService::get( 'general', 'dimensions_unit', 'in' ),
             'viewPerCategory'     => SettingsService::bool( 'appearance', 'view_selected_per_category', true ),

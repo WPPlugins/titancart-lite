@@ -72,6 +72,11 @@ class RestHardening {
         add_filter( 'authenticate', [ self::class, 'gate_login' ], 30, 1 );
         add_action( 'wp_login_failed', [ self::class, 'record_failed_login' ], 10, 2 );
         add_action( 'wp_login', [ self::class, 'clear_login_failures' ], 10, 2 );
+
+        // ── 3. Public write-in throttle (B135) ────────────────────────────────
+        // The counters live in the routes' permission callbacks
+        // (public_write_gate()); this only adds Retry-After to their 429s.
+        add_filter( 'rest_post_dispatch', [ self::class, 'retry_after_header' ], 10, 1 );
     }
 
     /* ══════════════════════════════════════════════════════════════════════════
@@ -271,5 +276,104 @@ class RestHardening {
         $hash = md5( $ip );
         delete_transient( self::LOCKOUT_PREFIX . $hash );
         delete_transient( self::LOCKOUT_ACTIVE_PREFIX . $hash );
+    }
+
+    /* ══════════════════════════════════════════════════════════════════════════
+     * 3) PUBLIC WRITE-IN THROTTLE (B135, S565)
+     * ══════════════════════════════════════════════════════════════════════════
+     * The storefront's guest write-in routes — account registration, newsletter
+     * sign-up, back-in-stock waitlist — are public by design and have no
+     * first-party caller that could carry a nonce. A per-IP ceiling is the one
+     * guard that applies to every store, with or without Bot Protection.
+     */
+
+    /** Transient key prefix for the per-IP, per-route counters. */
+    private const PUBLIC_WRITE_PREFIX = 'titancart_pw_';
+
+    /**
+     * Counters already incremented in THIS request. WordPress evaluates a
+     * route's permission callback twice per request — once to admit it and
+     * once more while building the Allow header (rest_send_allow_header) — so
+     * without this guard every admitted request counted double.
+     *
+     * @var array<string,true>
+     */
+    private static array $counted = [];
+
+    /**
+     * A `permission_callback` that admits at most $max requests per $window
+     * seconds from one client IP for the named route, then answers 429.
+     *
+     * Counts every schema-valid request (WordPress validates the declared args
+     * before the permission callback runs, so malformed bodies never count),
+     * once per request. The window slides: each admitted request re-arms the
+     * counter's TTL, so "N per window" means N since the window last went quiet.
+     * Filters, all keyed by $bucket: `titancart_security_public_write_max`,
+     * `titancart_security_public_write_window`, `titancart_security_public_write_throttle`.
+     * Administrators and an unknowable client IP are never throttled.
+     *
+     * @param  string $bucket  Route name used in the transient key and the filters.
+     * @param  int    $max     Requests admitted per window.
+     * @param  int    $window  Window in seconds.
+     * @return callable
+     */
+    public static function public_write_gate( string $bucket, int $max, int $window ): callable {
+        return static function ( $request ) use ( $bucket, $max, $window ) {
+            return self::check_public_write( $bucket, $max, $window );
+        };
+    }
+
+    /**
+     * The check behind public_write_gate(). Returns true, or a WP_Error carrying
+     * status 429 and `retry_after` (seconds) — surfaced as a Retry-After header
+     * by retry_after_header().
+     *
+     * @return true|\WP_Error
+     */
+    public static function check_public_write( string $bucket, int $max, int $window ) {
+        if ( ! (bool) apply_filters( 'titancart_security_public_write_throttle', true, $bucket ) ) {
+            return true;
+        }
+        if ( function_exists( 'current_user_can' ) && current_user_can( 'manage_options' ) ) {
+            return true;
+        }
+        $ip = self::client_ip();
+        if ( $ip === '' ) {
+            return true; // Can't identify the client → never block.
+        }
+        $max    = max( 1, (int) apply_filters( 'titancart_security_public_write_max', $max, $bucket ) );
+        $window = max( 60, (int) apply_filters( 'titancart_security_public_write_window', $window, $bucket ) );
+        $key    = self::PUBLIC_WRITE_PREFIX . sanitize_key( $bucket ) . '_' . md5( $ip );
+        if ( isset( self::$counted[ $key ] ) ) {
+            return true; // Second evaluation in the same request (Allow header) — already admitted and counted.
+        }
+        $count  = (int) get_transient( $key );
+        if ( $count >= $max ) {
+            return new \WP_Error(
+                'tc_rate_limited',
+                __( 'Too many requests from your network. Please try again later.', 'titancart-lite' ),
+                [ 'status' => 429, 'retry_after' => $window ]
+            );
+        }
+        set_transient( $key, $count + 1, $window );
+        self::$counted[ $key ] = true;
+        return true;
+    }
+
+    /**
+     * `rest_post_dispatch`: a 429 from check_public_write() gets a Retry-After
+     * header from its `retry_after` datum.
+     *
+     * @param  \WP_REST_Response|\WP_HTTP_Response $response
+     * @return \WP_REST_Response|\WP_HTTP_Response
+     */
+    public static function retry_after_header( $response ) {
+        if ( $response instanceof \WP_REST_Response && $response->get_status() === 429 ) {
+            $data = $response->get_data();
+            if ( is_array( $data ) && ( $data['code'] ?? '' ) === 'tc_rate_limited' && ! empty( $data['data']['retry_after'] ) ) {
+                $response->header( 'Retry-After', (string) (int) $data['data']['retry_after'] );
+            }
+        }
+        return $response;
     }
 }

@@ -145,7 +145,7 @@ class Assets {
                 // show the REAL product URL shape (Storefront → SEO → URL Patterns).
                 'seoProductPrefix' => \TitanCart\Services\SeoService::get_url_patterns()['product_prefix'] ?? 'product',
                 'extensions'     => $this->get_extension_statuses(),
-                'adminPerPage'   => SettingsService::int( 'appearance', 'admin_elements_per_page', 50 ),
+                'adminPerPage'   => SettingsService::int( 'appearance', 'admin_elements_per_page', 50, 1, 100 ), // B136: the list routes cap per_page at 100; a negative reached the Products list as "no LIMIT".
                 'dateFormat'     => SettingsService::get( 'appearance', 'date_format', 'mdy' ),
                 'timeFormat'     => SettingsService::get( 'appearance', 'time_format', '24' ),
                 'timezone'       => SettingsService::get( 'appearance', 'timezone', 'America/New_York' ),

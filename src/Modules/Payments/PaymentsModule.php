@@ -167,6 +167,15 @@ class PaymentsModule {
     public function process_payment_for_order( int $order_id, array $order_data, array $totals ): void {
         $payment_method_id = (int) ( $order_data['payment_method_id'] ?? 0 );
 
+        // Nothing to pay (B139, S565): the checkout's 0 sentinel means the
+        // final total is 0 and no gateway is involved — CheckoutManager walks
+        // the paid path itself at commit (step 14e). Looking the sentinel up as
+        // a payment-method row only wrote a "Payment method #0 not found" ERROR
+        // to System Logs for every legitimate free order.
+        if ( $payment_method_id <= 0 ) {
+            return;
+        }
+
         // Retrieve gateway slug + settings.
         $repo   = new PaymentMethodRepository();
         $method = $repo->get_by_id( $payment_method_id );

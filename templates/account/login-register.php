@@ -133,9 +133,23 @@ if ( $tc_lr_reg_ok ) {
     <div class="tc-auth-panel tc-auth-panel--login">
         <h2 class="tc-auth-panel__title"><?php esc_html_e( 'Sign In', 'titancart-lite' ); ?></h2>
 
-        <?php if ( ! empty( $_GET['tc_login_error'] ) ) : ?>
+        <?php
+        // B138 (S565): this form posts to wp-login.php; a failed login used to
+        // strand the visitor on WordPress's login screen. AccountsModule now
+        // bounces every failure back here with ?tc_login_error=<code>; the code
+        // is mapped to a fixed sentence — never echoed.
+        if ( ! empty( $_GET['tc_login_error'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $_tc_login_code = sanitize_key( wp_unslash( (string) $_GET['tc_login_error'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            if ( $_tc_login_code === 'tc_recaptcha_failed' ) {
+                $_tc_login_msg = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
+            } elseif ( in_array( $_tc_login_code, [ 'tc_login_locked', 'tc_ip_blocked' ], true ) ) {
+                $_tc_login_msg = __( 'Too many failed attempts. Please wait a few minutes and try again.', 'titancart-lite' );
+            } else {
+                $_tc_login_msg = __( 'Incorrect email or password.', 'titancart-lite' );
+            }
+        ?>
             <div class="tc-notice tc-notice--error">
-                <?php esc_html_e( 'Incorrect email or password.', 'titancart-lite' ); ?>
+                <?php echo esc_html( $_tc_login_msg ); ?>
             </div>
         <?php endif; ?>
 
@@ -144,7 +158,7 @@ if ( $tc_lr_reg_ok ) {
                 <label for="tc-login-email"><?php esc_html_e( 'Email Address', 'titancart-lite' ); ?></label>
                 <input id="tc-login-email"
                        type="email"
-                       name="log"
+                       name="log" required
                        autocomplete="username email"
                        class="tc-input"
                        required />
@@ -154,7 +168,7 @@ if ( $tc_lr_reg_ok ) {
                 <label for="tc-login-password"><?php esc_html_e( 'Password', 'titancart-lite' ); ?></label>
                 <input id="tc-login-password"
                        type="password"
-                       name="pwd"
+                       name="pwd" required
                        autocomplete="current-password"
                        class="tc-input"
                        required />
@@ -170,6 +184,15 @@ if ( $tc_lr_reg_ok ) {
             <input type="hidden" name="redirect_to" value="<?php echo esc_attr( $redirect_url ); ?>" />
             <?php wp_nonce_field( 'log-in' ); ?>
             <input type="hidden" name="tc_rc_login" value="1" />
+            <?php
+            // B138: where a failed login comes back to — this page, minus any earlier
+            // error flag. Built from the request itself (host + path), not home_url():
+            // REQUEST_URI already carries a subdirectory install's path. Validated
+            // against this site again when the bounce reads it (wp_validate_redirect).
+            $_tc_rc_host   = isset( $_SERVER['HTTP_HOST'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['HTTP_HOST'] ) ) : wp_parse_url( home_url(), PHP_URL_HOST );
+            $_tc_rc_return = set_url_scheme( 'http://' . $_tc_rc_host . remove_query_arg( 'tc_login_error' ) );
+            ?>
+            <input type="hidden" name="tc_rc_return" value="<?php echo esc_url( $_tc_rc_return ); ?>" />
             <?php do_action( 'titancart_recaptcha_field', 'login' ); ?>
 
             <button type="submit" class="tc-btn tc-btn--primary tc-btn--full">

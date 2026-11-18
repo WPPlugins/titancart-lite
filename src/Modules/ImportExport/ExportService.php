@@ -275,7 +275,44 @@ class ExportService {
 			}
 		}
 
+		// B134 (S565): demo-store packages (`demos/<preset>.zip` beside the
+		// unzipped `demos/<preset>/` folder it was built from) were never swept
+		// and the folder grew for ever. Seven days — long enough to collect the
+		// ZIP; a package is re-exported in seconds when it is wanted again.
+		$demo_cutoff = time() - 7 * DAY_IN_SECONDS;
+		foreach ( glob( $dir['path'] . '/demos/*.zip' ) ?: [] as $zip ) {
+			if ( filemtime( $zip ) >= $demo_cutoff ) {
+				continue;
+			}
+			wp_delete_file( $zip );
+			$deleted++;
+			$folder = substr( $zip, 0, -4 );
+			if ( is_dir( $folder ) && ! is_link( $folder ) ) {
+				$this->deleteTree( $folder );
+			}
+		}
+
 		return $deleted;
+	}
+
+	/**
+	 * Remove a directory and everything under it (B134). Only ever pointed at
+	 * a folder inside the exports directory.
+	 */
+	private function deleteTree( string $dir ): void {
+		$items = scandir( $dir );
+		foreach ( is_array( $items ) ? $items : [] as $item ) {
+			if ( $item === '.' || $item === '..' ) {
+				continue;
+			}
+			$path = $dir . DIRECTORY_SEPARATOR . $item;
+			if ( is_dir( $path ) && ! is_link( $path ) ) {
+				$this->deleteTree( $path );
+			} else {
+				wp_delete_file( $path );
+			}
+		}
+		rmdir( $dir ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- self-owned export folder.
 	}
 
 	// ──────────────────────────────────────────────────────────────────────────
@@ -733,7 +770,11 @@ class ExportService {
 			if ( $need_country || $need_company ) {
 				$addr = $wpdb->get_row(
 					$wpdb->prepare(
-						"SELECT country, company FROM {$p}customer_addresses WHERE customer_id = %d AND is_default = 1 LIMIT 1",
+						// B132 (S565): the BILLING row — Company / Country are billing
+						// semantics and the importer writes billing rows; is_default
+						// is per type, so say which. Oldest billing row when none is
+						// flagged; a shipping-only account falls back to that row.
+						"SELECT country, company FROM {$p}customer_addresses WHERE customer_id = %d ORDER BY ( type = 'billing' ) DESC, is_default DESC, id ASC LIMIT 1",
 						$r->id
 					)
 				);

@@ -442,9 +442,11 @@ JS;
 	 * @return \WP_User|\WP_Error|null
 	 */
 	public static function authenticate_gate( $user ) {
-		// Out of scope: only the storefront login form sets this marker.
-		// Marker read only (boolean presence, never stored); the login POST it
-		// rides on is nonce-checked by the storefront form handler upstream.
+		// Out of scope: only the account shortcode's Sign In form sets this
+		// marker (templates/account/login-register.php, which posts to
+		// wp-login.php). Marker read only (boolean presence, never stored).
+		// wp-login.php verifies no nonce on a login POST; the credentials
+		// themselves are the proof, as for any WordPress login (B138, S565).
 		if ( empty( $_POST['tc_rc_login'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			return $user;
 		}

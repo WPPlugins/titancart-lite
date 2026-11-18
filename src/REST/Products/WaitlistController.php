@@ -80,7 +80,12 @@ class WaitlistController {
             [
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => [ $this, 'public_subscribe' ],
-                'permission_callback' => '__return_true', // Public by design: guest write-in (waitlist) — insert-only, validated/sanitized, reCAPTCHA-gated when configured.
+                // Public by design: guest write-in (waitlist) — insert-only,
+                // validated / sanitized, one row per (product, e-mail). NO bot
+                // check: the "Notify me" box is a bare input, not a form, and
+                // Bot Protection has no widget there (B135, S565 — a `subscribe`
+                // surface is a roadmap item). Throttled per IP instead.
+                'permission_callback' => \TitanCart\Core\RestHardening::public_write_gate( 'waitlist', 10, HOUR_IN_SECONDS ),
             ],
         ] );
     }

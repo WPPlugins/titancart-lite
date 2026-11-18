@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 86;
+    public const MIGRATION_LATEST = 87;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3947,7 +3947,32 @@ JS;
                     titancart_log( '[TitanCart] Migration 86: company column ready, ' . (int) $copied . ' registration value(s) copied from user meta (B117).' );
                 }
                 update_option( 'titancart_migration_version', 86, false );
-                // ⚠️ Adding Migration 87+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 87 (0.2.79, S565): B137 — Appearance "Products per
+            // page" (1..48) and "Number of columns in the product list" (1..6)
+            // now declare a range the settings validator enforces on Save, and
+            // the admin form PUTs the whole section — so a stored out-of-range
+            // or fractional value (0, 100, 24.7: Save accepted anything) would
+            // block saving every Appearance field until fixed by hand. Clamp and
+            // round the stored values once; the storefront already read them
+            // clamped (B121), so nothing a shopper sees changes. Idempotent.
+            if ( $migration_version < 87 ) {
+                global $wpdb;
+                $tc_settings = $wpdb->prefix . 'tc_settings';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_settings ) ) ) {
+                    foreach ( [ 'products_per_page' => [ 1, 48 ], 'columns_in_product_list' => [ 1, 6 ] ] as $key => $range ) {
+                        $wpdb->query( $wpdb->prepare(
+                            "UPDATE {$tc_settings}
+                                SET `value` = LEAST( %d, GREATEST( %d, ROUND( CAST( `value` AS DECIMAL(10,2) ) ) ) )
+                              WHERE section = 'appearance' AND `key` = %s",
+                            $range[1], $range[0], $key
+                        ) );
+                    }
+                    titancart_log( '[TitanCart] Migration 87: Appearance per-page / columns values clamped to their ranges (B137).' );
+                }
+                update_option( 'titancart_migration_version', 87, false );
+                // ⚠️ Adding Migration 88+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

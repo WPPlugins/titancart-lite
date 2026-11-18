@@ -274,12 +274,16 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                   <span id="tc-totals-subtotal"><?php echo esc_html( $currency . number_format( (float) ( $totals['subtotal'] ?? 0 ), 2 ) ); ?></span>
                 </div>
 
-                <?php if ( ( $totals['coupon_discount'] ?? 0 ) > 0 ) : ?>
-                  <div class="tc-cartpage__summary-row tc-cartpage__summary-row--discount">
-                    <span>Discount <?php if ( $cart['coupon_code'] ?? '' ) echo '<small>(' . esc_html( $cart['coupon_code'] ) . ')</small>'; ?></span>
-                    <span class="tc-cartpage__discount" id="tc-totals-discount">−<?php echo esc_html( $currency . number_format( (float) $totals['coupon_discount'], 2 ) ); ?></span>
+                <?php
+                // S565: always in the markup, hidden until a discount exists — the
+                // promo-code apply redraws these cells without a reload, and a row
+                // that was never rendered could not appear.
+                $_tc_disc = (float) ( $totals['coupon_discount'] ?? 0 );
+                ?>
+                  <div class="tc-cartpage__summary-row tc-cartpage__summary-row--discount" id="tc-totals-discount-row"<?php echo $_tc_disc > 0 ? '' : ' hidden'; ?>>
+                    <span>Discount <small id="tc-totals-discount-code"><?php if ( $_tc_disc > 0 && ( $cart['coupon_code'] ?? '' ) ) echo '(' . esc_html( $cart['coupon_code'] ) . ')'; ?></small></span>
+                    <span class="tc-cartpage__discount" id="tc-totals-discount"><?php if ( $_tc_disc > 0 ) echo '−' . esc_html( $currency . number_format( $_tc_disc, 2 ) ); ?></span>
                   </div>
-                <?php endif; ?>
 
                 <?php if ( ( $totals['exchange_credit'] ?? 0 ) > 0 ) : ?>
                   <div class="tc-cartpage__summary-row tc-cartpage__summary-row--discount">

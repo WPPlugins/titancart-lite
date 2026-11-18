@@ -343,6 +343,13 @@
    PAYMENT METHOD CARDS
    ═══════════════════════════════════════════════════════════════════════════ */
 
+/* B139 (S565): checkout.js hides the gateway options with the hidden attribute
+   while the live total is 0 — the !important flex below would otherwise win. */
+#tc-checkout .tc-payment-methods[hidden],
+#tc-checkout .tc-payment-fields[hidden],
+#tc-checkout .tc-checkout__no-payment-wrap[hidden] {
+    display: none !important;
+}
 #tc-checkout .tc-payment-methods {
     display: flex !important;
     flex-direction: column !important;

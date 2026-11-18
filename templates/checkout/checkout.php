@@ -50,6 +50,22 @@ $tc_pm_totals      = is_array( $totals ?? null ) ? $totals : [];
 $tc_pm_total_known = array_key_exists( 'total', $tc_pm_totals );
 $tc_payments_unavailable = empty( $payment_methods )
     && ( ! $tc_pm_total_known || (float) $tc_pm_totals['total'] > 0 );
+// Nothing to pay on a store that HAS gateways (B139, S565): a free product, a
+// 100 % coupon or a basket covered by a gift card / reward points used to show
+// the gateway radios anyway — a picked card sent a $0 charge to the gateway,
+// a blank radio reached the server's free-order path. When the store allows a
+// gateway-free $0 order ($tc_pm_zero_ok) the template renders BOTH the radios
+// and a "No payment required" block and checkout.js keeps whichever matches the
+// live total in play (the cart total here carries no shipping or tax yet — a
+// basket that looks free can grow a balance once a rate or an address lands).
+// The filter lets an extension that must still collect a card on a $0 order (a
+// free-trial or preorder subscription vaulting the card for its first charge)
+// keep the radios; its default is core's own cart-level question from KI-79 —
+// "does this cart need a gateway that can vault a token?" — which Subscriptions
+// already answers for a cart holding a subscription and nobody answers for a
+// plain free basket.
+$tc_pm_zero_ok        = ! apply_filters( 'titancart_checkout_zero_total_collects_payment', (bool) apply_filters( 'titancart_cart_requires_payment_token', false, $cart ), $cart );
+$tc_pm_nothing_to_pay = $tc_pm_zero_ok && $tc_pm_total_known && (float) $tc_pm_totals['total'] <= 0; // narrowed below once $needs_shipping is known
 $shipping_methods = $data['shipping_methods'] ?? [];
 $saved            = $data['saved_address']   ?? [];
 $is_logged_in     = $data['is_logged_in']    ?? false;
@@ -80,6 +96,10 @@ $tc_js_slots      = [
 // lives in CheckoutManager::place_order regardless of UI state — this
 // flag is purely UI; missing it (default true) preserves prior behavior.
 $needs_shipping     = isset( $data['needs_shipping'] ) ? (bool) $data['needs_shipping'] : true;
+// B139: at render, only a basket that needs no shipping is known to stay at 0 —
+// a physical one starts with the radios and checkout.js swaps them out if the
+// chosen rate leaves nothing to pay.
+$tc_pm_nothing_to_pay = $tc_pm_nothing_to_pay && ! $needs_shipping;
 
 // Checkout address settings.
 $ship_to_bill_only  = ! empty( $ck_settings['ship_to_billing_only'] );
@@ -280,8 +300,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <div class="tc-field tc-field--checkbox">
                     <label class="tc-checkbox-label">
                         <input type="checkbox" id="ship_to_different_address"
-                               name="ship_to_different_address" value="1" class="tc-checkbox"
-                               <?php checked( ! $same_as_bill_def && ! empty( $saved['use_different_shipping'] ) ); ?> />
+                               name="ship_to_different_address" value="1" class="tc-checkbox" /><?php // B132 (S565): unchecked by default — the `use_different_shipping` key this used to read was set nowhere. ?>
                         <?php esc_html_e( 'Ship to a different address?', 'titancart-lite' ); ?>
                     </label>
                 </div>
@@ -394,7 +413,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <?php endif; ?>
 
                 <?php if ( ! empty( $payment_methods ) ) : ?>
-                    <div class="tc-payment-methods">
+                    <div class="tc-payment-methods" id="tc-payment-methods"<?php echo $tc_pm_nothing_to_pay ? ' hidden' : ''; ?>>
                         <?php foreach ( $payment_methods as $pm ) :
                             $pm_name = $pm['label'] ?? $pm['name'] ?? $pm['gateway'] ?? '';
                             $pm_proc = $pm['gateway'] ?? $pm['processor'] ?? '';
@@ -463,6 +482,20 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
 
 
                     </div>
+
+                    <?php if ( $tc_pm_zero_ok ) : ?>
+                        <?php
+                        // B139: the gateway-free $0 branch, shown while the live total is
+                        // 0 (checkout.js syncZeroTotal). The sentinel input carries its
+                        // name only then — a nameless input is never sent.
+                        ?>
+                        <div class="tc-checkout__no-payment-wrap" id="tc-no-payment"<?php echo $tc_pm_nothing_to_pay ? '' : ' hidden'; ?>>
+                            <p class="tc-checkout__no-payment">
+                                <?php esc_html_e( 'No payment required for this order.', 'titancart-lite' ); ?>
+                            </p>
+                            <input type="hidden" name="<?php echo $tc_pm_nothing_to_pay ? 'payment_method_id' : ''; ?>" data-tc-zero-name="payment_method_id" value="0" />
+                        </div>
+                    <?php endif; ?>
 
                 <?php else : ?>
                     <?php if ( $tc_payments_unavailable ) : ?>

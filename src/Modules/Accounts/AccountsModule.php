@@ -35,6 +35,11 @@ class AccountsModule {
         add_action( 'wp_login',          [ $instance, 'on_wp_login' ],      10, 2 );
         add_action( 'delete_user',       [ $instance, 'on_user_deleted' ],  10, 1 );
 
+        // B138 (S565): the shortcode's login form posts to wp-login.php; send a
+        // failure back to the page it came from instead of WordPress's screen.
+        // Priority 99 — both lockout counters (priority 10) record it first.
+        add_action( 'wp_login_failed',   [ $instance, 'bounce_storefront_login' ], 99, 2 );
+
         // tc_account_page query var (the /my-account/ rewrite rules live in
         // StorefrontModule::register_extra_rewrite_rules — B92-3, S555).
         add_filter( 'query_vars',        [ $instance, 'add_query_vars' ] );
@@ -201,6 +206,35 @@ class AccountsModule {
             'created_at' => current_time( 'mysql' ),
             'updated_at' => current_time( 'mysql' ),
         ] );
+    }
+
+    /**
+     * B138 (S565): a failed login POSTed by the account shortcode's Sign In form
+     * goes back to the page that hosts it, not to wp-login.php's screen.
+     *
+     * The form posts to wp_login_url() so WordPress's own sign-on (cookies,
+     * `wp_login`, 2FA plugins) stays in charge; WordPress honours `redirect_to`
+     * only on SUCCESS and re-renders wp-login.php on failure. `wp_login_failed`
+     * fires inside wp_signon() before that render, so a redirect here wins.
+     * Scoped by the `tc_rc_login` marker the form carries; `tc_rc_return` is the
+     * hosting page, validated against this site. Only the error CODE travels in
+     * the URL — the template maps it to a fixed sentence. WordPress does not
+     * fire `wp_login_failed` for an EMPTY username or password, so the form's
+     * inputs carry `required` — a blank submit never leaves the page.
+     *
+     * @param string              $username
+     * @param \WP_Error|null|mixed $error
+     */
+    public function bounce_storefront_login( $username, $error = null ): void {
+        if ( empty( $_POST['tc_rc_login'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- wp-login.php has no login nonce; marker presence only.
+            return;
+        }
+        $requested = isset( $_POST['tc_rc_return'] ) ? esc_url_raw( wp_unslash( (string) $_POST['tc_rc_return'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        $back      = wp_validate_redirect( $requested, home_url( '/my-account/' ) );
+        $code      = ( $error instanceof \WP_Error && $error->get_error_code() !== '' ) ? (string) $error->get_error_code() : 'invalid';
+        $back      = add_query_arg( 'tc_login_error', rawurlencode( sanitize_key( $code ) ), remove_query_arg( 'tc_login_error', $back ) );
+        wp_safe_redirect( $back );
+        exit;
     }
 
     /**
