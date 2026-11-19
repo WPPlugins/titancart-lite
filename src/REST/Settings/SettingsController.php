@@ -289,7 +289,7 @@ class SettingsController extends WP_REST_Controller {
      * @param  array  $valid_keys  key => schema field.
      * @return string
      */
-    private static function validate_body( string $section, array $body, array $valid_keys ): string {
+    public static function validate_body( string $section, array $body, array $valid_keys ): string { // B144 (S566): public — ExtensionsController runs the same check on the extension cards
         $numbers = [];
 
         foreach ( $body as $key => $value ) {

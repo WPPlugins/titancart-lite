@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.79
+Stable tag: 0.2.80
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,19 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.80 =
+* Fixed: a page built with the [titancart_account] shortcode now shows the same styled Sign In / Sign Up cards and account sections as /my-account/ — the sign-in form and the orders, addresses and profile pages on such a page rendered unstyled. The [titancart_my_orders] list wears the same styles.
+* Fixed: after signing in from a "Log in" link (checkout, reviews, wishlist, orders) the customer returns to the page they came from; they landed on the account dashboard.
+* Fixed: a Loyalty Rewards referral link now pre-fills the referral code on the My Account sign-up form — referrals made through that form were not credited.
+* New: My Account → Orders pages through the whole order history; it stopped at the "Orders per page" count.
+* Changed: My Account — the orders, order detail, returns, wishlist, addresses and reward points sections and the dashboard's Recent Orders sit in a white bordered panel, matching the extension sections.
+* Fixed: extension settings cards refuse an out-of-range value on Save — Access Restriction attempts, window and block duration need at least 1, Reviews per page 1–50, Emails per batch 1–200, Return period at least 1. A stored out-of-range value is corrected once on update (the Access Restriction card could show a 0 that the lockout already treated as 1).
+* Fixed: Returns — a return period saved as 0 removed "Request Return" from every order without a message; the period is never shorter than one day.
+* New: Wishlist → "Maximum items per wish list" is enforced (0 = unlimited); the setting had no effect.
+* Changed: "Product Code" replaces "SKU" in the remaining admin labels and hints.
+* Removed: templates/account/login-register.php, orders.php, addresses.php and profile.php — the account shortcode renders account/dashboard.php like the /my-account/ page. A theme override of those four files is no longer loaded.
+* Internal: unused address-book code removed; the newsletter subscribe route no longer queries the database directly.
 
 = 0.2.79 =
 * Fixed: an order with nothing to pay — a free product, a 100% coupon, or a basket fully covered by a gift card or reward points — now completes like a paid one: it moves to Processing, the customer gets the Order Confirmation and any download links, the admin gets the New Order notice, and extensions issue what they sell (licence keys and the like). Such orders used to stay Pending with no e-mail and were cancelled as unpaid a day later. On a store with payment methods the checkout now shows "No payment required for this order." instead of the payment options when the total is zero.

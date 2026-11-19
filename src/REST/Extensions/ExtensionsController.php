@@ -341,8 +341,18 @@ class ExtensionsController extends WP_REST_Controller {
             }
         }
 
+        // B144 (S566): the same opt-in range check the core Settings validator
+        // runs (min / max / integer declared on a number field) — BEFORE any
+        // write, so a refused save leaves the card untouched. Until 0.2.80 every
+        // card integer was stored raw ((string) floatval), so the Access
+        // Restriction card could display a 0 that Plugin.php read as 1.
+        $invalid = \TitanCart\REST\Settings\SettingsController::validate_body( $section, (array) $body, $valid_keys );
+        if ( $invalid !== '' ) {
+            return new WP_REST_Response( [ 'code' => 'invalid_value', 'message' => $invalid ], 400 );
+        }
+
         $updated = 0;
-        foreach ( $body as $key => $value ) {
+        foreach ( (array) $body as $key => $value ) {
             $key = sanitize_key( $key );
             if ( ! isset( $valid_keys[ $key ] ) ) {
                 continue;
@@ -367,6 +377,8 @@ class ExtensionsController extends WP_REST_Controller {
             $updated++;
         }
 
+        \TitanCart\Services\SettingsService::flush( $section ); // B144 (S566): the per-request cache may already hold this section
+
         return new WP_REST_Response( [ 'success' => true, 'updated' => $updated ] );
     }
 
@@ -378,7 +390,9 @@ class ExtensionsController extends WP_REST_Controller {
             case 'checkbox':
                 return ( $value === true || $value === '1' || $value === 1 ) ? '1' : '0';
             case 'number':
-                return (string) floatval( $value );
+                // B144 (S566): a field declared `integer` stores a whole number
+                // (the validator has already refused a fraction).
+                return ! empty( $field['integer'] ) ? (string) (int) round( floatval( $value ) ) : (string) floatval( $value );
             case 'select':
                 $options = $field['options'] ?? [];
                 $allowed = array_column( $options, 'value' );
@@ -455,7 +469,7 @@ class ExtensionsController extends WP_REST_Controller {
                     'title'  => 'General',
                     'fields' => [
                         [ 'key' => 'reviews_enabled',          'label' => 'Enable product reviews',                   'type' => 'checkbox', 'default' => '1', 'hint' => 'Off hides the Reviews tab and the review form on the product page. Existing reviews and the moderation queue are kept.' ],
-                        [ 'key' => 'reviews_per_page',         'label' => 'Reviews per page',                         'type' => 'number',   'default' => '10', 'hint' => 'How many reviews the product page shows (1–50).' ],
+                        [ 'key' => 'reviews_per_page',         'label' => 'Reviews per page',                         'type' => 'number',   'default' => '10', 'min' => 1, 'max' => 50, 'integer' => true, 'hint' => 'How many reviews the product page shows (1–50).' ],
                         [ 'key' => 'reviews_allow_guest',      'label' => 'Allow guest reviews',                      'type' => 'checkbox', 'default' => '1', 'hint' => 'Signed-out visitors can post a review after giving their name; e-mail is optional and shown only to you. Off: the form asks them to log in. Ignored while "Only buyers can review" is on.' ],
                         [ 'key' => 'reviews_auto_approve',     'label' => 'Auto-approve new reviews',                 'type' => 'checkbox', 'default' => '0', 'hint' => 'When off, reviews go to a moderation queue.' ],
                         [ 'key' => 'reviews_ip_check',         'label' => 'Check for duplicate IP addresses',         'type' => 'checkbox', 'default' => '0', 'hint' => 'Guest reviews only: one review per product per IP address. Signed-in customers are always limited to one review per product.' ],

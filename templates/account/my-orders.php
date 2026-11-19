@@ -16,6 +16,8 @@ defined( 'ABSPATH' ) || exit;
 
 $base_url = get_permalink() ?: home_url( add_query_arg( [] ) );
 ?>
+<div id="tc-account" class="tc-account"><!-- B148 (S566): the [titancart_my_orders] list wears the /my-account/ styles (account.css is enqueued for this shortcode too) -->
+<div class="tc-account__layout tc-account__layout--single">
 <div class="tc-my-orders">
 
     <?php if ( empty( $orders ) ) : ?>
@@ -72,21 +74,30 @@ $base_url = get_permalink() ?: home_url( add_query_arg( [] ) );
 
         <?php if ( $pages > 1 ) : ?>
         <nav class="tc-pagination" aria-label="<?php esc_attr_e( 'Order history pages', 'titancart-lite' ); ?>">
-            <?php for ( $p = 1; $p <= $pages; $p++ ) :
-                $page_url = add_query_arg( 'tc_page', $p, $base_url );
-            ?>
-                <?php if ( $p === $current_page ) : ?>
-                    <span class="tc-page-current" aria-current="page"><?php echo (int) $p; ?></span>
+            <?php // B148 (S566): windowed (first, last, current ±2) and on the shared .tc-pagination__item styles — .tc-page-link had none. ?>
+            <?php if ( $current_page > 1 ) : ?>
+                <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $current_page - 1, $base_url ) ); ?>" aria-label="<?php esc_attr_e( 'Previous page', 'titancart-lite' ); ?>"><i class="bi bi-chevron-left"></i></a>
+            <?php endif; ?>
+            <?php foreach ( titancart_pager_window( (int) $current_page, (int) $pages ) as $p ) : ?>
+                <?php if ( $p === 'gap' ) : ?>
+                    <span class="tc-pagination__gap" aria-hidden="true">&hellip;</span>
+                <?php elseif ( $p === (int) $current_page ) : ?>
+                    <span class="tc-pagination__item tc-pagination__item--active" aria-current="page"><?php echo (int) $p; ?></span>
                 <?php else : ?>
-                    <a class="tc-page-link" href="<?php echo esc_url( $page_url ); ?>"><?php echo (int) $p; ?></a>
+                    <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $p, $base_url ) ); ?>"><?php echo (int) $p; ?></a>
                 <?php endif; ?>
-            <?php endfor; ?>
+            <?php endforeach; ?>
+            <?php if ( $current_page < $pages ) : ?>
+                <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $current_page + 1, $base_url ) ); ?>" aria-label="<?php esc_attr_e( 'Next page', 'titancart-lite' ); ?>"><i class="bi bi-chevron-right"></i></a>
+            <?php endif; ?>
         </nav>
         <?php endif; ?>
 
     <?php endif; ?>
 
 </div><!-- .tc-my-orders -->
+</div><!-- .tc-account__layout--single -->
+</div><!-- #tc-account -->
 
 <?php
 // WP.org R2: inline CSS is built as a PHP string (no output buffering, no

@@ -7424,7 +7424,7 @@
                                     pgModalTab === 'existing' && h('div', null,
                                         h('div', { style:{ marginBottom:S.md } },
                                             h('input', { type:'text', value:pgSearch, onChange:function(e){ pgSearchProducts(e.target.value); },
-                                                placeholder:'Search products by name or SKU\u2026', style:Object.assign({}, fs, { fontSize:13 }) })
+                                                placeholder:'Search products by name or Product Code\u2026', style:Object.assign({}, fs, { fontSize:13 }) })
                                         ),
                                         pgError && h('div', { style:{ fontSize:12, color:TC.error, marginBottom:S.md } }, pgError),
                                         !pgFeatLoad && pgFeatures.length === 0 && h('div', { style:{ fontSize:11, color:TC.amber, marginBottom:S.md, lineHeight:1.5 } },
@@ -9601,8 +9601,8 @@
         };
         var PURPOSE_OPTIONS = [
             { v:'filter',           l:'Storefront filters',   desc:'Appears in category page filters so customers can search by this attribute.' },
-            { v:'variation_split',  l:'Variations (separate products)', desc:'Each combination (e.g. Red / Large) becomes its own product with a unique SKU, price, and stock.' },
-            { v:'variation_shared', l:'Variations (shared product)',    desc:'One product with selectable options (e.g. pick Color, pick Size) that share the same SKU.' },
+            { v:'variation_split',  l:'Variations (separate products)', desc:'Each combination (e.g. Red / Large) becomes its own product with a unique Product Code, price, and stock.' },
+            { v:'variation_shared', l:'Variations (shared product)',    desc:'One product with selectable options (e.g. pick Color, pick Size) that share the same Product Code.' },
             { v:'brand',            l:'Brand / Manufacturer',  desc:'Shown as the product brand on cards and product pages. Each choice gets its own brand page (logo, description, SEO name, page title, meta description, website) under /brands/, and the brand name links to it. Edit a choice’s page on the Choices tab.' },
             { v:'info',             l:'Additional specs',      desc:'Shown in the product specifications table.' },
         ];
@@ -16592,7 +16592,7 @@
                 h(SectionHead, { id:'import', title:'Import & sync', ctx:edCtx }),
                 open.import && h('div', null,
                     h('p', { style:{ fontSize:13, color:mutedColor, margin:'0 0 12px' } },
-                        'Import your entire Printful catalog into TitanCart, or run it again any time to re-sync. Each Printful product becomes one storefront listing with its size/color options, and every variant keeps its own SKU for fulfillment. Re-running is safe and idempotent: new products are added, existing ones have their price, name, availability and images reconciled in place, and variants Printful no longer lists are marked out of stock.'),
+                        'Import your entire Printful catalog into TitanCart, or run it again any time to re-sync. Each Printful product becomes one storefront listing with its size/color options, and every variant keeps its own Product Code for fulfillment. Re-running is safe and idempotent: new products are added, existing ones have their price, name, availability and images reconciled in place, and variants Printful no longer lists are marked out of stock.'),
                     h('div', { style:{ display:'flex', gap:S.sm, alignItems:'center', flexWrap:'wrap' } },
                         h(Btn, { variant:'primary', onClick:doImport, disabled:importing, mutedColor:mutedColor, borderColor:borderColor },
                             importing ? 'Importing…' : 'Import & sync'),
@@ -17716,7 +17716,7 @@
                         textRow('m_default_brand', 'Default brand', 'Used as the brand for products that have no brand set. Required by Google for most categories.', 'Your brand'),
                         selectRow('m_default_condition', 'Condition', 'Item condition reported to the channel.', CONDITIONS),
                         textRow('m_default_google_category', 'Google product category', 'Optional Google product category ID or full path applied to every item.', 'e.g. 166 or Apparel & Accessories > …'),
-                        checkRow('m_use_sku_as_mpn', 'Use product code as MPN', 'Map each product code (SKU) to the channel MPN field.', 'Product code → MPN', 'Do not send MPN')
+                        checkRow('m_use_sku_as_mpn', 'Use product code as MPN', 'Map each Product Code to the channel MPN field.', 'Product code → MPN', 'Do not send MPN')
                     ),
 
                     /* SECTION: Output & history (edit only) */
@@ -17878,7 +17878,7 @@
                                 CONDITIONS.map(function(o){ return h('option', { key:o[0], value:o[0] }, o[1]); }))
                         ),
                         textRow('default_google_category', 'Google product category', 'Optional default Google product category ID or path.', 'e.g. 166'),
-                        h(FR, { label:'Use product code as MPN', note:'Map each product code (SKU) to the channel MPN field by default.', ctx:edCtx },
+                        h(FR, { label:'Use product code as MPN', note:'Map each Product Code to the channel MPN field by default.', ctx:edCtx },
                             h('label', { style:{ display:'inline-flex', alignItems:'center', gap:S.sm, fontSize:14, cursor:'pointer', paddingTop:6 } },
                                 h('input', { type:'checkbox', checked:!!(form && form.use_sku_as_mpn), onChange:function(e){ set('use_sku_as_mpn', e.target.checked); },
                                     style:{ accentColor:TC.accent, cursor:'pointer', width:16, height:16 } }),
@@ -27676,6 +27676,12 @@
             return h('input', { type:inputType, value:val,
                 autoComplete: field.type === 'password' ? 'new-password' : undefined,
                 placeholder: field.type === 'password' ? 'Leave blank to keep current' : undefined,
+                /* B144 (S566): a card number field may declare min / max / integer;
+                   the server refuses an out-of-range save by name (same validator
+                   as the core Settings pages) — these just make the spinner agree. */
+                min:  (field.type === 'number' && field.min != null) ? field.min : undefined,
+                max:  (field.type === 'number' && field.max != null) ? field.max : undefined,
+                step: (field.type === 'number' && field.integer) ? 1 : undefined,
                 onChange:function(e){ onChange(field.key, e.target.value); },
                 style:Object.assign({}, fs, { maxWidth:field.type==='number'?180:'none' }) });
         }
@@ -28066,7 +28072,7 @@
                         h('br'),
                         '• Categories are imported first, then products are linked to them automatically.',
                         h('br'),
-                        '• Products are matched by Product Code (SKU) — duplicates are skipped.',
+                        '• Products are matched by Product Code — duplicates are skipped.',
                         h('br'),
                         '• Orders are matched by order number — existing orders won\'t be duplicated.',
                         h('br'),

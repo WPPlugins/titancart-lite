@@ -20,158 +20,32 @@ $section = $section ?? 'dashboard';
 $is_shortcode = $is_shortcode ?? false; // B92-1b (S555): [titancart_account] host page prints its own header/footer.
 $symbol  = \TitanCart\Services\CurrencyService::primary_symbol();
 
-// ── Login POST handler ──────────────────────────────────────────────────
-$tc_login_ok = ! empty( $_POST['tc_login_nonce'] ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_login_nonce'] ) ), 'tc_login' ); // WP.org R1 🅱2: sanitize nonce input.
-if ( $tc_login_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'login' ) ) {
-    $login_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
-    $tc_login_ok = false;
+// B148 (S566): the login / register POST handlers live in
+// AccountsModule::process_auth_post() so a shortcode host page can run them at
+// template_redirect — before the theme sends output. The route reaches this
+// line before get_header(), so it simply calls the same method. Memoised.
+$_auth            = \TitanCart\Modules\Accounts\AccountsModule::process_auth_post( $base );
+$login_error      = $_auth['login_error'];
+$register_error   = $_auth['register_error'];
+$register_success = $_auth['register_success'];
+$tc_login_target  = $_auth['login_target'];
+
+// B148 (S566): referral code (S277 / KI-13). The Loyalty Rewards share link lands
+// here as ?ref=<code>; the field shows when a code is in hand or the store runs an
+// active referral rule. AccountManager::register() reads it from the submitted
+// field only — without the field a shared link never attributed on this form.
+$_ref_prefill = '';
+if ( isset( $_POST['tc_reg_referral'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- sticky re-render only; the register handler verifies its nonce
+    $_ref_prefill = sanitize_text_field( wp_unslash( $_POST['tc_reg_referral'] ) );
+} elseif ( isset( $_GET['ref'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- deep-link prefill
+    $_ref_prefill = sanitize_text_field( wp_unslash( $_GET['ref'] ) );
 }
-if ( $tc_login_ok ) {
-    $creds = [
-        'user_login'    => sanitize_text_field( wp_unslash( $_POST['tc_email'] ?? '' ) ),
-        'user_password' => wp_unslash( $_POST['tc_password'] ?? '' ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- passwords must not be sanitized (would corrupt legitimate characters); consumed only by wp_signon().
-        'remember'      => ! empty( $_POST['tc_remember'] ),
-    ];
-    $login = wp_signon( $creds, is_ssl() );
-    if ( ! is_wp_error( $login ) ) {
-        // B88 (S555): disabled / banned customers are refused inside wp_signon()
-        // by CustomerLoginGate (authenticate filter) — no post-login status check.
-        wp_safe_redirect( $base );
-        exit;
-    } else {
-        $login_error = wp_strip_all_tags( $login->get_error_message() ); // B99 (S556): WP core wraps "Error:" in <strong>
-    }
-}
-
-// ── Register POST handler ───────────────────────────────────────────────
-//
-// Two distinct nonce paths to defend against the order-received account-squat
-// vector (P1 #4 from security scan):
-//
-//   1. Bound path — order-received form. The form generates its nonce with
-//      action `tc_register_for_<sha256(billing_email)>`. The handler computes
-//      the hash of the SUBMITTED email and verifies the nonce against that
-//      bound action. If an attacker substitutes a different email after the
-//      page renders, the recomputed hash won't match the nonce and verification
-//      fails — they can no longer auto-prefill someone else's email and squat
-//      the account.
-//
-//   2. Generic path — /my-account/ register form. User types their own email,
-//      so the form uses the legacy `tc_register` action. This is the standard
-//      open-registration flow and behaves as before. (Hardening this further
-//      requires sending a confirmation email — out of scope for this triage,
-//      tracked as a follow-up.)
-$tc_reg_token_post = isset( $_POST['tc_reg_email_token'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['tc_reg_email_token'] ) ) : ''; // WP.org R1 🅱2: sanitized (sha256 hex — sanitize_text_field is shape-preserving; length+hash_equals gates below).
-$tc_reg_email_post = sanitize_email( wp_unslash( $_POST['tc_reg_email'] ?? '' ) );
-
-$tc_reg_nonce_ok = false;
-if ( ! empty( $_POST['tc_register_nonce'] ) ) {
-    if ( $tc_reg_token_post !== '' ) {
-        // Bound path — recompute the hash and verify both that the supplied
-        // token matches the submitted email AND that the nonce was issued for
-        // that exact bound action. Both gates must pass.
-        $tc_reg_expected_token = hash( 'sha256', strtolower( trim( $tc_reg_email_post ) ) );
-        $tc_reg_token_match    = ( strlen( $tc_reg_token_post ) === 64
-                                  && hash_equals( $tc_reg_expected_token, $tc_reg_token_post ) );
-        if ( $tc_reg_token_match
-             && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_register_nonce'] ) ), 'tc_register_for_' . $tc_reg_expected_token ) // WP.org R1 🅱2: sanitize nonce input.
-        ) {
-            $tc_reg_nonce_ok = true;
-        }
-    } else {
-        // Generic path — legacy open-registration flow.
-        if ( wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_register_nonce'] ) ), 'tc_register' ) ) { // WP.org R1 🅱2: sanitize nonce input.
-            $tc_reg_nonce_ok = true;
-        }
-    }
-}
-
-if ( $tc_reg_nonce_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'register' ) ) {
-    $register_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
-    $tc_reg_nonce_ok = false;
-}
-
-if ( $tc_reg_nonce_ok ) {
-    $reg_data = [
-        'email'      => $tc_reg_email_post,
-        'password'   => wp_unslash( $_POST['tc_reg_password'] ?? '' ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- passwords must not be sanitized; hashed by AccountManager::register().
-        'first_name' => sanitize_text_field( wp_unslash( $_POST['tc_reg_first'] ?? '' ) ),
-        'last_name'  => sanitize_text_field( wp_unslash( $_POST['tc_reg_last'] ?? '' ) ),
-        'phone'      => sanitize_text_field( wp_unslash( $_POST['tc_reg_phone'] ?? '' ) ),
-        'company'    => sanitize_text_field( wp_unslash( $_POST['tc_reg_company'] ?? '' ) ),
-        'usergroup_id' => absint( $_POST['tc_reg_group'] ?? 0 ),
-        // Custom (non-system) contact fields — extracted from any tc_cf_<id>
-        // inputs admin has wired via the Customer Fields page (S127.C-1).
-        'custom_fields' => ( new \TitanCart\Modules\Accounts\CustomerFieldsManager() )->extract_submitted( $_POST ),
-    ];
-    if ( wp_unslash( $_POST['tc_reg_password'] ?? '' ) !== wp_unslash( $_POST['tc_reg_confirm'] ?? '' ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- equality check only; passwords must not be sanitized.
-        $register_error = __( 'Passwords do not match.', 'titancart-lite' );
-    } else {
-        $mgr    = new \TitanCart\Modules\Accounts\AccountManager();
-        $result = $mgr->register( $reg_data );
-        if ( is_wp_error( $result ) ) {
-            $register_error = $result->get_error_message();
-        } else {
-            // Newsletter opt-in (Phase 5 block B, S241) — enrol the new account into
-            // any "Show on registration" lists they ticked. Validated against active
-            // + show_on_registration lists (anti-spoof), source 'registration', double
-            // opt-in still applies. Best-effort: wrapped so a subscribe hiccup can never
-            // block account creation or the redirect. Fires before BOTH the
-            // admin-activate and the auto-login/redirect branches below.
-            // class_exists: Lite strips the Newsletters module (R1 §🅰) — the
-            // opt-in checkboxes don't render there either; whole block skips.
-            if (
-                class_exists( \TitanCart\Modules\Newsletters\NewsletterManager::class )
-                && \TitanCart\REST\Extensions\ExtensionsController::is_active( 'newsletters' )
-                && \TitanCart\Services\SettingsService::bool( 'newsletters', 'show_subscribe_registration', true )
-            ) {
-                $tc_reg_optin = array_map( 'sanitize_text_field', (array) wp_unslash( $_POST['newsletter_optin'] ?? [] ) ); // WP.org R1 🅱2: unslash+sanitize; intval-mapped below.
-                if ( ! is_array( $tc_reg_optin ) ) {
-                    $tc_reg_optin = [ $tc_reg_optin ];
-                }
-                $tc_reg_optin = array_values( array_unique( array_filter( array_map( 'intval', $tc_reg_optin ) ) ) );
-                if ( ! empty( $tc_reg_optin ) ) {
-                    try {
-                        global $wpdb;
-                        $tc_reg_eligible = array_map( 'intval', (array) $wpdb->get_col(
-                            "SELECT id FROM {$wpdb->prefix}tc_subscriber_lists
-                             WHERE status = 'active' AND show_on_registration = 1"
-                        ) );
-                        $tc_reg_target = array_values( array_intersect( $tc_reg_optin, $tc_reg_eligible ) );
-                        if ( ! empty( $tc_reg_target ) ) {
-                            ( new \TitanCart\Modules\Newsletters\NewsletterManager() )->create_subscriber( [
-                                'email'      => $tc_reg_email_post,
-                                'first_name' => sanitize_text_field( wp_unslash( $_POST['tc_reg_first'] ?? '' ) ),
-                                'last_name'  => sanitize_text_field( wp_unslash( $_POST['tc_reg_last'] ?? '' ) ),
-                                'status'     => 'active',
-                                'source'     => 'registration',
-                                'ip_address' => titancart_client_ip(), // WP.org R1 🅱2: validated capture.
-                                'list_ids'   => $tc_reg_target,
-                            ] );
-                        }
-                    } catch ( \Throwable $e ) {
-                        \TitanCart\Core\LogService::warning( 'newsletters', 'registration_optin', 'Registration newsletter opt-in failed: ' . $e->getMessage() );
-                    }
-                }
-            }
-
-            $admin_activate = \TitanCart\Services\SettingsService::bool( 'general', 'customers_admin_activate', false );
-            if ( $admin_activate ) {
-                $register_success = __( 'Your account has been created and is pending admin approval. You will be notified once it is activated.', 'titancart-lite' );
-            } else {
-                $tc_signon = wp_signon( [ 'user_login' => $reg_data['email'], 'user_password' => $reg_data['password'], 'remember' => true ], is_ssl() );
-                // B88 (S555): honour the gate's answer instead of discarding it.
-                if ( is_wp_error( $tc_signon ) && $tc_signon->get_error_code() === 'tc_account_disabled' ) {
-                    $register_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
-                } elseif ( is_wp_error( $tc_signon ) ) {
-                    $register_error = wp_strip_all_tags( $tc_signon->get_error_message() ); // B99 (S556)
-                } else {
-                    wp_safe_redirect( $base );
-                    exit;
-                }
-            }
-        }
-    }
+$_show_referral = ( $_ref_prefill !== '' );
+if ( ! $_show_referral && \TitanCart\REST\Extensions\ExtensionsController::is_active( 'rewards' ) ) {
+    $_ref_db        = titancart_db();
+    $_show_referral = (int) $_ref_db->getField(
+        "SELECT COUNT(*) FROM {$_ref_db->table('reward_point_rules')} WHERE event = 'referral' AND status = 'active'"
+    ) > 0;
 }
 
 // ── Helper: render an order table row ───────────────────────────────────
@@ -263,20 +137,17 @@ endif;
 // Redirect away from orders section if track orders is disabled
 if ( ! empty( $logged_in ) && $section === 'orders'
      && ! \TitanCart\Services\SettingsService::bool( 'appearance', 'show_track_orders', true ) ) {
-    wp_safe_redirect( home_url( '/my-account/' ) );
-    exit;
+    if ( $is_shortcode ) { $section = 'dashboard'; } else { wp_safe_redirect( home_url( '/my-account/' ) ); exit; } // B148 (S566): a shortcode host page has already sent headers
 }
 // Redirect away from wishlist section if wishlist extension is disabled
 if ( ! empty( $logged_in ) && $section === 'wishlist'
      && ! \TitanCart\REST\Extensions\ExtensionsController::is_active( 'wishlist' ) ) {
-    wp_safe_redirect( home_url( '/my-account/' ) );
-    exit;
+    if ( $is_shortcode ) { $section = 'dashboard'; } else { wp_safe_redirect( home_url( '/my-account/' ) ); exit; } // B148 (S566): a shortcode host page has already sent headers
 }
 // Redirect away from rewards section if rewards extension is disabled
 if ( ! empty( $logged_in ) && $section === 'rewards'
      && ! \TitanCart\REST\Extensions\ExtensionsController::is_active( 'rewards' ) ) {
-    wp_safe_redirect( home_url( '/my-account/' ) );
-    exit;
+    if ( $is_shortcode ) { $section = 'dashboard'; } else { wp_safe_redirect( home_url( '/my-account/' ) ); exit; } // B148 (S566): a shortcode host page has already sent headers
 }
 ?>
 
@@ -423,8 +294,8 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 </div>
                 <?php endif; ?>
                 <?php if ( $group_signup ) :
-                    // F49 (S556): same list the login-register template and
-                    // AccountManager::register() use — open groups only.
+                    // F49 (S556): same list AccountManager::register() uses —
+                    // open groups only.
                     $_groups = ( new \TitanCart\Modules\Accounts\UsergroupRepository() )->signup_groups();
                     if ( ! empty( $_groups ) ) : ?>
                 <div class="tc-field">
@@ -437,6 +308,14 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     </select>
                 </div>
                 <?php endif; endif; ?>
+                <?php if ( $_show_referral ) : // B148 (S566): ported from the retired login-register.php ?>
+                <div class="tc-field">
+                    <label for="tc-reg-referral"><?php esc_html_e( 'Referral code', 'titancart-lite' ); ?> <span class="tc-field-hint">(<?php esc_html_e( 'optional', 'titancart-lite' ); ?>)</span></label>
+                    <input type="text" id="tc-reg-referral" name="tc_reg_referral" autocomplete="off"
+                           value="<?php echo esc_attr( $_ref_prefill ); ?>">
+                    <span class="tc-field-hint"><?php esc_html_e( 'Got a code from a friend? Enter it to earn rewards.', 'titancart-lite' ); ?></span>
+                </div>
+                <?php endif; ?>
                 <?php
                 // Custom (non-system) contact-section fields configured via
                 // Customer Fields admin page (S127.C-1). Renders only when at
@@ -1040,6 +919,30 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     </tbody>
                 </table>
             </div>
+            <?php if ( ! empty( $orders_pages ) && (int) $orders_pages > 1 ) :
+                // B148 (S566): the list stopped at orders_per_page with no way to the
+                // older orders. ?tc_page= (not WP's paged — that 404s a custom route).
+                $_op_base = empty( $is_shortcode ) ? $base . 'orders/' : add_query_arg( 'tc_account_page', 'orders' );
+                $_op_cur  = max( 1, (int) ( $orders_page ?? 1 ) );
+            ?>
+            <nav class="tc-pagination tc-myorders__pager" aria-label="<?php esc_attr_e( 'Order history pages', 'titancart-lite' ); ?>">
+                <?php if ( $_op_cur > 1 ) : ?>
+                <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $_op_cur - 1, $_op_base ) ); ?>" aria-label="<?php esc_attr_e( 'Previous page', 'titancart-lite' ); ?>"><i class="bi bi-chevron-left"></i></a>
+                <?php endif; ?>
+                <?php foreach ( titancart_pager_window( $_op_cur, (int) $orders_pages ) as $_p ) : // windowed — first, last, current ±2 ?>
+                    <?php if ( $_p === 'gap' ) : ?>
+                    <span class="tc-pagination__gap" aria-hidden="true">&hellip;</span>
+                    <?php elseif ( $_p === $_op_cur ) : ?>
+                    <span class="tc-pagination__item tc-pagination__item--active" aria-current="page"><?php echo (int) $_p; ?></span>
+                    <?php else : ?>
+                    <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $_p, $_op_base ) ); ?>"><?php echo (int) $_p; ?></a>
+                    <?php endif; ?>
+                <?php endforeach; ?>
+                <?php if ( $_op_cur < (int) $orders_pages ) : ?>
+                <a class="tc-pagination__item" href="<?php echo esc_url( add_query_arg( 'tc_page', $_op_cur + 1, $_op_base ) ); ?>" aria-label="<?php esc_attr_e( 'Next page', 'titancart-lite' ); ?>"><i class="bi bi-chevron-right"></i></a>
+                <?php endif; ?>
+            </nav>
+            <?php endif; ?>
             <?php else : ?>
             <div class="tc-dash__empty">
                 <i class="bi bi-bag-x"></i>

@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 87;
+    public const MIGRATION_LATEST = 88;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -3972,7 +3972,44 @@ JS;
                     titancart_log( '[TitanCart] Migration 87: Appearance per-page / columns values clamped to their ranges (B137).' );
                 }
                 update_option( 'titancart_migration_version', 87, false );
-                // ⚠️ Adding Migration 88+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 88 (0.2.80, S566): B144 — nine extension-card integers
+            // now declare a range the validator enforces on Save (the six Access
+            // Restriction values min 1, Reviews per page 1..50, Emails per batch
+            // 1..200, Return period min 1) and the card PUTs its whole value map —
+            // so a stored out-of-range or fractional value (Save accepted anything
+            // before 0.2.80) would block saving every field on that card until
+            // fixed by hand. Clamp and round once; the readers already applied
+            // these floors (B136 / B143), so nothing a shopper sees changes. Runs
+            // on Lite too (access-restriction and reviews survive Lite). Idempotent.
+            if ( $migration_version < 88 ) {
+                global $wpdb;
+                $tc_settings = $wpdb->prefix . 'tc_settings';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_settings ) ) ) {
+                    $bounds = [
+                        [ 'access_restriction', 'admin_max_attempts',       1, 1000000 ],
+                        [ 'access_restriction', 'admin_attempt_window',     1, 1000000 ],
+                        [ 'access_restriction', 'admin_block_hours',        1, 1000000 ],
+                        [ 'access_restriction', 'customer_max_attempts',    1, 1000000 ],
+                        [ 'access_restriction', 'customer_attempt_window',  1, 1000000 ],
+                        [ 'access_restriction', 'customer_block_hours',     1, 1000000 ],
+                        [ 'reviews',            'reviews_per_page',         1, 50 ],
+                        [ 'newsletters',        'newsletters_per_pass',     1, 200 ],
+                        [ 'rma',                'return_period',            1, 1000000 ],
+                    ];
+                    foreach ( $bounds as [ $section, $key, $min, $max ] ) {
+                        $wpdb->query( $wpdb->prepare(
+                            "UPDATE {$tc_settings}
+                                SET `value` = LEAST( %d, GREATEST( %d, ROUND( CAST( `value` AS DECIMAL(12,2) ) ) ) )
+                              WHERE section = %s AND `key` = %s",
+                            $max, $min, $section, $key
+                        ) );
+                    }
+                    titancart_log( '[TitanCart] Migration 88: extension-card integers clamped to their ranges (B144).' );
+                }
+                update_option( 'titancart_migration_version', 88, false );
+                // ⚠️ Adding Migration 89+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

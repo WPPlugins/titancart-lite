@@ -418,6 +418,23 @@
 #tc-account .tc-account__content {
     min-width: 0;
 }
+/* B148 (S566): [titancart_my_orders] — the list alone, no sidebar column. */
+#tc-account .tc-account__layout--single {
+    grid-template-columns: 1fr;
+}
+/* B148 (S566): order-history pager — wrap on narrow columns, muted ellipsis for skipped pages. */
+#tc-account .tc-pagination {
+    flex-wrap: wrap;
+    margin-top: 20px;
+}
+#tc-account .tc-pagination__gap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 38px;
+    color: #6b7280;
+}
 
 /* ══════════════════════════════════════════════════════════════════════
    BUTTONS (shared)
@@ -1421,4 +1438,20 @@
 #tc-account .tc-od__section-title,
 #tc-account .tc-payment-instructions-card__title {
     font-family: var(--tct-font-display, inherit);
+}
+
+/* B148 (S566): every list section sits in the same white bordered panel the
+   PluginPress license cards use — Sean's reference for the account page. The
+   dashboard (stat tiles + cards) and profile (its own cards) already do. */
+#tc-account .tc-myorders,
+#tc-account .tc-myreturns,
+#tc-account .tc-order-detail,
+#tc-account .tc-wishlist,
+#tc-account .tc-addresses,
+#tc-account .tc-rewards,
+#tc-account .tc-dash__section {
+    background: #fff;
+    border: 1px solid #E8ECF1;
+    border-radius: 12px;
+    padding: 20px 24px;
 }

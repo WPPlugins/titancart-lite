@@ -80,15 +80,6 @@ class RecaptchaExtension {
 			return;
 		}
 
-		// Login gate for the storefront login panel that delegates to wp-login.php
-		// (account/login-register.php). Marker-scoped via $_POST['tc_rc_login'] so
-		// wp-admin and programmatic logins are NEVER affected. Registered before the
-		// front-end guard because the wp-login.php POST is not an is_admin() context
-		// but must still be gated.
-		if ( self::protected_surface( 'login' ) ) {
-			add_filter( 'authenticate', [ self::class, 'authenticate_gate' ], 30, 1 );
-		}
-
 		// Front-end only.
 		if ( is_admin() ) {
 			return;
@@ -430,36 +421,4 @@ JS;
 		return ! empty( self::verify_request( $surface, $token )['success'] );
 	}
 
-	/**
-	 * Filter callback for the WP `authenticate` filter (registered in init()).
-	 * Gates the storefront login POST when the storefront form carries the
-	 * `tc_rc_login` marker (set by account/login-register.php on the
-	 * wp-login.php-delegated submit). Other auth contexts — wp-admin, XML-RPC,
-	 * REST, programmatic logins — never set the marker, so this method passes
-	 * them through unchanged.
-	 *
-	 * @param  \WP_User|\WP_Error|null $user Result from prior authenticate callbacks.
-	 * @return \WP_User|\WP_Error|null
-	 */
-	public static function authenticate_gate( $user ) {
-		// Out of scope: only the account shortcode's Sign In form sets this
-		// marker (templates/account/login-register.php, which posts to
-		// wp-login.php). Marker read only (boolean presence, never stored).
-		// wp-login.php verifies no nonce on a login POST; the credentials
-		// themselves are the proof, as for any WordPress login (B138, S565).
-		if ( empty( $_POST['tc_rc_login'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
-			return $user;
-		}
-		// Don't pile on an existing error from earlier callbacks.
-		if ( is_wp_error( $user ) ) {
-			return $user;
-		}
-		if ( ! self::passes( 'login' ) ) {
-			return new \WP_Error(
-				'tc_recaptcha_failed',
-				__( 'Verification failed. Please try again.', 'titancart-lite' ) // B131: provider-neutral
-			);
-		}
-		return $user;
-	}
 }

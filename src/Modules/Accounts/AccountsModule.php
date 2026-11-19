@@ -35,10 +35,9 @@ class AccountsModule {
         add_action( 'wp_login',          [ $instance, 'on_wp_login' ],      10, 2 );
         add_action( 'delete_user',       [ $instance, 'on_user_deleted' ],  10, 1 );
 
-        // B138 (S565): the shortcode's login form posts to wp-login.php; send a
-        // failure back to the page it came from instead of WordPress's screen.
-        // Priority 99 — both lockout counters (priority 10) record it first.
-        add_action( 'wp_login_failed',   [ $instance, 'bounce_storefront_login' ], 99, 2 );
+        // B148 (S566): a [titancart_account] host page runs the login / register
+        // POST before the theme sends output (see process_auth_post()).
+        add_action( 'template_redirect', [ $instance, 'maybe_handle_shortcode_auth_post' ] );
 
         // tc_account_page query var (the /my-account/ rewrite rules live in
         // StorefrontModule::register_extra_rewrite_rules — B92-3, S555).
@@ -58,6 +57,219 @@ class AccountsModule {
     // ══════════════════════════════════════════════════════════════════════════
 
     /**
+     * B148 (S566): the My Account login + register POST handlers, moved out of
+     * account/dashboard.php so a [titancart_account] host page can run them at
+     * `template_redirect` — before the theme sends any output. Inside the_content
+     * a wp_safe_redirect() or the auth cookie lands after the headers and is
+     * lost. The /my-account/ route calls this from its template, which runs
+     * before get_header(). Memoised per request: the shortcode path has already
+     * run it by the time the template renders and must not run it twice (a
+     * second wp_signon() failure would count against the lockout again).
+     *
+     * @param  string $base The account page URL (success fallback target).
+     * @return array{login_error:string,register_error:string,register_success:string,login_target:string}
+     */
+    public static function process_auth_post( string $base ): array {
+        static $result = null;
+        if ( $result !== null ) {
+            return $result;
+        }
+        $login_error      = '';
+        $register_error   = '';
+        $register_success = '';
+
+        // B148 (S566): every "Log in" link in the store (titancart_login_url()) arrives
+        // with ?redirect_to=<where the customer was>. The route form never honoured it
+        // (only the retired shortcode template did) — validated against this site.
+        $tc_login_target = $base;
+        if ( isset( $_GET['redirect_to'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- validated by wp_validate_redirect()
+            $tc_login_target = wp_validate_redirect( esc_url_raw( wp_unslash( (string) $_GET['redirect_to'] ) ), $base );
+        }
+
+        // ── Login POST handler ──────────────────────────────────────────────────
+        $tc_login_ok = ! empty( $_POST['tc_login_nonce'] ) && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_login_nonce'] ) ), 'tc_login' ); // WP.org R1 🅱2: sanitize nonce input.
+        if ( $tc_login_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'login' ) ) {
+            $login_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
+            $tc_login_ok = false;
+        }
+        if ( $tc_login_ok ) {
+            $creds = [
+                'user_login'    => sanitize_text_field( wp_unslash( $_POST['tc_email'] ?? '' ) ),
+                'user_password' => wp_unslash( $_POST['tc_password'] ?? '' ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- passwords must not be sanitized (would corrupt legitimate characters); consumed only by wp_signon().
+                'remember'      => ! empty( $_POST['tc_remember'] ),
+            ];
+            $login = wp_signon( $creds, is_ssl() );
+            if ( ! is_wp_error( $login ) ) {
+                // B88 (S555): disabled / banned customers are refused inside wp_signon()
+                // by CustomerLoginGate (authenticate filter) — no post-login status check.
+                wp_safe_redirect( $tc_login_target );
+                exit;
+            } else {
+                $login_error = wp_strip_all_tags( $login->get_error_message() ); // B99 (S556): WP core wraps "Error:" in <strong>
+            }
+        }
+
+        // ── Register POST handler ───────────────────────────────────────────────
+        //
+        // Two distinct nonce paths to defend against the order-received account-squat
+        // vector (P1 #4 from security scan):
+        //
+        //   1. Bound path — order-received form. The form generates its nonce with
+        //      action `tc_register_for_<sha256(billing_email)>`. The handler computes
+        //      the hash of the SUBMITTED email and verifies the nonce against that
+        //      bound action. If an attacker substitutes a different email after the
+        //      page renders, the recomputed hash won't match the nonce and verification
+        //      fails — they can no longer auto-prefill someone else's email and squat
+        //      the account.
+        //
+        //   2. Generic path — /my-account/ register form. User types their own email,
+        //      so the form uses the legacy `tc_register` action. This is the standard
+        //      open-registration flow and behaves as before. (Hardening this further
+        //      requires sending a confirmation email — out of scope for this triage,
+        //      tracked as a follow-up.)
+        $tc_reg_token_post = isset( $_POST['tc_reg_email_token'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['tc_reg_email_token'] ) ) : ''; // WP.org R1 🅱2: sanitized (sha256 hex — sanitize_text_field is shape-preserving; length+hash_equals gates below).
+        $tc_reg_email_post = sanitize_email( wp_unslash( $_POST['tc_reg_email'] ?? '' ) );
+
+        $tc_reg_nonce_ok = false;
+        if ( ! empty( $_POST['tc_register_nonce'] ) ) {
+            if ( $tc_reg_token_post !== '' ) {
+                // Bound path — recompute the hash and verify both that the supplied
+                // token matches the submitted email AND that the nonce was issued for
+                // that exact bound action. Both gates must pass.
+                $tc_reg_expected_token = hash( 'sha256', strtolower( trim( $tc_reg_email_post ) ) );
+                $tc_reg_token_match    = ( strlen( $tc_reg_token_post ) === 64
+                                          && hash_equals( $tc_reg_expected_token, $tc_reg_token_post ) );
+                if ( $tc_reg_token_match
+                     && wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_register_nonce'] ) ), 'tc_register_for_' . $tc_reg_expected_token ) // WP.org R1 🅱2: sanitize nonce input.
+                ) {
+                    $tc_reg_nonce_ok = true;
+                }
+            } else {
+                // Generic path — legacy open-registration flow.
+                if ( wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['tc_register_nonce'] ) ), 'tc_register' ) ) { // WP.org R1 🅱2: sanitize nonce input.
+                    $tc_reg_nonce_ok = true;
+                }
+            }
+        }
+
+        if ( $tc_reg_nonce_ok && ! \TitanCart\Extensions\RecaptchaExtension::passes( 'register' ) ) {
+            $register_error = __( 'Verification failed. Please try again.', 'titancart-lite' ); // B131: provider-neutral
+            $tc_reg_nonce_ok = false;
+        }
+
+        if ( $tc_reg_nonce_ok ) {
+            $reg_data = [
+                'email'      => $tc_reg_email_post,
+                'password'   => wp_unslash( $_POST['tc_reg_password'] ?? '' ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- passwords must not be sanitized; hashed by AccountManager::register().
+                'first_name' => sanitize_text_field( wp_unslash( $_POST['tc_reg_first'] ?? '' ) ),
+                'last_name'  => sanitize_text_field( wp_unslash( $_POST['tc_reg_last'] ?? '' ) ),
+                'phone'      => sanitize_text_field( wp_unslash( $_POST['tc_reg_phone'] ?? '' ) ),
+                'company'    => sanitize_text_field( wp_unslash( $_POST['tc_reg_company'] ?? '' ) ),
+                'usergroup_id' => absint( $_POST['tc_reg_group'] ?? 0 ),
+                'referral_code' => sanitize_text_field( wp_unslash( $_POST['tc_reg_referral'] ?? '' ) ), // B148 (S566)
+                // Custom (non-system) contact fields — extracted from any tc_cf_<id>
+                // inputs admin has wired via the Customer Fields page (S127.C-1).
+                'custom_fields' => ( new \TitanCart\Modules\Accounts\CustomerFieldsManager() )->extract_submitted( $_POST ),
+            ];
+            if ( wp_unslash( $_POST['tc_reg_password'] ?? '' ) !== wp_unslash( $_POST['tc_reg_confirm'] ?? '' ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- equality check only; passwords must not be sanitized.
+                $register_error = __( 'Passwords do not match.', 'titancart-lite' );
+            } else {
+                $mgr    = new \TitanCart\Modules\Accounts\AccountManager();
+                $result = $mgr->register( $reg_data );
+                if ( is_wp_error( $result ) ) {
+                    $register_error = $result->get_error_message();
+                } else {
+                    // Newsletter opt-in (Phase 5 block B, S241) — enrol the new account into
+                    // any "Show on registration" lists they ticked. Validated against active
+                    // + show_on_registration lists (anti-spoof), source 'registration', double
+                    // opt-in still applies. Best-effort: wrapped so a subscribe hiccup can never
+                    // block account creation or the redirect. Fires before BOTH the
+                    // admin-activate and the auto-login/redirect branches below.
+                    // class_exists: Lite strips the Newsletters module (R1 §🅰) — the
+                    // opt-in checkboxes don't render there either; whole block skips.
+                    if (
+                        class_exists( \TitanCart\Modules\Newsletters\NewsletterManager::class )
+                        && \TitanCart\REST\Extensions\ExtensionsController::is_active( 'newsletters' )
+                        && \TitanCart\Services\SettingsService::bool( 'newsletters', 'show_subscribe_registration', true )
+                    ) {
+                        $tc_reg_optin = array_map( 'sanitize_text_field', (array) wp_unslash( $_POST['newsletter_optin'] ?? [] ) ); // WP.org R1 🅱2: unslash+sanitize; intval-mapped below.
+                        if ( ! is_array( $tc_reg_optin ) ) {
+                            $tc_reg_optin = [ $tc_reg_optin ];
+                        }
+                        $tc_reg_optin = array_values( array_unique( array_filter( array_map( 'intval', $tc_reg_optin ) ) ) );
+                        if ( ! empty( $tc_reg_optin ) ) {
+                            try {
+                                global $wpdb;
+                                $tc_reg_eligible = array_map( 'intval', (array) $wpdb->get_col(
+                                    "SELECT id FROM {$wpdb->prefix}tc_subscriber_lists
+                                     WHERE status = 'active' AND show_on_registration = 1"
+                                ) );
+                                $tc_reg_target = array_values( array_intersect( $tc_reg_optin, $tc_reg_eligible ) );
+                                if ( ! empty( $tc_reg_target ) ) {
+                                    ( new \TitanCart\Modules\Newsletters\NewsletterManager() )->create_subscriber( [
+                                        'email'      => $tc_reg_email_post,
+                                        'first_name' => sanitize_text_field( wp_unslash( $_POST['tc_reg_first'] ?? '' ) ),
+                                        'last_name'  => sanitize_text_field( wp_unslash( $_POST['tc_reg_last'] ?? '' ) ),
+                                        'status'     => 'active',
+                                        'source'     => 'registration',
+                                        'ip_address' => titancart_client_ip(), // WP.org R1 🅱2: validated capture.
+                                        'list_ids'   => $tc_reg_target,
+                                    ] );
+                                }
+                            } catch ( \Throwable $e ) {
+                                \TitanCart\Core\LogService::warning( 'newsletters', 'registration_optin', 'Registration newsletter opt-in failed: ' . $e->getMessage() );
+                            }
+                        }
+                    }
+
+                    $admin_activate = \TitanCart\Services\SettingsService::bool( 'general', 'customers_admin_activate', false );
+                    if ( $admin_activate ) {
+                        $register_success = __( 'Your account has been created and is pending admin approval. You will be notified once it is activated.', 'titancart-lite' );
+                    } else {
+                        $tc_signon = wp_signon( [ 'user_login' => $reg_data['email'], 'user_password' => $reg_data['password'], 'remember' => true ], is_ssl() );
+                        // B88 (S555): honour the gate's answer instead of discarding it.
+                        if ( is_wp_error( $tc_signon ) && $tc_signon->get_error_code() === 'tc_account_disabled' ) {
+                            $register_success = __( 'Your account has been created and is awaiting approval.', 'titancart-lite' );
+                        } elseif ( is_wp_error( $tc_signon ) ) {
+                            $register_error = wp_strip_all_tags( $tc_signon->get_error_message() ); // B99 (S556)
+                        } else {
+                            wp_safe_redirect( $tc_login_target );
+                            exit;
+                        }
+                    }
+                }
+            }
+        }
+
+        $result = [
+            'login_error'      => (string) $login_error,
+            'register_error'   => (string) $register_error,
+            'register_success' => (string) $register_success,
+            'login_target'     => (string) $tc_login_target,
+        ];
+        return $result;
+    }
+
+    /**
+     * B148 (S566): run the auth POST for a shortcode host page before output
+     * starts (see process_auth_post()). The route is left to its template
+     * (core's and the Marketplace override both call the same method).
+     */
+    public function maybe_handle_shortcode_auth_post(): void {
+        if ( empty( $_POST['tc_login_nonce'] ) && empty( $_POST['tc_register_nonce'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check; the handler verifies
+            return;
+        }
+        if ( get_query_var( 'tc_account' ) || ! is_singular() ) {
+            return;
+        }
+        $post = get_post();
+        if ( ! $post || ! has_shortcode( (string) $post->post_content, 'titancart_account' ) ) {
+            return;
+        }
+        self::process_auth_post( home_url( '/my-account/' ) );
+    }
+
+    /**
      * Render the My Account area.
      * Shows login/register for guests; the requested sub-page for users.
      *
@@ -65,111 +277,38 @@ class AccountsModule {
      * @return string  HTML output.
      */
     public function render_account( array $atts = [] ): string {
-        ob_start();
-
-        if ( ! is_user_logged_in() ) {
-            // Resolve the post-login redirect target. Priority:
-            //   1. `?redirect_to=` in the URL — set by `titancart_login_url()` when a
-            //      customer was sent here from checkout / wishlist / reviews
-            //      / orders. Validated against same-origin via
-            //      `wp_validate_redirect()` to prevent open-redirect abuse.
-            //   2. Current page URL as a safe last resort. NEVER use
-            //      `get_permalink()` here — global `$post` may have been
-            //      overwritten by an upstream loop, leaking an article URL.
-            $requested = isset( $_GET['redirect_to'] )
-                ? esc_url_raw( wp_unslash( (string) $_GET['redirect_to'] ) )
-                : '';
-            $fallback  = home_url( '/my-account/' );
-            $redirect  = $requested
-                ? wp_validate_redirect( $requested, $fallback )
-                : $fallback;
-
-            // Show login / register form.
-            TemplateLoader::get( 'account/login-register.php', [
-                'redirect' => $redirect,
-            ] );
-            return (string) ob_get_clean();
-        }
-
-        $customer = self::$manager->get_or_create_current_customer();
-        if ( ! $customer ) {
-            echo '<p>' . esc_html__( 'Unable to load your account. Please contact support.', 'titancart-lite' ) . '</p>';
-            return (string) ob_get_clean();
-        }
-
-        // Determine active sub-page.
+        // B148 (S566, KI-172): EVERY branch renders account/dashboard.php — the
+        // template the /my-account/ route uses — so the host page gets the
+        // #tc-account wrapper that account.css scopes every rule to. Until
+        // 0.2.80 the logged-out branch (login-register.php) and the orders /
+        // order-detail / addresses / profile sub-pages rendered wrapper-less
+        // templates and showed up unstyled; only the dashboard branch had been
+        // routed this way (B92-1a, S555). is_shortcode skips get_header() /
+        // get_footer() — the host page prints its own.
         $sub_page = get_query_var( 'tc_account_page', '' )
-            ?: sanitize_key( $_GET['tc_account_page'] ?? 'dashboard' );
+            ?: sanitize_key( $_GET['tc_account_page'] ?? 'dashboard' ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state
 
-        $allowed = [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile', 'groups' ]; // F49 (S556): Customer Groups
+        // F49 (S556): groups. The template serves wishlist / rewards / downloads
+        // too and guards each against a disabled extension itself.
+        $allowed = [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile', 'groups', 'wishlist', 'rewards', 'downloads' ];
         if ( ! in_array( $sub_page, $allowed, true ) ) {
             $sub_page = 'dashboard';
         }
 
-        switch ( $sub_page ) {
-            case 'orders':
-                $page   = max( 1, absint( wp_unslash( $_GET['paged'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
-                $result = self::$manager->get_order_history( (int) $customer['id'], $page, 10 );
-                TemplateLoader::get( 'account/orders.php', array_merge( $result, [
-                    'customer'     => $customer,
-                    'current_page' => $page,
-                ] ) );
-                break;
+        // order-detail = the orders section with a ?view=<id> (the route's own
+        // convention); the pre-0.2.80 ?tc_order=<id> link form still resolves.
+        $section = $sub_page === 'order-detail' ? 'orders' : $sub_page;
+        $view    = $sub_page === 'order-detail'
+            ? absint( $_GET['tc_order'] ?? 0 ) // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state
+            : absint( $_GET['view'] ?? 0 );    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state
 
-            case 'order-detail':
-                $order_id = absint( $_GET['tc_order'] ?? 0 );
-                $db       = titancart_db();
-                $order    = $order_id ? $db->getRow(
-                    "SELECT * FROM {$db->table('orders')} WHERE id = ?i AND customer_id = ?i LIMIT 1",
-                    $order_id,
-                    (int) $customer['id']
-                ) : null;
-                TemplateLoader::get( 'account/order-detail.php', [
-                    'customer' => $customer,
-                    'order'    => $order,
-                ] );
-                break;
+        $data = StorefrontModule::build_template_data( 'tc_account', [ 'section' => $section, 'view' => $view ] );
 
-            case 'addresses':
-                $billing  = self::$manager->get_addresses( (int) $customer['id'], 'billing' );
-                $shipping = self::$manager->get_addresses( (int) $customer['id'], 'shipping' );
-                TemplateLoader::get( 'account/addresses.php', [
-                    'customer'          => $customer,
-                    'billing_addresses' => $billing,
-                    'shipping_addresses'=> $shipping,
-                ] );
-                break;
-
-            case 'profile':
-                $message = '';
-                if ( ! empty( $_POST['tc_update_profile'] ) && check_admin_referer( 'tc_profile_' . get_current_user_id() ) ) {
-                    $result = self::$manager->update_profile( (int) $customer['id'], $_POST );
-                    $message = is_wp_error( $result )
-                        ? $result->get_error_message()
-                        : __( 'Profile updated successfully.', 'titancart-lite' );
-                    $customer = self::$manager->get_profile( (int) $customer['id'] ) ?: $customer;
-                }
-                TemplateLoader::get( 'account/profile.php', [
-                    'customer' => $customer,
-                    'message'  => $message,
-                ] );
-                break;
-
-            default: // dashboard
-                // B92-1a (S555): same data set the /my-account/ route builds
-                // (logged_in, orders, totals, addresses…) so the shortcode shows
-                // the real dashboard, not the login panel. is_shortcode skips the
-                // template's get_header()/get_footer() — the host page has them.
-                // F49 (S556): ?tc_account_page=groups renders the Customer Groups
-                // section inside the same dashboard template.
-                $dash_data = StorefrontModule::build_template_data( 'tc_account' );
-                TemplateLoader::get( 'account/dashboard.php', array_merge( $dash_data, [
-                    'section'      => $sub_page === 'groups' ? 'groups' : 'dashboard',
-                    'is_shortcode' => true,
-                ] ) );
-                break;
-        }
-
+        ob_start();
+        TemplateLoader::get( 'account/dashboard.php', array_merge( $data, [
+            'section'      => $section,
+            'is_shortcode' => true,
+        ] ) );
         return (string) ob_get_clean();
     }
 
@@ -208,34 +347,6 @@ class AccountsModule {
         ] );
     }
 
-    /**
-     * B138 (S565): a failed login POSTed by the account shortcode's Sign In form
-     * goes back to the page that hosts it, not to wp-login.php's screen.
-     *
-     * The form posts to wp_login_url() so WordPress's own sign-on (cookies,
-     * `wp_login`, 2FA plugins) stays in charge; WordPress honours `redirect_to`
-     * only on SUCCESS and re-renders wp-login.php on failure. `wp_login_failed`
-     * fires inside wp_signon() before that render, so a redirect here wins.
-     * Scoped by the `tc_rc_login` marker the form carries; `tc_rc_return` is the
-     * hosting page, validated against this site. Only the error CODE travels in
-     * the URL — the template maps it to a fixed sentence. WordPress does not
-     * fire `wp_login_failed` for an EMPTY username or password, so the form's
-     * inputs carry `required` — a blank submit never leaves the page.
-     *
-     * @param string              $username
-     * @param \WP_Error|null|mixed $error
-     */
-    public function bounce_storefront_login( $username, $error = null ): void {
-        if ( empty( $_POST['tc_rc_login'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- wp-login.php has no login nonce; marker presence only.
-            return;
-        }
-        $requested = isset( $_POST['tc_rc_return'] ) ? esc_url_raw( wp_unslash( (string) $_POST['tc_rc_return'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-        $back      = wp_validate_redirect( $requested, home_url( '/my-account/' ) );
-        $code      = ( $error instanceof \WP_Error && $error->get_error_code() !== '' ) ? (string) $error->get_error_code() : 'invalid';
-        $back      = add_query_arg( 'tc_login_error', rawurlencode( sanitize_key( $code ) ), remove_query_arg( 'tc_login_error', $back ) );
-        wp_safe_redirect( $back );
-        exit;
-    }
 
     /**
      * On login: ensure tc_customers row exists (handles pre-TitanCart users).

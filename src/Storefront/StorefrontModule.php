@@ -866,7 +866,9 @@ class StorefrontModule {
      * 'tc_account' branch so the [titancart_account] shortcode renders the same
      * dashboard as the /my-account/ route.
      */
-    public static function build_template_data( string $query_var ): array {
+    public static function build_template_data( string $query_var, array $overrides = [] ): array {
+        // B148 (S566): $overrides['section'] / ['view'] let the [titancart_account]
+        // shortcode drive the 'tc_account' branch without the route's query vars.
         global $wpdb;
         $p    = $wpdb->prefix . TITANCART_TABLE_PREFIX;
         $lang = function_exists( 'titancart_get_current_language' ) ? titancart_get_current_language() : 'en';
@@ -2242,7 +2244,7 @@ class StorefrontModule {
 
             // ── Account ───────────────────────────────────────────────────────
             case 'tc_account':
-                $section = get_query_var( 'tc_account_section' ) ?: 'dashboard';
+                $section = (string) ( $overrides['section'] ?? '' ) ?: ( get_query_var( 'tc_account_section' ) ?: 'dashboard' );
                 $acct_mgr = new \TitanCart\Modules\Accounts\AccountManager();
 
                 // Not logged in → return minimal data for login/register form.
@@ -2263,6 +2265,11 @@ class StorefrontModule {
                 $recent_orders = [];
                 $total_orders  = 0;
                 $total_spent   = 0.0;
+                // B148 (S566): the orders section pages through ?tc_page= (the
+                // list used to stop at orders_per_page with no way to the older
+                // ones); the dashboard panel keeps page 1 = "recent".
+                $orders_page   = $section === 'orders' ? max( 1, absint( wp_unslash( $_GET['tc_page'] ?? 1 ) ) ) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state
+                $orders_pages  = 1;
                 if ( $customer ) {
                     $cid = (int) $customer['id'];
                     $orders_per_page = SettingsService::int( 'appearance', 'orders_per_page', 10, 1, 100 ); // B136: feeds LIMIT — 0 emptied the panel, a negative broke the query.
@@ -2274,8 +2281,8 @@ class StorefrontModule {
                          LEFT JOIN {$p}order_status_translations ost ON ost.status_id = os.id AND ost.language_code = %s
                          WHERE o.customer_id = %d AND o.deleted_at IS NULL
                          ORDER BY o.created_at DESC
-                         LIMIT %d",
-                        $lang, $cid, $orders_per_page
+                         LIMIT %d OFFSET %d",
+                        $lang, $cid, $orders_per_page, ( $orders_page - 1 ) * $orders_per_page
                     ), ARRAY_A );
                     $recent_orders = $raw_orders ?: [];
 
@@ -2293,6 +2300,7 @@ class StorefrontModule {
                     ), ARRAY_A );
                     $total_orders = (int) ( $agg['cnt'] ?? 0 );
                     $total_spent  = (float) ( $agg['spent'] ?? 0 );
+                    $orders_pages = $total_orders > 0 ? (int) ceil( $total_orders / $orders_per_page ) : 1;
 
                     // Attach first item name + product image to each order for display.
                     foreach ( $recent_orders as &$ro ) {
@@ -2382,8 +2390,8 @@ class StorefrontModule {
 
                 // If viewing a single order detail, fetch full order with items/notes.
                 $order_detail = null;
-                if ( $section === 'orders' && ! empty( $_GET['view'] ) && $customer ) {
-                    $view_id = absint( $_GET['view'] );
+                $view_id = isset( $overrides['view'] ) ? absint( $overrides['view'] ) : absint( $_GET['view'] ?? 0 ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- B148 (S566): the shortcode passes its own
+                if ( $section === 'orders' && $view_id && $customer ) {
                     if ( $view_id ) {
                         $om    = new \TitanCart\Modules\Orders\OrderManager();
                         $order = $om->get_order( $view_id );
@@ -2413,6 +2421,8 @@ class StorefrontModule {
                     'customer'        => $customer,
                     'customer_groups' => $customer_groups,
                     'orders'          => $recent_orders,
+                    'orders_page'     => $orders_page,
+                    'orders_pages'    => $orders_pages,
                     'order_detail'    => $order_detail,
                     'addresses'       => $addresses,
                     'wishlist'        => $wishlist_data,
@@ -3026,8 +3036,9 @@ JS;
         // Wishlist JS is enqueued by WishlistModule::enqueue_scripts() with
         // proper localization (titancartWishlist config). Do NOT duplicate here.
 
-        // Account CSS + JS (my-account route, or a page carrying [titancart_account] — B92, S555).
-        if ( get_query_var( 'tc_account' ) || ( $sc_content !== '' && has_shortcode( $sc_content, 'titancart_account' ) ) ) {
+        // Account CSS + JS (my-account route, or a page carrying [titancart_account] — B92, S555;
+        // [titancart_my_orders] too — B148, S566: its list wears the same #tc-account styles).
+        if ( get_query_var( 'tc_account' ) || ( $sc_content !== '' && ( has_shortcode( $sc_content, 'titancart_account' ) || has_shortcode( $sc_content, 'titancart_my_orders' ) ) ) ) {
             $acct_css = TITANCART_PATH . 'assets/css/account.css';
             if ( file_exists( $acct_css ) ) {
                 wp_enqueue_style( 'titancart-account-css', TITANCART_URL . 'assets/css/account.css', [ 'titancart-frontend' ], filemtime( $acct_css ) );

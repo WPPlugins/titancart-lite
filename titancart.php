@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.79
+ * Version:     0.2.80
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.79' );
+define( 'TITANCART_VERSION',     '0.2.80' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -1581,14 +1581,13 @@ if ( ! function_exists( 'titancart_login_url' ) ) {
      * This helper:
      *   - Defaults the redirect to the current URL via `$_SERVER['REQUEST_URI']`
      *     (reliable; never leaks like `get_permalink()` can).
-     *   - Routes through `/my-account/`. The themed login template at
-     *     `templates/account/login-register.php` honors `?redirect_to=` and
-     *     forwards it to `wp_login_url()` for the actual auth POST, so the
-     *     customer ultimately lands back where they started.
+     *   - Routes through `/my-account/`. The account template
+     *     (`templates/account/dashboard.php`, route AND shortcode since B148,
+     *     S566) signs the customer in on the page and then redirects to the
+     *     validated `?redirect_to=`, so they land back where they started.
      *
      * Safety: the redirect target is validated by `wp_validate_redirect()` in
-     * `AccountsModule::render_account()` and `login-register.php` before being
-     * used as a form action, preventing open-redirect abuse.
+     * `dashboard.php` before use, preventing open-redirect abuse.
      *
      * @param string|null $redirect Where to send the customer after login.
      *                              When null/empty, defaults to current URL.
@@ -2111,6 +2110,45 @@ if ( ! function_exists( 'titancart_client_ip' ) ) {
 		$raw = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REMOTE_ADDR'] ) ) : '';
 		$ip  = filter_var( trim( $raw ), FILTER_VALIDATE_IP );
 		return is_string( $ip ) ? $ip : '';
+	}
+}
+
+if ( ! function_exists( 'titancart_pager_window' ) ) {
+	/**
+	 * Page numbers to print for a pager: first, last, the current page and
+	 * $around on either side, with 'gap' where pages are skipped. B148 (S566):
+	 * a 60-page order history printed every number in one unwrapped row.
+	 *
+	 * @param int $current Current page (1-based).
+	 * @param int $total   Total pages.
+	 * @param int $around  Pages shown each side of the current one.
+	 * @return array<int|string> Ints and the string 'gap'; [] when one page.
+	 */
+	function titancart_pager_window( int $current, int $total, int $around = 2 ): array {
+		if ( $total <= 1 ) {
+			return [];
+		}
+		$current = max( 1, min( $total, $current ) );
+		$pages   = [ 1, $total ];
+		for ( $i = $current - $around; $i <= $current + $around; $i++ ) {
+			if ( $i >= 1 && $i <= $total ) {
+				$pages[] = $i;
+			}
+		}
+		$pages = array_values( array_unique( $pages ) );
+		sort( $pages );
+		$out  = [];
+		$prev = 0;
+		foreach ( $pages as $p ) {
+			if ( $prev && $p - $prev === 2 ) {
+				$out[] = $p - 1; // a gap hiding a single page shows the page instead
+			} elseif ( $prev && $p - $prev > 2 ) {
+				$out[] = 'gap';
+			}
+			$out[] = $p;
+			$prev  = $p;
+		}
+		return $out;
 	}
 }
 

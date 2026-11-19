@@ -101,6 +101,20 @@ class WishlistManager {
             return true; // idempotent
         }
 
+        // S566 (0.2.80): the Wishlist card's "Maximum items per wish list"
+        // (0 = unlimited) was advertised since the card shipped and never read.
+        $max_items = \TitanCart\Services\SettingsService::int( 'wishlist', 'max_wishlist_items', 50, 0 );
+        if ( $max_items > 0 && $this->get_count( $customer_id ) >= $max_items ) {
+            return new \WP_Error(
+                'tc_wishlist_full',
+                sprintf(
+                    /* translators: %d: the merchant's maximum number of wish list items */
+                    __( 'Your wish list is full (%d items). Remove something to add more.', 'titancart-lite' ),
+                    $max_items
+                )
+            );
+        }
+
         // Verify product exists and is active.
         $product = $db->getRow(
             "SELECT id, status FROM {$db->table('products')} WHERE id = ?i LIMIT 1",
