@@ -63,6 +63,16 @@ class StripeGateway extends AbstractGateway {
         return true;
     }
 
+    /**
+     * B154 (0.2.82): Stripe is the one gateway that vaults WITHOUT a charge —
+     * `process_payment()`'s `$vault_only` branch creates a SetupIntent
+     * (`create_setup_intent()`), `verify_setup_intent()` /
+     * `handle_setup_intent_succeeded()` finish it. See AbstractGateway.
+     */
+    public function supports_vault_only(): bool {
+        return true;
+    }
+
     public function get_settings_fields(): array {
         $fields = [
             [

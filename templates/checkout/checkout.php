@@ -398,19 +398,13 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 </h2>
 
                 <?php
-                // S491 (KI-79 follow-up): when the cart holds a subscription, core
-                // has already removed every payment method that cannot be charged
-                // automatically on renewal (Venmo, Cash on Delivery, Check, …).
-                // Say so — a shopper who used Venmo last week should not wonder
-                // where it went. Works in the Prism theme too (data-driven).
-                $_tc_pay_restriction = is_array( $data['payment_restriction'] ?? null ) ? $data['payment_restriction'] : null;
-                if ( $_tc_pay_restriction && ! empty( $_tc_pay_restriction['message'] ) ) : ?>
-                    <div class="tc-checkout__payment-notice" role="note"
-                         style="display:flex;gap:10px;align-items:flex-start;padding:12px 14px;margin-bottom:14px;border:1px solid #F59E0B;border-radius:8px;background:#FFFBEB;color:#92400E;font-size:13px;line-height:1.5;">
-                        <span aria-hidden="true">🔁</span>
-                        <span><?php echo esc_html( $_tc_pay_restriction['message'] ); ?></span>
-                    </div>
-                <?php endif; ?>
+                // S491 (KI-79 follow-up) / B154 (0.2.82): when core removed payment
+                // methods from the picker — a subscription cart, a pre-order cart —
+                // say so; a shopper who used Venmo last week should not wonder where
+                // it went. The notice is a core partial shared with the Marketplace
+                // checkout (#819 — extract, never copy); data-driven, Prism too.
+                \TitanCart\Storefront\TemplateLoader::get_template( 'checkout/partials/payment-restriction.php', [ 'payment_restriction' => $data['payment_restriction'] ?? null ] );
+                ?>
 
                 <?php if ( ! empty( $payment_methods ) ) : ?>
                     <div class="tc-payment-methods" id="tc-payment-methods"<?php echo $tc_pm_nothing_to_pay ? ' hidden' : ''; ?>>
@@ -1049,6 +1043,18 @@ $tc_stripe_js    = <<<'JS'
         btn.classList.toggle( 'tc-btn--loading', !! disabled );
     }
 
+    // B159 (0.2.82): the v2 / Turnstile token was spent by the server's verify
+    // call whatever failed after it (CheckoutController verifies BEFORE
+    // place_order), so the widget is reset after EVERY spent-token failure or
+    // the next Place Order fails verification until a reload. Not folded into
+    // resetPlaceBtn(): the pre-fetch branches (card tokenise errors, not-ready guards) call that with a fresh
+    // token. The helper is undefined without a widget (logged in, v3, or off).
+    function botReset() {
+        if ( window.titancartBotReset ) {
+            window.titancartBotReset( document.getElementById( 'tc-checkout' ) || document );
+        }
+    }
+
     function resetPlaceBtn() {
         var btn = document.getElementById( 'tc-place-order-btn' );
         if ( ! btn ) return;
@@ -1169,6 +1175,7 @@ $tc_stripe_js    = <<<'JS'
                     if ( fi ) fi.classList.add( 'tc-input--error' );
                 } );
 
+                botReset();
                 resetPlaceBtn();
                 return;
             }
@@ -1220,6 +1227,7 @@ $tc_stripe_js    = <<<'JS'
 
                     if ( stripeResult.error ) {
                         showStripeError( stripeResult.error.message || 'Your card was declined.' );
+                        botReset();
                         resetPlaceBtn();
                         return;
                     }
@@ -1258,10 +1266,12 @@ $tc_stripe_js    = <<<'JS'
                     }
 
                     showStripeError( 'Payment did not complete. Please try again.' );
+                    botReset();
                     resetPlaceBtn();
 
                 } ).catch( function ( err ) {
                     showStripeError( 'Stripe error: ' + ( err && err.message ? err.message : 'unknown' ) );
+                    botReset();
                     resetPlaceBtn();
                 } );
 
@@ -1275,11 +1285,13 @@ $tc_stripe_js    = <<<'JS'
             }
 
             showBanner( result.message || 'Order placed, but no next step was returned.' );
+            botReset();
             resetPlaceBtn();
 
         } )
         .catch( function () {
             showBanner( 'Connection error. Please try again.' );
+            botReset();
             resetPlaceBtn();
         } );
     } );

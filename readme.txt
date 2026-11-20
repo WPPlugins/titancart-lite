@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.81
+Stable tag: 0.2.82
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.82 =
+* Fixed: with reCAPTCHA v2 or Cloudflare Turnstile, a guest checkout paid by a card entered on the page (Stripe, Authorize.net, Square) or by Venmo that failed once — an address error, a declined card, a cancelled Venmo window — could not be re-submitted without reloading. The widget now resets on those paths too; 0.2.81 covered offline methods, PayPal and free orders.
+* Fixed: a Subscriptions pre-order (nothing charged until the launch date) offered PayPal, Square and Authorize.net, which cannot save a card without a charge, and the order then failed with the gateway's own error. They are now hidden at checkout for a pre-order with a note saying why, and the server refuses them. Needs Subscriptions 1.0.9.
+* Changed: Email Campaigns' subscriber, list and campaign queries run through TitanCart's database layer. Send-log and campaign "sent" times are now recorded in UTC like every other TitanCart timestamp; earlier rows keep their local-time stamps.
 
 = 0.2.81 =
 * Fixed: on a page built with the [titancart_account] shortcode every account link — the sidebar, the dashboard cards, order rows, "View all", "Back to My Orders", breadcrumbs, "Forgot Password?" — now stays on that page; they led to /my-account/. Signing in or registering on such a page also stays on it. The page no longer prints a second "My Account" hero above the host page's own title.

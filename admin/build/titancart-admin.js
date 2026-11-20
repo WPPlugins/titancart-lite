@@ -21179,7 +21179,7 @@
                     /* Preorder / Delayed Start */
                     h(Card, { cardBg, borderColor, dark, style:{ padding:S.xl } },
                         h('h3', { style:{ fontSize:15, fontWeight:600, marginBottom:S.lg } }, 'Preorder / Delayed Start'),
-                        Toggle('preorder_mode', 'Preorder Mode', 'Take $0 at signup and defer the first charge to the launch date below. New subscriptions are free until then and the card is securely saved for the first charge. Automatically stands down once the launch date passes.'),
+                        Toggle('preorder_mode', 'Preorder Mode', 'Take $0 at signup and defer the first charge to the launch date below. New subscriptions are free until then and the card is securely saved for the first charge. Automatically stands down once the launch date passes. Saving a card without a charge needs Stripe: while a pre-order is in the cart, PayPal, Square and Authorize.net are hidden at checkout with a note explaining why.'),
                         TextInput('preorder_floor_date', 'Launch / First-Charge Date', 'Subscriptions started while preorder mode is on bill for the first time on this date. Changing it re-schedules every not-yet-charged preorder subscription.', 'date')
                     ),
 

@@ -123,6 +123,55 @@ class CheckoutManager {
             }
         }
 
+        // B154 (0.2.82): a cart that must be VAULTED WITHOUT A CHARGE — a
+        // Subscriptions pre-order, where the plan line is $0 until the launch
+        // date and the card is saved now for the first charge then — needs more
+        // than a vaulting gateway: only one that can save a card on a $0 order
+        // (`AbstractGateway::supports_vault_only()`, Stripe today). PayPal /
+        // Square / Authorize.net would receive a $0 charge their API refuses
+        // and the shopper would read the gateway's raw error. Same contract as
+        // KI-79 above: core asks a question with a safe default, the extension
+        // claims it, this picker is the courtesy layer and place_order() the
+        // gate. The two restrictions compose — a pre-order cart is also a
+        // subscription cart — so the names hidden here join the KI-79 list and
+        // the pre-order sentence (the stricter reason) is the one shown.
+        if ( (bool) apply_filters( 'titancart_cart_requires_vault_only', false, $cart ) ) {
+            $vault_hidden    = [];
+            $payment_methods = array_values( array_filter(
+                $payment_methods,
+                function ( array $method ) use ( &$vault_hidden ): bool {
+                    $gateway = GatewayRegistry::instance()->make( (string) ( $method['gateway'] ?? '' ) );
+                    $ok      = $gateway instanceof AbstractGateway && $gateway->supports_vault_only();
+                    if ( ! $ok ) {
+                        $vault_hidden[] = (string) ( $method['label'] ?? $method['name'] ?? $method['gateway'] ?? '' );
+                    }
+                    return $ok;
+                }
+            ) );
+            $all_hidden = array_values( array_filter( array_unique( array_merge(
+                is_array( $payment_restriction['hidden'] ?? null ) ? $payment_restriction['hidden'] : [],
+                $vault_hidden
+            ) ) ) );
+            if ( ! empty( $all_hidden ) || empty( $payment_methods ) ) {
+                $payment_restriction = [
+                    'reason'  => 'preorder',
+                    'hidden'  => $all_hidden,
+                    'message' => ! empty( $all_hidden )
+                        ? sprintf(
+                            /* translators: %s: comma-separated list of payment method names that were removed from the picker. */
+                            _n(
+                                'Your order is a pre-order: nothing is charged today and your card is saved for the launch date. %s cannot save a card without a charge, so it is not available for this order.',
+                                'Your order is a pre-order: nothing is charged today and your card is saved for the launch date. %s cannot save a card without a charge, so they are not available for this order.',
+                                count( $all_hidden ),
+                                'titancart-lite'
+                            ),
+                            implode( ', ', $all_hidden )
+                        )
+                        : __( 'Your order is a pre-order, and none of this store\'s payment methods can save a card without charging it. Please contact us to complete your order.', 'titancart-lite' ),
+                ];
+            }
+        }
+
         // S138 Phase 5 (mixed-content reread): digital-only carts skip the
         // shipping pipeline entirely. The picker is forced empty so the JS
         // doesn't render method radios; the template uses the explicit
@@ -394,6 +443,19 @@ class CheckoutManager {
             if ( ! $gateway instanceof AbstractGateway || ! $gateway->supports_subscriptions() ) {
                 return $this->fail( __(
                     'The selected payment method cannot be used for a subscription. Please choose a card or PayPal payment method.',
+                    'titancart-lite'
+                ) );
+            }
+        }
+
+        // B154 (0.2.82): the load-bearing half of the pre-order rule above
+        // (get_checkout_data() only hides). Same NULL-gateway reasoning as the
+        // KI-79 gate: an unresolvable gateway is an incapable one.
+        if ( (bool) apply_filters( 'titancart_cart_requires_vault_only', false, $cart ) ) {
+            $gateway = $this->resolve_gateway_for_method( $payment_method_id );
+            if ( ! $gateway instanceof AbstractGateway || ! $gateway->supports_vault_only() ) {
+                return $this->fail( __(
+                    'This pre-order saves your card without charging it today, and the selected payment method cannot do that. Please choose another payment method.',
                     'titancart-lite'
                 ) );
             }

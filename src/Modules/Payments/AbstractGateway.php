@@ -591,4 +591,28 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
     public function supports_subscriptions(): bool {
         return false;
     }
+
+    /**
+     * Can this gateway SAVE a card without charging it — a $0 order whose
+     * payment is deferred (a Subscriptions pre-order: the plan line is $0 until
+     * the launch date, the card is vaulted now and charged then)?
+     *
+     * Stricter than `supports_subscriptions()`: a gateway may vault a token ON
+     * a charge (PayPal `store_in_vault`, Square CreateCard after /payments,
+     * Authorize.net `createProfile` on authCapture) and still have no way to
+     * vault WITHOUT one. Only Stripe has that path today (SetupIntent,
+     * `StripeGateway::process_payment()` vault-only branch); the other three
+     * carry the B36 stubs and, given a $0 order, would send their API a $0
+     * charge it refuses — the shopper then sees the gateway's raw error.
+     *
+     * Same idiom as `supports_subscriptions()`: default `false`, capable
+     * gateways override. Read by `CheckoutManager` when the cart claims
+     * `titancart_cart_requires_vault_only` (B154, 0.2.82).
+     *
+     * @since 0.2.82 (B154)
+     * @return bool True only if this gateway can vault a token on a $0 order.
+     */
+    public function supports_vault_only(): bool {
+        return false;
+    }
 }
