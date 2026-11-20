@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.80
+Stable tag: 0.2.81
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.81 =
+* Fixed: on a page built with the [titancart_account] shortcode every account link — the sidebar, the dashboard cards, order rows, "View all", "Back to My Orders", breadcrumbs, "Forgot Password?" — now stays on that page; they led to /my-account/. Signing in or registering on such a page also stays on it. The page no longer prints a second "My Account" hero above the host page's own title.
+* Fixed: the shop, category, tag and brand pages window their page numbers (first, last, the current page ±2, "…" between) and wrap instead of printing every page number in one row — on the first load, after a filter or sort, and with "Pagination on top". The same window the My Account orders list uses.
+* Fixed: with reCAPTCHA v2 or Cloudflare Turnstile, a review or a guest checkout that failed once (a missing rating, an address error, a declined card, a failed check) could not be re-submitted without reloading — the widget now resets after every failed attempt. reCAPTCHA v3 was not affected.
+* Fixed: a page whose builder stores its layout outside the page content (so WordPress cannot see the shortcode in it) now loads the storefront styles and scripts for every TitanCart shortcode, and the account shortcode's sign-in form works on it.
 
 = 0.2.80 =
 * Fixed: a page built with the [titancart_account] shortcode now shows the same styled Sign In / Sign Up cards and account sections as /my-account/ — the sign-in form and the orders, addresses and profile pages on such a page rendered unstyled. The [titancart_my_orders] list wears the same styles.

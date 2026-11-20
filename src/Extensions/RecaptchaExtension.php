@@ -335,12 +335,47 @@ JS;
 			// B131 (0.2.78): Cloudflare's loader, verbatim (implicit rendering of
 			// .cf-turnstile — no glue, the v3 interception above stays Google-only).
 			wp_enqueue_script( 'titancart-recaptcha-api', 'https://challenges.cloudflare.com/turnstile/v0/api.js', [], null, [ 'in_footer' => true, 'strategy' => 'defer' ] ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- api.js URL is verbatim per Cloudflare.
+			self::print_reset_helper(); // B152 (0.2.81)
 			return;
 		}
 
 		// v2 — api.js auto-renders .g-recaptcha; no extra glue required.
 		// WP.org R1 🅱1: properly enqueued with async strategy (was a raw async/defer tag).
 		wp_enqueue_script( 'titancart-recaptcha-api', 'https://www.google.com/recaptcha/api.js', [], null, [ 'in_footer' => true, 'strategy' => 'async' ] ); // phpcs:ignore WordPress.WP.EnqueuedResourceParameters.MissingVersion -- api.js URL is verbatim per Google.
+		self::print_reset_helper(); // B152 (0.2.81)
+	}
+
+	/**
+	 * B152 (0.2.81): window.titancartBotReset( scope ) for the v2 checkbox and
+	 * Turnstile. Their token is single-use and the server spends it on
+	 * siteverify BEFORE anything else is validated (ReviewController::create,
+	 * CheckoutController::place_order), so a fetch-based form (reviews.js,
+	 * checkout.js) must reset its widget after EVERY failed submit — a missing
+	 * rating or an invalid address included — or the next submit fails
+	 * verification and the customer has to reload. v3 executes a fresh token
+	 * per submit and never needs this; the login / register forms are classic
+	 * POSTs that reload. grecaptcha.reset() without a widget id resets the
+	 * first widget on the page — the only one on a PDP or the checkout.
+	 * Rides the same stub handle as the v3 glue: an inline script attached
+	 * after the async / defer loader would make WordPress drop its strategy.
+	 */
+	private static function print_reset_helper(): void {
+		$tc_reset_js = <<<'JS'
+(function(){
+	'use strict';
+	window.titancartBotReset = function (scope) {
+		var root = scope && scope.querySelector ? scope : document;
+		try {
+			var ts = root.querySelector('.cf-turnstile');
+			if (ts && window.turnstile && window.turnstile.reset) { window.turnstile.reset(ts); return; }
+			if (root.querySelector('.g-recaptcha') && window.grecaptcha && window.grecaptcha.reset) { window.grecaptcha.reset(); }
+		} catch (e) { /* widget not rendered yet — nothing to reset */ }
+	};
+})();
+JS;
+		wp_register_script( 'titancart-recaptcha-inline', false, [], TITANCART_VERSION, true );
+		wp_enqueue_script( 'titancart-recaptcha-inline' );
+		wp_add_inline_script( 'titancart-recaptcha-inline', $tc_reset_js );
 	}
 
 	/* ══════════════════════════════════════════════════════════════════════

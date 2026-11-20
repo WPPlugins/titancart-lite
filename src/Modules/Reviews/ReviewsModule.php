@@ -113,6 +113,7 @@ class ReviewsModule {
      * @return string
      */
     public function render_reviews( array $atts = [] ): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         if ( ! self::storefront_enabled() ) {
             return '';
         }
@@ -167,6 +168,7 @@ class ReviewsModule {
      * @return string
      */
     public function render_review_form( array $atts = [] ): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         if ( ! self::storefront_enabled() ) {
             return '';
         }

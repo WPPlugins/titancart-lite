@@ -119,6 +119,7 @@ class OrdersModule {
      * @return string HTML output.
      */
     public function my_orders_shortcode(): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets( 'account' ); // B157 (0.2.81): builder-meta pages
         if ( ! is_user_logged_in() ) {
             return '<p class="tc-login-notice">'
                 . sprintf(

@@ -66,6 +66,7 @@ class CartModule {
      * @return string HTML
      */
     public function cart_shortcode(): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         $manager = new CartManager();
         $cart    = $manager->get_cart();
         // B92-1b (S555): is_shortcode → the template skips get_header()/get_footer().

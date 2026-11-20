@@ -26,6 +26,7 @@ class CheckoutModule {
 
     /** [titancart_checkout] */
     public function checkout_shortcode(): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets( 'checkout' ); // B157 (0.2.81): builder-meta pages
         $manager = new CheckoutManager();
         $data    = $manager->get_checkout_data();
         // B92-1b (S555): is_shortcode → the template skips get_header()/get_footer().

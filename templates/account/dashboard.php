@@ -20,6 +20,26 @@ $section = $section ?? 'dashboard';
 $is_shortcode = $is_shortcode ?? false; // B92-1b (S555): [titancart_account] host page prints its own header/footer.
 $symbol  = \TitanCart\Services\CurrencyService::primary_symbol();
 
+// B156 (0.2.81): every link inside the account area goes through $acct_url so a
+// [titancart_account] host page keeps the customer on itself
+// (?tc_account_page=<slug>) while the /my-account/ route keeps its sub-paths.
+// Built from the host page's permalink, not the request URI, so a view= or
+// tc_page= never rides along. $args = extra query vars (view, tc_page). A
+// section the shortcode cannot serve (an extension's — see
+// AccountsModule::shortcode_sections()) keeps its route URL, as before.
+$acct_url = static function ( string $slug = '', array $args = [] ) use ( $base, $is_shortcode ): string {
+    $sub = ( $slug !== '' && $slug !== 'dashboard' ) ? $slug : '';
+    if ( $is_shortcode && ( $sub === '' || in_array( $sub, \TitanCart\Modules\Accounts\AccountsModule::shortcode_sections(), true ) ) ) {
+        $url = (string) get_permalink() ?: $base;
+        if ( $sub !== '' ) {
+            $args = [ 'tc_account_page' => $sub ] + $args;
+        }
+    } else {
+        $url = $sub !== '' ? $base . $sub . '/' : $base;
+    }
+    return $args ? add_query_arg( $args, $url ) : $url;
+};
+
 // B148 (S566): the login / register POST handlers live in
 // AccountsModule::process_auth_post() so a shortcode host page can run them at
 // template_redirect — before the theme sends output. The route reaches this
@@ -50,8 +70,8 @@ if ( ! $_show_referral && \TitanCart\REST\Extensions\ExtensionsController::is_ac
 
 // ── Helper: render an order table row ───────────────────────────────────
 if ( ! function_exists( 'titancart_render_order_row' ) ) : // B92 (S555): the block editor renders page content twice per save (content + excerpt), so a shortcode template can be included twice in one request.
-function titancart_render_order_row( $o, $base, $symbol, $show_view = true ) {
-    $ourl   = $base . 'orders/?view=' . (int) $o['id'];
+function titancart_render_order_row( $o, $orders_url, $symbol, $show_view = true ) {
+    $ourl   = add_query_arg( 'view', (int) $o['id'], $orders_url ); // B156 (0.2.81): $orders_url = $acct_url( 'orders' ) — route or shortcode host page
     $scolor = $o['status_color'] ?? '#71797E';
     $slabel = $o['status_label'] ?? ucfirst( $o['status_handle'] ?? '—' );
     $fi     = $o['first_item'] ?? null;
@@ -165,12 +185,14 @@ $_acct_section_label  = ! empty( $logged_in ) && $section !== 'dashboard'
 // ── Page header (0.2.36: Storefront\PageHeader — Settings → General → Page Header).
 $_ph_crumbs = [ [ 'label' => __( 'Home', 'titancart-lite' ), 'url' => home_url( '/' ) ] ];
 if ( $_acct_section_label ) {
-    $_ph_crumbs[] = [ 'label' => __( 'My Account', 'titancart-lite' ), 'url' => home_url( '/my-account/' ) ];
+    $_ph_crumbs[] = [ 'label' => __( 'My Account', 'titancart-lite' ), 'url' => $acct_url() ];
     $_ph_crumbs[] = [ 'label' => $_acct_section_label ];
 } else {
     $_ph_crumbs[] = [ 'label' => __( 'My Account', 'titancart-lite' ) ];
 }
-$_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
+// B156 (0.2.81): under [titancart_account] the host page prints its own title —
+// no hero and no fallback banner (true = "already rendered" to both branches).
+$_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render( [
     'page'   => 'account',
     'title'  => __( 'My Account', 'titancart-lite' ),
     'crumbs' => $_ph_crumbs,
@@ -240,7 +262,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                         <input type="checkbox" name="tc_remember" value="1">
                         <span>Remember me</span>
                     </label>
-                    <a href="<?php echo esc_url( wp_lostpassword_url( $base ) ); ?>" class="tc-auth-link">Forgot Password?</a>
+                    <a href="<?php echo esc_url( wp_lostpassword_url( $acct_url() ) ); ?>" class="tc-auth-link">Forgot Password?</a>
                 </div>
                 <?php do_action( 'titancart_recaptcha_field', 'login' ); ?>
                 <button type="submit" class="tc-btn tc-btn--primary tc-btn--full tc-btn--large">Login</button>
@@ -425,7 +447,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
             <a href="<?php echo esc_url( home_url( '/' ) ); ?>">Home</a>
             <span class="tc-sep">›</span>
             <?php if ( $section !== 'dashboard' ) : ?>
-                <a href="<?php echo esc_url( $base ); ?>">My Account</a>
+                <a href="<?php echo esc_url( $acct_url() ); ?>">My Account</a>
                 <span class="tc-sep">›</span>
                 <span><?php
                     $labels = [ 'orders' => 'My Orders', 'wishlist' => 'Wishlist', 'addresses' => 'Addresses', 'profile' => 'My Profile', 'groups' => 'Customer Groups', 'subscriptions' => 'My Subscriptions' ];
@@ -505,7 +527,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <div class="tc-account__nav-heading"><?php echo esc_html( $g_label ); ?></div>
                 <?php endif; ?>
                 <?php foreach ( $grouped[ $g ] as $slug => $item ) :
-                    $href   = $slug === 'dashboard' ? $base : $base . $slug . '/';
+                    $href   = $acct_url( $slug ); // B156 (0.2.81): stays on a shortcode host page
                     $active = ( $section === $slug ) ? ' tc-active' : '';
                 ?>
                     <a href="<?php echo esc_url( $href ); ?>" class="tc-account__nav-item<?php echo esc_attr( $active ); ?>">
@@ -558,13 +580,13 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
 
             <div class="tc-dash__quicknav">
                 <?php if ( $show_orders ) : ?>
-                <a href="<?php echo esc_url( $base . 'orders/' ); ?>" class="tc-dash__card"><i class="bi bi-bag-check"></i><span>My Orders</span></a>
+                <a href="<?php echo esc_url( $acct_url( 'orders' ) ); ?>" class="tc-dash__card"><i class="bi bi-bag-check"></i><span>My Orders</span></a>
                 <?php endif; ?>
                 <?php if ( \TitanCart\REST\Extensions\ExtensionsController::is_active( 'rewards' ) ) : ?>
-                <a href="<?php echo esc_url( $base . 'rewards/' ); ?>" class="tc-dash__card"><i class="bi bi-star"></i><span>Rewards</span></a>
+                <a href="<?php echo esc_url( $acct_url( 'rewards' ) ); ?>" class="tc-dash__card"><i class="bi bi-star"></i><span>Rewards</span></a>
                 <?php endif; ?>
-                <a href="<?php echo esc_url( $base . 'addresses/' ); ?>" class="tc-dash__card"><i class="bi bi-geo-alt"></i><span>Addresses</span></a>
-                <a href="<?php echo esc_url( $base . 'profile/' ); ?>" class="tc-dash__card"><i class="bi bi-person-square"></i><span>Profile</span></a>
+                <a href="<?php echo esc_url( $acct_url( 'addresses' ) ); ?>" class="tc-dash__card"><i class="bi bi-geo-alt"></i><span>Addresses</span></a>
+                <a href="<?php echo esc_url( $acct_url( 'profile' ) ); ?>" class="tc-dash__card"><i class="bi bi-person-square"></i><span>Profile</span></a>
                 <a href="<?php echo esc_url( titancart_shop_url() ); ?>" class="tc-dash__card"><i class="bi bi-shop"></i><span>Continue Shopping</span></a>
             </div>
 
@@ -572,13 +594,13 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
             <div class="tc-dash__section">
                 <div class="tc-dash__section-head">
                     <h3>Recent Orders</h3>
-                    <a href="<?php echo esc_url( $base . 'orders/' ); ?>" class="tc-link">View all →</a>
+                    <a href="<?php echo esc_url( $acct_url( 'orders' ) ); ?>" class="tc-link">View all →</a>
                 </div>
                 <div class="tc-orders-table-wrap">
                     <table class="tc-orders-table">
                         <thead><tr><th>Order</th><th>Date</th><th>Status</th><th>Total</th><th>Product</th><th></th></tr></thead>
                         <tbody>
-                            <?php foreach ( array_slice( $orders, 0, 5 ) as $o ) { titancart_render_order_row( $o, $base, $symbol, true ); } ?>
+                            <?php foreach ( array_slice( $orders, 0, 5 ) as $o ) { titancart_render_order_row( $o, $acct_url( 'orders' ), $symbol, true ); } ?>
                         </tbody>
                     </table>
                 </div>
@@ -595,7 +617,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
             <div class="tc-dash__section">
                 <div class="tc-dash__section-head">
                     <h3><?php esc_html_e( 'Customer Groups', 'titancart-lite' ); ?></h3>
-                    <a href="<?php echo esc_url( empty( $is_shortcode ) ? $base . 'groups/' : add_query_arg( 'tc_account_page', 'groups' ) ); ?>" class="tc-link"><?php esc_html_e( 'Manage →', 'titancart-lite' ); ?></a>
+                    <a href="<?php echo esc_url( $acct_url( 'groups' ) ); ?>" class="tc-link"><?php esc_html_e( 'Manage →', 'titancart-lite' ); ?></a>
                 </div>
                 <div class="tc-orders-table-wrap">
                     <table class="tc-orders-table">
@@ -631,7 +653,7 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
         <div class="tc-order-detail">
 
             <!-- Back link -->
-            <a href="<?php echo esc_url( $base . 'orders/' ); ?>" class="tc-od__back">
+            <a href="<?php echo esc_url( $acct_url( 'orders' ) ); ?>" class="tc-od__back">
                 <i class="bi bi-arrow-left"></i> <?php esc_html_e( 'Back to My Orders', 'titancart-lite' ); ?>
             </a>
 
@@ -915,14 +937,14 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 <table class="tc-orders-table">
                     <thead><tr><th>Order#</th><th>Date</th><th>Status</th><th>Total</th><th>Product</th></tr></thead>
                     <tbody>
-                        <?php foreach ( $orders as $o ) { titancart_render_order_row( $o, $base, $symbol, false ); } ?>
+                        <?php foreach ( $orders as $o ) { titancart_render_order_row( $o, $acct_url( 'orders' ), $symbol, false ); } ?>
                     </tbody>
                 </table>
             </div>
             <?php if ( ! empty( $orders_pages ) && (int) $orders_pages > 1 ) :
                 // B148 (S566): the list stopped at orders_per_page with no way to the
                 // older orders. ?tc_page= (not WP's paged — that 404s a custom route).
-                $_op_base = empty( $is_shortcode ) ? $base . 'orders/' : add_query_arg( 'tc_account_page', 'orders' );
+                $_op_base = $acct_url( 'orders' ); // B156 (0.2.81)
                 $_op_cur  = max( 1, (int) ( $orders_page ?? 1 ) );
             ?>
             <nav class="tc-pagination tc-myorders__pager" aria-label="<?php esc_attr_e( 'Order history pages', 'titancart-lite' ); ?>">
@@ -1521,7 +1543,7 @@ JS;
             <div class="tc-dash__empty">
                 <i class="bi bi-exclamation-circle" style="font-size:48px;color:#71797E;display:block;margin-bottom:12px"></i>
                 <p><?php esc_html_e( 'This section is not available.', 'titancart-lite' ); ?></p>
-                <a href="<?php echo esc_url( $base ); ?>" class="tc-btn tc-btn--primary"><?php esc_html_e( 'Back to My Account', 'titancart-lite' ); ?></a>
+                <a href="<?php echo esc_url( $acct_url() ); ?>" class="tc-btn tc-btn--primary"><?php esc_html_e( 'Back to My Account', 'titancart-lite' ); ?></a>
             </div>
         <?php else :
             echo $_tc_section_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- extension-rendered section markup, escaped at its own echo sites.

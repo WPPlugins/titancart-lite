@@ -35,6 +35,7 @@ class CommentsModule {
      * @return string
      */
     public static function render_testimonials_page( $atts = [] ): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         $atts = shortcode_atts( [
             'count'      => 12,
             'min_rating' => 0,

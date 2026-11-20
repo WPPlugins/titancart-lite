@@ -40,6 +40,7 @@ class FaqModule {
      * single     only one answer open at a time (default 1)
      */
     public static function render_shortcode( $atts = [] ): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         $atts = shortcode_atts( [
             'category'   => '',
             'open_first' => '0',

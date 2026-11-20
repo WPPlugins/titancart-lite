@@ -652,6 +652,12 @@
                     if ( err.errors && Object.keys( err.errors ).length ) {
                         showErrors( err.errors );
                     }
+                    // B152 (0.2.81): the v2 / Turnstile token was spent by the server's
+                    // verify call whatever failed after it (an address error, a declined
+                    // card) — a fresh widget, or the next Place Order fails verification.
+                    if ( window.titancartBotReset ) {
+                        window.titancartBotReset( document.getElementById( 'tc-checkout' ) || document );
+                    }
                 }
             } );
         }

@@ -61,6 +61,7 @@ class WishlistModule {
      * @return string
      */
     public function render_wishlist( array $atts = [] ): string {
+        \TitanCart\Storefront\StorefrontModule::ensure_assets(); // B157 (0.2.81): builder-meta pages
         ob_start();
 
         // Shared wishlist via ?tc_wishlist=<key>

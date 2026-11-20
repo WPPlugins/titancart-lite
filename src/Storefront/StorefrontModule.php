@@ -2893,6 +2893,116 @@ JS;
         return false;
     }
 
+    /** B157: true = enqueue_assets() must pass its gate (a shortcode asked); $assets_done = its body already ran. */
+    private static bool $global_enqueued = false;
+    private static bool $assets_done     = false;
+
+    /**
+     * B157 (0.2.81): a page builder that keeps its layout in post meta never
+     * matches has_shortcode() on post_content, so such a page got neither the
+     * storefront stack nor its route bundle (account.css, checkout.js…). Every
+     * core shortcode callback calls this first, at render time: the stack is
+     * enqueued once (print_late_styles() prints a late stylesheet in the
+     * footer; every script here is already in_footer), and the named bundle
+     * rides along. Idempotent — a page the wp_enqueue_scripts pass already
+     * served gets nothing twice.
+     *
+     * @param string $bundle '' | 'account' | 'checkout' | 'shop'
+     */
+    public static function ensure_assets( string $bundle = '' ): void {
+        if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+            return;
+        }
+        if ( ! self::$assets_done ) {
+            self::$global_enqueued = true; // the gate below honours it
+            self::enqueue_assets();
+        }
+        switch ( $bundle ) {
+            case 'account':
+                self::enqueue_account_bundle();
+                break;
+            case 'checkout':
+                self::enqueue_checkout_bundle();
+                break;
+            case 'shop':
+                self::enqueue_shop_bundle( true );
+                break;
+        }
+    }
+
+    /** view-mode.js (+ shop.js when $with_shop) — the shop / category / tag / brand / search toolbar scripts. */
+    private static function enqueue_shop_bundle( bool $with_shop ): void {
+        $vm_js = TITANCART_PATH . 'assets/js/view-mode.js';
+        if ( file_exists( $vm_js ) ) {
+            wp_enqueue_script( 'titancart-view-mode', TITANCART_URL . 'assets/js/view-mode.js', [], filemtime( $vm_js ), true );
+        }
+        if ( ! $with_shop ) {
+            return;
+        }
+        $shop_js = TITANCART_PATH . 'assets/js/shop.js';
+        if ( file_exists( $shop_js ) ) {
+            wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart', 'titancart-view-mode' ], TITANCART_VERSION, true );
+        }
+    }
+
+    /** checkout.css + checkout.js with its TitancartCheckout config. */
+    private static function enqueue_checkout_bundle(): void {
+        if ( wp_script_is( 'titancart-checkout', 'enqueued' ) ) {
+            return;
+        }
+        // Checkout-specific CSS with ID-scoped selectors to override theme.
+        $ck_css = TITANCART_PATH . 'assets/css/checkout.css';
+        if ( file_exists( $ck_css ) ) {
+            wp_enqueue_style( 'titancart-checkout-css', TITANCART_URL . 'assets/css/checkout.css', [ 'titancart-frontend' ], filemtime( $ck_css ) );
+        }
+
+        $ck_js = TITANCART_PATH . 'assets/js/checkout.js';
+        if ( file_exists( $ck_js ) ) {
+            wp_enqueue_script( 'titancart-checkout', TITANCART_URL . 'assets/js/checkout.js', [ 'titancart-cart' ], TITANCART_VERSION, true );
+            wp_localize_script( 'titancart-checkout', 'TitancartCheckout', [
+                'apiUrl'   => rest_url( 'titancart/v1' ),
+                'nonce'    => wp_create_nonce( 'wp_rest' ),
+                'currency' => CurrencyService::primary_symbol(),
+                'recaptcha' => is_user_logged_in()
+                    ? null
+                    : \TitanCart\Extensions\RecaptchaExtension::client_config( 'checkout' ),
+                'i18n'     => [
+                    'placing'    => __( 'Placing order…', 'titancart-lite' ),
+                    'placeOrder' => __( 'Place Order', 'titancart-lite' ),
+                    'error'      => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
+                    'recaptcha'  => __( 'Please complete the verification.', 'titancart-lite' ), // B131: provider-neutral (reCAPTCHA or Turnstile)
+                ],
+            ] );
+        }
+    }
+
+    /** account.css + account.js with its TitancartAccount config (my-account route, [titancart_account], [titancart_my_orders]). */
+    private static function enqueue_account_bundle(): void {
+        if ( wp_script_is( 'titancart-account', 'enqueued' ) ) {
+            return;
+        }
+        $acct_css = TITANCART_PATH . 'assets/css/account.css';
+        if ( file_exists( $acct_css ) ) {
+            wp_enqueue_style( 'titancart-account-css', TITANCART_URL . 'assets/css/account.css', [ 'titancart-frontend' ], filemtime( $acct_css ) );
+        }
+        $acct_js = TITANCART_PATH . 'assets/js/account.js';
+        if ( file_exists( $acct_js ) ) {
+            wp_enqueue_script( 'titancart-account', TITANCART_URL . 'assets/js/account.js', [ 'titancart-cart' ], filemtime( $acct_js ), true );
+            wp_localize_script( 'titancart-account', 'TitancartAccount', [
+                'apiUrl'    => rest_url( 'titancart/v1' ),
+                'nonce'     => wp_create_nonce( 'wp_rest' ),
+                'loginUrl'  => wp_login_url( home_url( '/my-account/' ) ),
+                'loggedIn'  => is_user_logged_in(),
+                'i18n'      => [
+                    'saving'  => __( 'Saving…', 'titancart-lite' ),
+                    'saved'   => __( 'Changes saved!', 'titancart-lite' ),
+                    'error'   => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
+                    'confirm_delete' => __( 'Are you sure you want to delete this address?', 'titancart-lite' ),
+                ],
+            ] );
+        }
+    }
+
     public static function enqueue_assets(): void {
         $is_tc = self::is_tc_page();
         $theme = defined( 'TITANCART_THEME_ACTIVE' );
@@ -2904,13 +3014,18 @@ JS;
 
         // On non-TC pages, only load global assets when theme is active
         // (theme homepage has product cards with Add to Cart) — or when the page
-        // carries one of our content shortcodes (FAQ accordion, S478).
-        if ( ! $is_tc && ! $theme ) {
+        // carries one of our content shortcodes (FAQ accordion, S478) — or when
+        // a shortcode callback asked for them at render time (B157, 0.2.81).
+        if ( ! $is_tc && ! $theme && ! self::$global_enqueued ) {
             $post = is_singular() ? get_post() : null;
             if ( ! $post || ! self::has_titancart_shortcode( (string) $post->post_content ) ) {
                 return;
             }
         }
+        if ( self::$assets_done ) {
+            return; // B157: a shortcode rendered before wp_enqueue_scripts already ran this — no second localize / inline style
+        }
+        self::$assets_done = true;
 
         // Bootstrap Icons (used for quantity +/-, cart, heart, etc.).
         // Bundled locally (assets/vendor/, S443/S444) — .org guidelines prohibit
@@ -2970,46 +3085,16 @@ JS;
         // toolbar as the route but got neither script — sort, filters, view
         // toggle and pager were all dead. Both gates widen together: shop.js
         // lists view-mode as a dependency and is dropped without it.
-        $shop_sc = $sc_content !== '' && has_shortcode( $sc_content, 'titancart_shop' );
-        $vm_js = TITANCART_PATH . 'assets/js/view-mode.js';
-        if ( file_exists( $vm_js ) && ( $shop_sc || get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) || get_query_var( 'tc_search' ) ) ) {
-            wp_enqueue_script( 'titancart-view-mode', TITANCART_URL . 'assets/js/view-mode.js', [], filemtime( $vm_js ), true );
+        $shop_sc   = $sc_content !== '' && has_shortcode( $sc_content, 'titancart_shop' );
+        $shop_page = $shop_sc || get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' );
+        if ( $shop_page || get_query_var( 'tc_search' ) ) {
+            // Shop JS (category/shop/tag/brand pages — offcanvas filter, AJAX product grid); search gets view-mode only.
+            self::enqueue_shop_bundle( (bool) $shop_page );
         }
 
-        // Shop JS (category/shop/tag/brand pages — offcanvas filter, AJAX product grid).
-        if ( $shop_sc || get_query_var( 'tc_shop' ) || get_query_var( 'tc_category' ) || get_query_var( 'tc_tag' ) || get_query_var( 'tc_brand' ) ) {
-            $shop_js = TITANCART_PATH . 'assets/js/shop.js';
-            if ( file_exists( $shop_js ) ) {
-                wp_enqueue_script( 'titancart-shop', TITANCART_URL . 'assets/js/shop.js', [ 'titancart-cart', 'titancart-view-mode' ], TITANCART_VERSION, true );
-            }
-        }
-
-        // Checkout JS (only on checkout page).
+        // Checkout CSS + JS (checkout route, or a page carrying [titancart_checkout]).
         if ( get_query_var( 'tc_checkout' ) || ( $sc_content !== '' && has_shortcode( $sc_content, 'titancart_checkout' ) ) ) {
-            // Checkout-specific CSS with ID-scoped selectors to override theme.
-            $ck_css = TITANCART_PATH . 'assets/css/checkout.css';
-            if ( file_exists( $ck_css ) ) {
-                wp_enqueue_style( 'titancart-checkout-css', TITANCART_URL . 'assets/css/checkout.css', [ 'titancart-frontend' ], filemtime( $ck_css ) );
-            }
-
-            $ck_js = TITANCART_PATH . 'assets/js/checkout.js';
-            if ( file_exists( $ck_js ) ) {
-                wp_enqueue_script( 'titancart-checkout', TITANCART_URL . 'assets/js/checkout.js', [ 'titancart-cart' ], TITANCART_VERSION, true );
-                wp_localize_script( 'titancart-checkout', 'TitancartCheckout', [
-                    'apiUrl'   => rest_url( 'titancart/v1' ),
-                    'nonce'    => wp_create_nonce( 'wp_rest' ),
-                    'currency' => CurrencyService::primary_symbol(),
-                    'recaptcha' => is_user_logged_in()
-                        ? null
-                        : \TitanCart\Extensions\RecaptchaExtension::client_config( 'checkout' ),
-                    'i18n'     => [
-                        'placing'    => __( 'Placing order…', 'titancart-lite' ),
-                        'placeOrder' => __( 'Place Order', 'titancart-lite' ),
-                        'error'      => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
-                        'recaptcha'  => __( 'Please complete the verification.', 'titancart-lite' ), // B131: provider-neutral (reCAPTCHA or Turnstile)
-                    ],
-                ] );
-            }
+            self::enqueue_checkout_bundle();
         }
 
         // Reviews JS (only on single product page).
@@ -3039,26 +3124,7 @@ JS;
         // Account CSS + JS (my-account route, or a page carrying [titancart_account] — B92, S555;
         // [titancart_my_orders] too — B148, S566: its list wears the same #tc-account styles).
         if ( get_query_var( 'tc_account' ) || ( $sc_content !== '' && ( has_shortcode( $sc_content, 'titancart_account' ) || has_shortcode( $sc_content, 'titancart_my_orders' ) ) ) ) {
-            $acct_css = TITANCART_PATH . 'assets/css/account.css';
-            if ( file_exists( $acct_css ) ) {
-                wp_enqueue_style( 'titancart-account-css', TITANCART_URL . 'assets/css/account.css', [ 'titancart-frontend' ], filemtime( $acct_css ) );
-            }
-            $acct_js = TITANCART_PATH . 'assets/js/account.js';
-            if ( file_exists( $acct_js ) ) {
-                wp_enqueue_script( 'titancart-account', TITANCART_URL . 'assets/js/account.js', [ 'titancart-cart' ], filemtime( $acct_js ), true );
-                wp_localize_script( 'titancart-account', 'TitancartAccount', [
-                    'apiUrl'    => rest_url( 'titancart/v1' ),
-                    'nonce'     => wp_create_nonce( 'wp_rest' ),
-                    'loginUrl'  => wp_login_url( home_url( '/my-account/' ) ),
-                    'loggedIn'  => is_user_logged_in(),
-                    'i18n'      => [
-                        'saving'  => __( 'Saving…', 'titancart-lite' ),
-                        'saved'   => __( 'Changes saved!', 'titancart-lite' ),
-                        'error'   => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
-                        'confirm_delete' => __( 'Are you sure you want to delete this address?', 'titancart-lite' ),
-                    ],
-                ] );
-            }
+            self::enqueue_account_bundle();
         }
 
         // Address autocomplete (Google Places) — checkout + account pages only.
@@ -3230,6 +3296,7 @@ JS;
     // B92-3 (S555): cart / checkout / account shortcodes live in their modules.
 
     public static function shortcode_shop( array $atts ): string {
+        self::ensure_assets( 'shop' ); // B157 (0.2.81): builder-meta pages
         // B125 (0.2.78): the `status` attribute is gone — it reached only the
         // server-rendered first page (the public products endpoint lists active
         // products only, by design), so page 2 never matched page 1.

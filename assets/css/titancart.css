@@ -1074,9 +1074,20 @@ body.admin-bar .sticky-top {
 /* ── Pagination (ShopNest: dark theme, centered) ── */
 .tc-pagination {
     display: flex;
+    flex-wrap: wrap; /* B155 (0.2.81): never one unwrapped row */
     gap: 4px;
     justify-content: center;
     margin-top: 32px;
+}
+.tc-pagination__gap {
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: center;
+    min-width: 24px;
+    height: 38px;
+    padding-bottom: 6px;
+    color: #71797E;
+    font-size: 14px;
 }
 .tc-pagination__item {
     display: inline-flex;

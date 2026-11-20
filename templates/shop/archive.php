@@ -308,11 +308,15 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
       ?>
       <nav class="tc-pagination tc-pagination--top" id="tc-pagination-top" style="margin-bottom:16px">
         <a href="<?php echo esc_url( $tc_pager_href( max( 1, $current - 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
-        <?php for ( $i = 1; $i <= $total; $i++ ) :
-            $cls = $i === $current ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
-        ?>
-            <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
-        <?php endfor; ?>
+        <?php foreach ( titancart_pager_window( $current, $total ) as $i ) : // B155 (0.2.81): first, last, current ±2 — shop.js redraws the same window ?>
+            <?php if ( $i === 'gap' ) : ?>
+            <span class="tc-pagination__gap" aria-hidden="true">&hellip;</span>
+            <?php elseif ( $i === $current ) : ?>
+            <span class="tc-pagination__item tc-pagination__item--active" aria-current="page"><?php echo (int) $i; ?></span>
+            <?php else : ?>
+            <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
+            <?php endif; ?>
+        <?php endforeach; ?>
         <a href="<?php echo esc_url( $tc_pager_href( min( $total, $current + 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
       </nav>
       <?php endif; ?>
@@ -349,11 +353,15 @@ data-wishlist-on="<?php echo \TitanCart\REST\Extensions\ExtensionsController::is
             $total   = (int) $params['total_pages'];
             ?>
             <a href="<?php echo esc_url( $tc_pager_href( max( 1, $current - 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) max( 1, $current - 1 ); ?>"><i class="bi bi-chevron-double-left"></i></a>
-            <?php for ( $i = 1; $i <= $total; $i++ ) :
-              $cls = $i === $current ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
-            ?>
-              <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="<?php echo esc_attr( $cls ); ?>" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
-            <?php endfor; ?>
+            <?php foreach ( titancart_pager_window( $current, $total ) as $i ) : // B155 (0.2.81): first, last, current ±2 — shop.js redraws the same window ?>
+              <?php if ( $i === 'gap' ) : ?>
+              <span class="tc-pagination__gap" aria-hidden="true">&hellip;</span>
+              <?php elseif ( $i === $current ) : ?>
+              <span class="tc-pagination__item tc-pagination__item--active" aria-current="page"><?php echo (int) $i; ?></span>
+              <?php else : ?>
+              <a href="<?php echo esc_url( $tc_pager_href( $i ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) $i; ?>"><?php echo (int) $i; ?></a>
+              <?php endif; ?>
+            <?php endforeach; ?>
             <a href="<?php echo esc_url( $tc_pager_href( min( $total, $current + 1 ) ) ); ?>" class="tc-pagination__item" data-page="<?php echo (int) min( $total, $current + 1 ); ?>"><i class="bi bi-chevron-double-right"></i></a>
           </nav>
         <?php endif; ?>

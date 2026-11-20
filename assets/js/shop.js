@@ -888,6 +888,28 @@
         }).join('');
     }
 
+    // B155 (0.2.81): JS twin of titancart_pager_window() (titancart.php) — the
+    // server-rendered pager and this redraw must show the same run: first, last,
+    // current ±2; a gap hiding a single page shows the page, a wider one 'gap'.
+    function pagerWindow(current, total, around) {
+        around = around || 2;
+        if (total <= 1) return [];
+        current = Math.max(1, Math.min(total, current));
+        var pages = [1, total];
+        for (var i = current - around; i <= current + around; i++) {
+            if (i >= 1 && i <= total && pages.indexOf(i) === -1) pages.push(i);
+        }
+        pages.sort(function (a, b) { return a - b; });
+        var out = [], prev = 0;
+        pages.forEach(function (p) {
+            if (prev && p - prev === 2) out.push(p - 1);
+            else if (prev && p - prev > 2) out.push('gap');
+            out.push(p);
+            prev = p;
+        });
+        return out;
+    }
+
     function renderPagination(page, totalPages) {
         if (!pagination) {
             pagination = document.createElement('div');
@@ -932,11 +954,21 @@
             return;
         }
 
-        var html = '';
-        for (var i = 1; i <= totalPages; i++) {
-            var cls = i === page ? 'tc-pagination__item tc-pagination__item--active' : 'tc-pagination__item';
-            html += '<a href="' + pagerHref(i) + '" class="' + cls + '" data-page="' + i + '">' + i + '</a>'; // B125: real hrefs survive the redraw
-        }
+        // B155 (0.2.81): the same run the server printed — « first … current ±2 … last »
+        // (pagerWindow() is the twin of titancart_pager_window()). Before: every
+        // page number, 1…N, in one unwrapped row after the first AJAX load.
+        var prevN = Math.max(1, page - 1), nextN = Math.min(totalPages, page + 1);
+        var html = '<a href="' + pagerHref(prevN) + '" class="tc-pagination__item" data-page="' + prevN + '"><i class="bi bi-chevron-double-left"></i></a>';
+        pagerWindow(page, totalPages).forEach(function (p) {
+            if (p === 'gap') {
+                html += '<span class="tc-pagination__gap" aria-hidden="true">&hellip;</span>';
+            } else if (p === page) {
+                html += '<span class="tc-pagination__item tc-pagination__item--active" aria-current="page">' + p + '</span>';
+            } else {
+                html += '<a href="' + pagerHref(p) + '" class="tc-pagination__item" data-page="' + p + '">' + p + '</a>'; // B125: real hrefs survive the redraw
+            }
+        });
+        html += '<a href="' + pagerHref(nextN) + '" class="tc-pagination__item" data-page="' + nextN + '"><i class="bi bi-chevron-double-right"></i></a>';
         pagination.innerHTML = html;
 
         // Also update top pagination if present.

@@ -262,11 +262,31 @@ class AccountsModule {
         if ( get_query_var( 'tc_account' ) || ! is_singular() ) {
             return;
         }
+        // B157 (0.2.81): no has_shortcode() test — a page builder that keeps its
+        // layout in post meta never matches it, and the nonce the form carries is
+        // the proof it is ours (process_auth_post() verifies it; a forged POST to
+        // any other page does what wp-login.php would: sign in and redirect).
+        // B156 (0.2.81): the host page is the base, so a login or registration
+        // without ?redirect_to= stays on the merchant's page (was the route).
         $post = get_post();
-        if ( ! $post || ! has_shortcode( (string) $post->post_content, 'titancart_account' ) ) {
-            return;
-        }
-        self::process_auth_post( home_url( '/my-account/' ) );
+        $base = $post ? (string) get_permalink( $post ) : '';
+        self::process_auth_post( $base !== '' ? $base : home_url( '/my-account/' ) );
+    }
+
+    /**
+     * B156 (0.2.81): the sections [titancart_account] can serve on a host page
+     * (?tc_account_page=<slug>). Every other slug — an extension's section
+     * (subscriptions, raffles, licenses, the Marketplace vendor tools) — still
+     * lives on the /my-account/<slug>/ route, and the account links keep
+     * sending the customer there (templates/account/dashboard.php $acct_url,
+     * the Marketplace's tcmp_account_url()). An extension whose section
+     * renders through `titancart_account_section` with no route-only assets
+     * can add its slug here with the filter and its link stays on the page.
+     *
+     * @return string[]
+     */
+    public static function shortcode_sections(): array {
+        return (array) apply_filters( 'titancart_account_shortcode_sections', [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile', 'groups', 'wishlist', 'rewards', 'downloads' ] );
     }
 
     /**
@@ -285,13 +305,13 @@ class AccountsModule {
         // templates and showed up unstyled; only the dashboard branch had been
         // routed this way (B92-1a, S555). is_shortcode skips get_header() /
         // get_footer() — the host page prints its own.
+        StorefrontModule::ensure_assets( 'account' ); // B157 (0.2.81): builder-meta pages
         $sub_page = get_query_var( 'tc_account_page', '' )
             ?: sanitize_key( $_GET['tc_account_page'] ?? 'dashboard' ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state
 
         // F49 (S556): groups. The template serves wishlist / rewards / downloads
         // too and guards each against a disabled extension itself.
-        $allowed = [ 'dashboard', 'orders', 'order-detail', 'addresses', 'profile', 'groups', 'wishlist', 'rewards', 'downloads' ];
-        if ( ! in_array( $sub_page, $allowed, true ) ) {
+        if ( ! in_array( $sub_page, self::shortcode_sections(), true ) ) {
             $sub_page = 'dashboard';
         }
 

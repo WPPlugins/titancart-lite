@@ -293,6 +293,12 @@
                     if ( notice ) {
                         showNotice( notice, err.message, 'error' );
                     }
+                    // B152 (0.2.81): the v2 / Turnstile token was spent by the server's
+                    // verify call whatever failed after it — a fresh widget, or the
+                    // next submit fails verification. No-op on v3 / unprotected.
+                    if ( window.titancartBotReset ) {
+                        window.titancartBotReset( form );
+                    }
                     if ( submitBtn ) {
                         submitBtn.disabled    = false;
                         submitBtn.textContent = i18n.submit || 'Submit Review';
