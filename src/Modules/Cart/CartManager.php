@@ -1298,14 +1298,35 @@ class CartManager {
      * @param string|null $session_key
      */
     public function destroy_after_order( ?string $session_key = null ): void {
-        $key  = $session_key ?? CartSession::get();
-        $cart = $this->repo->get_by_session( $key );
+        $current = CartSession::get();
+        $key     = $session_key ?? $current;
+        $cart    = $this->repo->get_by_session( $key );
 
         if ( $cart ) {
             $this->repo->delete_cart( (int) $cart['id'] );
         }
 
-        CartSession::regenerate();
+        // Rotate the session key against fixation — ONLY when the session
+        // being destroyed is this request's own. On the async finalize paths
+        // (webhook / reconciler, S504) $session_key is the shopper's key read
+        // from the order while the cookie here belongs to the gateway or
+        // WP-Cron: rotating that throwaway cookie protects nothing, and the
+        // shopper's browser keeps its own key. (Before 0.2.83 the caller's
+        // cookie was rotated unconditionally; B158 made the distinction
+        // matter — a guest wish list keyed on the session follows the
+        // rotation and must never be moved to a key the shopper never gets.)
+        if ( $key === $current ) {
+            $new_key = CartSession::regenerate();
+            /**
+             * Fires after the shopper's cart session key was rotated post-order.
+             * Anything else keyed on tc_session (a guest wish list) follows.
+             * Cart stays ignorant of who listens.
+             *
+             * @param string $old_key  The session key just retired.
+             * @param string $new_key  The key the shopper's cookie now carries.
+             */
+            do_action( 'titancart_cart_session_regenerated', $key, $new_key );
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════

@@ -19,6 +19,11 @@
 
     var cfg = window.titancartWishlist || {};
 
+    // B158 (0.2.83): a guest may use the list while Wish List → "Allow guest
+    // wish lists" is on (the server keys it on the cart cookie); otherwise the
+    // heart still asks them to log in.
+    var canUse = !! ( cfg.isLoggedIn || cfg.allowGuest );
+
     // ── API helper ─────────────────────────────────────────────────────────
 
     function apiFetch( url, method, body ) {
@@ -89,9 +94,9 @@
     }
 
     // ── Initialise button states from server ──────────────────────────────
-    // If user is logged in, fetch their wishlist IDs and mark buttons active.
+    // Fetch the viewer's wishlist IDs (customer or guest) and mark buttons active.
     function initButtonStates() {
-        if ( ! cfg.isLoggedIn || ! cfg.restUrl ) return;
+        if ( ! canUse || ! cfg.restUrl ) return;
 
         var buttons = document.querySelectorAll( '.tc-wishlist-toggle' );
         if ( ! buttons.length ) return;
@@ -125,8 +130,8 @@
         var productId = parseInt( btn.dataset.productId, 10 );
         if ( ! productId ) return;
 
-        // Require login.
-        if ( ! cfg.isLoggedIn ) {
+        // Require login unless guests may keep a list.
+        if ( ! canUse ) {
             var i18n = cfg.i18n || {};
             showToast( i18n.loginRequired || 'Please log in to save items to your wishlist.' );
             setTimeout( function () {

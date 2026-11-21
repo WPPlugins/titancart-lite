@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 88;
+    public const MIGRATION_LATEST = 89;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -4009,7 +4009,32 @@ JS;
                     titancart_log( '[TitanCart] Migration 88: extension-card integers clamped to their ranges (B144).' );
                 }
                 update_option( 'titancart_migration_version', 88, false );
-                // ⚠️ Adding Migration 89+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 89 (0.2.83, S569): B158 — the Wishlist card's "Allow
+            // guest wish lists" (default ON, hint "Guests can save items via
+            // session cookie. Merged on login.") had no reader: guests bounced to
+            // the login page. A guest list is now a tc_wishlists row with
+            // customer_id = 0 keyed on the cart session cookie (tc_session), so
+            // the table gains a nullable session_key column + index. No data
+            // rewrite; existing customer lists are untouched. Runs on Lite too
+            // (the wishlist ships in Lite). Idempotent: the ALTERs are guarded.
+            if ( $migration_version < 89 ) {
+                global $wpdb;
+                $tc_wishlists = $wpdb->prefix . 'tc_wishlists';
+                if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $tc_wishlists ) ) ) {
+                    $col = $wpdb->get_row( "SHOW COLUMNS FROM {$tc_wishlists} LIKE 'session_key'" );
+                    if ( ! $col ) {
+                        $wpdb->query( "ALTER TABLE {$tc_wishlists} ADD COLUMN session_key CHAR(32) NULL AFTER customer_id" );
+                    }
+                    $idx = $wpdb->get_row( "SHOW INDEX FROM {$tc_wishlists} WHERE Key_name = 'idx_session_key'" );
+                    if ( ! $idx ) {
+                        $wpdb->query( "ALTER TABLE {$tc_wishlists} ADD INDEX idx_session_key (session_key)" );
+                    }
+                    titancart_log( '[TitanCart] Migration 89: tc_wishlists.session_key ready for guest wish lists (B158).' );
+                }
+                update_option( 'titancart_migration_version', 89, false );
+                // ⚠️ Adding Migration 90+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

@@ -11,8 +11,12 @@
  *   POST   /titancart/v1/wishlist/share          Enable sharing, get URL
  *   DELETE /titancart/v1/wishlist/share          Disable sharing
  *
- * All write endpoints require authentication.
- * The GET /count and public shared wishlist views are accessible without login.
+ * Permissions (B158, 0.2.83): a signed-in customer may do everything. A guest
+ * may list / count / add / remove / move-to-cart while Wish List → "Allow guest
+ * wish lists" is on — their list is keyed on the httponly cart cookie
+ * (tc_session), the same ownership model as the cart routes — and guest WRITES
+ * sit behind RestHardening::check_public_write( 'wishlist', 60 / hour / IP ).
+ * Sharing stays sign-in only. The public shared view needs no login.
  *
  * @package TitanCart\REST\Wishlist
  */
@@ -21,6 +25,7 @@ namespace TitanCart\REST\Wishlist;
 
 use TitanCart\Modules\Wishlist\WishlistManager;
 use TitanCart\Modules\Accounts\AccountManager;
+use TitanCart\Core\RestHardening;
 use WP_REST_Controller;
 use WP_REST_Server;
 use WP_REST_Request;
@@ -49,7 +54,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [ $this, 'get_items' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_read' ],
                 'args'                => [
                     'page'     => [ 'type' => 'integer', 'default' => 1, 'minimum' => 1 ],
                     'per_page' => [ 'type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 100 ],
@@ -62,7 +67,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [ $this, 'get_count' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_read' ],
             ],
         ] );
 
@@ -71,7 +76,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => [ $this, 'add_item' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_write' ],
                 'args'                => [
                     'product_id'   => [ 'type' => 'integer', 'required' => true, 'minimum' => 1 ],
                     'variation_id' => [ 'type' => 'integer', 'minimum' => 1 ],
@@ -84,7 +89,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::DELETABLE,
                 'callback'            => [ $this, 'remove_item' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_write' ],
                 'args'                => [ 'id' => [ 'type' => 'integer', 'minimum' => 1 ] ],
             ],
         ] );
@@ -94,7 +99,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::CREATABLE,
                 'callback'            => [ $this, 'move_to_cart' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_write' ],
                 'args'                => [ 'id' => [ 'type' => 'integer', 'minimum' => 1 ] ],
             ],
         ] );
@@ -132,7 +137,7 @@ class WishlistController extends WP_REST_Controller {
             [
                 'methods'             => WP_REST_Server::READABLE,
                 'callback'            => [ $this, 'get_items' ],
-                'permission_callback' => [ $this, 'is_authenticated' ],
+                'permission_callback' => [ $this, 'can_read' ],
             ],
         ] );
     }
@@ -142,13 +147,13 @@ class WishlistController extends WP_REST_Controller {
     // ══════════════════════════════════════════════════════════════════════════
 
     public function get_items( $request ): WP_REST_Response {
-        $customer = $this->current_customer();
-        if ( ! $customer ) {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
             return $this->error( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
         }
 
         $result = $this->manager->get_items(
-            (int) $customer['id'],
+            $owner,
             (int) $request->get_param( 'page' ),
             (int) $request->get_param( 'per_page' )
         );
@@ -160,24 +165,24 @@ class WishlistController extends WP_REST_Controller {
     }
 
     public function get_count( WP_REST_Request $request ): WP_REST_Response {
-        $customer = $this->current_customer();
-        if ( ! $customer ) {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
             return new WP_REST_Response( [ 'count' => 0 ] );
         }
         return new WP_REST_Response( [
-            'count' => $this->manager->get_count( (int) $customer['id'] ),
+            'count' => $this->manager->get_count( $owner ),
         ] );
     }
 
     public function add_item( WP_REST_Request $request ): WP_REST_Response {
-        $customer = $this->current_customer();
-        if ( ! $customer ) {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
             return $this->error( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
         }
 
         $product_id   = (int) $request->get_param( 'product_id' );
         $variation_id = $request->get_param( 'variation_id' ) ? (int) $request->get_param( 'variation_id' ) : null;
-        $result       = $this->manager->add_item( (int) $customer['id'], $product_id, $variation_id );
+        $result       = $this->manager->add_item( $owner, $product_id, $variation_id );
 
         if ( is_wp_error( $result ) ) {
             return $this->error( $result->get_error_code(), $result->get_error_message(), 422 );
@@ -185,33 +190,33 @@ class WishlistController extends WP_REST_Controller {
 
         return new WP_REST_Response( [
             'added' => true,
-            'count' => $this->manager->get_count( (int) $customer['id'] ),
+            'count' => $this->manager->get_count( $owner ),
         ], 201 );
     }
 
     public function remove_item( WP_REST_Request $request ): WP_REST_Response {
-        $customer = $this->current_customer();
-        if ( ! $customer ) {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
             return $this->error( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
         }
 
         $product_id = (int) $request->get_param( 'id' );
-        $this->manager->remove_item( (int) $customer['id'], $product_id );
+        $this->manager->remove_item( $owner, $product_id );
 
         return new WP_REST_Response( [
             'removed' => true,
-            'count'   => $this->manager->get_count( (int) $customer['id'] ),
+            'count'   => $this->manager->get_count( $owner ),
         ] );
     }
 
     public function move_to_cart( WP_REST_Request $request ): WP_REST_Response {
-        $customer = $this->current_customer();
-        if ( ! $customer ) {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
             return $this->error( 'not_found', __( 'Customer record not found.', 'titancart-lite' ), 404 );
         }
 
         $product_id = (int) $request->get_param( 'id' );
-        $result     = $this->manager->move_to_cart( (int) $customer['id'], $product_id );
+        $result     = $this->manager->move_to_cart( $owner, $product_id );
 
         if ( is_wp_error( $result ) ) {
             return $this->error( $result->get_error_code(), $result->get_error_message(), 422 );
@@ -219,7 +224,7 @@ class WishlistController extends WP_REST_Controller {
 
         return new WP_REST_Response( [
             'added_to_cart' => true,
-            'count'         => $this->manager->get_count( (int) $customer['id'] ),
+            'count'         => $this->manager->get_count( $owner ),
         ] );
     }
 
@@ -261,6 +266,44 @@ class WishlistController extends WP_REST_Controller {
 
     public function is_authenticated( WP_REST_Request $request ): bool {
         return is_user_logged_in();
+    }
+
+    /**
+     * Reads: a customer, or a guest while the toggle is on. A refused guest
+     * gets WordPress's own 401 (rest_forbidden) exactly as before 0.2.83.
+     */
+    public function can_read( WP_REST_Request $request ): bool {
+        return is_user_logged_in() || WishlistManager::guests_allowed();
+    }
+
+    /**
+     * Writes: a customer unthrottled (as before); a guest while the toggle is
+     * on, behind the per-IP public-write throttle (B135's helper — a 429 with
+     * Retry-After, admins exempt). Returns the WP_Error so WordPress sends it.
+     *
+     * @return bool|\WP_Error
+     */
+    public function can_write( WP_REST_Request $request ) {
+        if ( is_user_logged_in() ) {
+            return true;
+        }
+        if ( ! WishlistManager::guests_allowed() ) {
+            return false;
+        }
+        return RestHardening::check_public_write( 'wishlist', 60, HOUR_IN_SECONDS );
+    }
+
+    /**
+     * Who the request is about: the customer's id (created on first use, as
+     * before), 0 for a guest session, null for a signed-in user whose customer
+     * row could not be created.
+     */
+    private function owner_id(): ?int {
+        if ( ! is_user_logged_in() ) {
+            return 0;
+        }
+        $customer = $this->current_customer();
+        return $customer ? (int) $customer['id'] : null;
     }
 
     private function current_customer(): ?array {

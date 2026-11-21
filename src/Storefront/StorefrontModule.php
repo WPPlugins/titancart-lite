@@ -2249,13 +2249,27 @@ class StorefrontModule {
 
                 // Not logged in → return minimal data for login/register form.
                 if ( ! is_user_logged_in() ) {
+                    // B158 (0.2.83): /my-account/wishlist/ shows a guest THEIR
+                    // list (the header heart and footer link land here) while
+                    // Wish List → "Allow guest wish lists" is on; dashboard.php
+                    // renders it in place of the login cards.
+                    $guest_wishlist = false;
+                    $wishlist_data  = [ 'items' => [], 'total' => 0, 'pages' => 1 ];
+                    if ( $section === 'wishlist'
+                         && ExtensionsController::is_active( 'wishlist' )
+                         && \TitanCart\Modules\Wishlist\WishlistManager::guests_allowed() ) {
+                        $guest_wishlist = true;
+                        $wishlist_data  = ( new \TitanCart\Modules\Wishlist\WishlistManager() )->get_items( 0, 1, 50 );
+                    }
                     return [
-                        'section'    => $section,
-                        'logged_in'  => false,
-                        'customer'   => null,
-                        'addresses'  => [],
-                        'orders'     => [],
-                        'countries'  => self::get_countries_list(),
+                        'section'        => $section,
+                        'logged_in'      => false,
+                        'guest_wishlist' => $guest_wishlist,
+                        'wishlist'       => $wishlist_data,
+                        'customer'       => null,
+                        'addresses'      => [],
+                        'orders'         => [],
+                        'countries'      => self::get_countries_list(),
                     ];
                 }
 

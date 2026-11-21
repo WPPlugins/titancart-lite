@@ -583,6 +583,7 @@ class Installer {
             'titancart_export_cleanup',        // revenue-reports export cleanup (Pro only)
             'titancart_export_cleanup_ie',     // Modules\ImportExport\ImportExportModule
             'tc_cart_cleanup',                 // Modules\Cart\CartValidator
+            'titancart_wishlist_guest_prune',  // Modules\Wishlist\WishlistModule (B158, 0.2.83)
             'tc_newsletter_send_tick',         // email-campaigns send tick (Pro only)
             // Pre-prefix-migration names (the one-shot prefix migration clears
             // them once, behind the titancart_prefix_migrated option; a store

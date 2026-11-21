@@ -1740,12 +1740,14 @@ class Schema {
         return "CREATE TABLE {$p}wishlists (
             id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             customer_id  BIGINT UNSIGNED NOT NULL,
+            session_key  CHAR(32)        NULL,
             name         VARCHAR(128)    NOT NULL DEFAULT 'Default',
             is_public    TINYINT(1)      NOT NULL DEFAULT 0,
             share_key    CHAR(32)        NULL,
             created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             KEY idx_customer_id (customer_id),
+            KEY idx_session_key (session_key),
             KEY idx_share_key   (share_key)
         ) {$charset};";
     }

@@ -217,6 +217,35 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
 </div>
 <?php endif; ?>
 
+<?php if ( ! empty( $guest_wishlist ) && $section === 'wishlist' ) :
+    // B158 (0.2.83): a guest's own wish list on /my-account/wishlist/ while
+    // Wish List → "Allow guest wish lists" is on (data from tc_account). The
+    // grid is the same partial the customer section uses; account.js drives
+    // its Remove / Add to Cart buttons through the guest-capable routes.
+    $wl_items = $wishlist['items'] ?? [];
+?>
+<div class="tc-account__guest-wishlist" style="max-width:1200px;margin:0 auto;padding:24px 16px 48px;">
+    <div class="tc-notice tc-notice--info" style="margin-bottom:20px;">
+        <?php
+        echo wp_kses_post( sprintf(
+            /* translators: %s: login page URL. */
+            __( 'Your wishlist is saved in this browser for 30 days. <a href="%s">Log in or create an account</a> to keep it on every device.', 'titancart-lite' ),
+            esc_url( titancart_login_url() )
+        ) );
+        ?>
+    </div>
+    <div class="tc-wishlist">
+        <div class="tc-wishlist__head">
+            <h2><?php esc_html_e( 'My Wishlist', 'titancart-lite' ); ?></h2>
+            <?php if ( ! empty( $wl_items ) ) : ?>
+                <span class="tc-wishlist__count"><?php echo count( $wl_items ); ?> <?php echo count( $wl_items ) === 1 ? 'item' : 'items'; ?></span>
+            <?php endif; ?>
+        </div>
+        <?php \TitanCart\Storefront\TemplateLoader::get_template( 'account/partials/wishlist-grid.php', [ 'wl_items' => $wl_items, 'symbol' => $symbol ] ); ?>
+    </div>
+</div>
+<?php else : ?>
+
 <div class="tc-account__auth-wrap">
     <div class="tc-account__auth-grid">
 
@@ -435,6 +464,7 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
     </div>
 </div>
 
+<?php endif; // guest wishlist / auth cards ?>
 
 <?php else : ?>
 <!-- ═══ LOGGED-IN ACCOUNT ═══ -->
@@ -990,68 +1020,7 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
                 <?php endif; ?>
             </div>
 
-            <?php if ( ! empty( $wl_items ) ) : ?>
-            <div class="tc-wishlist__grid">
-                <?php foreach ( $wl_items as $wi ) :
-                    $price      = (float) ( $wi['price'] ?? 0 );
-                    $list_price = (float) ( $wi['list_price'] ?? 0 );
-                    $has_sale   = $list_price > 0 && $list_price > $price;
-                    $pname      = $wi['product_name'] ?? '';
-                    $purl       = $wi['product_url'] ?? '#';
-                    $thumb      = $wi['thumbnail_url'] ?? '';
-                    $pid        = (int) ( $wi['product_id'] ?? 0 );
-                    $status     = $wi['status'] ?? 'active';
-                    $stock_st   = $wi['stock_status'] ?? 'in_stock';
-                    $out        = ( $status !== 'active' || $stock_st === 'out_of_stock' );
-                    $discount   = ( $has_sale && $list_price > 0 ) ? round( ( ( $list_price - $price ) / $list_price ) * 100 ) : 0;
-                ?>
-                <div class="product-card tc-wl-card" data-product-id="<?php echo (int) $pid; ?>">
-                    <div class="product-card__image-wrap">
-                        <a href="<?php echo esc_url( $purl ); ?>">
-                            <?php if ( $thumb ) : ?>
-                                <img src="<?php echo esc_url( $thumb ); ?>" alt="<?php echo esc_attr( $pname ); ?>" class="product-img" loading="lazy">
-                            <?php else : ?>
-                                <div class="product-img-placeholder"><i class="bi bi-image" style="font-size:2.5rem;color:#d4d4d4"></i></div>
-                            <?php endif; ?>
-                        </a>
-                        <?php if ( $has_sale ) : ?>
-                            <span class="product-card__badge">Sale</span>
-                        <?php endif; ?>
-                        <button type="button" class="tc-wl-card__remove" data-product-id="<?php echo (int) $pid; ?>" title="Remove from wishlist">
-                            <i class="bi bi-trash"></i>
-                        </button>
-                        <?php if ( ! $out ) : ?>
-                        <div class="product-card__cart-overlay">
-                            <button type="button" class="product-card__cart-btn tc-wl-add-cart" data-product-id="<?php echo (int) $pid; ?>">Add to Cart</button>
-                        </div>
-                        <?php else : ?>
-                        <div class="product-card__cart-overlay product-card__cart-overlay--notify">
-                            <span class="product-card__cart-btn" style="opacity:.7;cursor:default">Unavailable</span>
-                        </div>
-                        <?php endif; ?>
-                    </div>
-                    <div class="product-card__body">
-                        <a href="<?php echo esc_url( $purl ); ?>" class="product-title"><?php echo esc_html( $pname ); ?></a>
-                        <div class="product-card__price-grid">
-                            <?php if ( $has_sale ) : ?>
-                                <span class="product-card__old-price"><?php echo esc_html( $symbol . number_format( $list_price, 2 ) ); ?></span>
-                            <?php endif; ?>
-                            <span class="product-card__current-price"><?php echo esc_html( $symbol . number_format( $price, 2 ) ); ?></span>
-                            <?php if ( $discount > 0 ) : ?>
-                                <span class="product-card__discount">-<?php echo esc_html( $discount ); ?>%</span>
-                            <?php endif; ?>
-                        </div>
-                    </div>
-                </div>
-                <?php endforeach; ?>
-            </div>
-            <?php else : ?>
-            <div class="tc-dash__empty">
-                <i class="bi bi-heart"></i>
-                <p>Your wishlist is empty.</p>
-                <a href="<?php echo esc_url( titancart_shop_url() ); ?>" class="tc-btn tc-btn--primary">Browse Products</a>
-            </div>
-            <?php endif; ?>
+            <?php \TitanCart\Storefront\TemplateLoader::get_template( 'account/partials/wishlist-grid.php', [ 'wl_items' => $wl_items, 'symbol' => $symbol ] ); ?>
         </div>
 
     <?php

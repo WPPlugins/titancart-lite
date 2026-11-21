@@ -7,6 +7,8 @@
  *   - "Add to Wishlist" output injected into product card template
  *   - REST routes via WishlistController
  *   - wp_localize_script for wishlist state (in_wishlist flags)
+ *   - Guest lists (B158, 0.2.83): merge into the account at login, follow the
+ *     cart session rotation after a guest order, daily prune of stale rows
  *
  * @package TitanCart\Modules\Wishlist
  */
@@ -22,6 +24,9 @@ defined( 'ABSPATH' ) || exit;
 
 class WishlistModule {
 
+    /** Daily cron that removes guest lists untouched for WishlistManager::GUEST_PRUNE_DAYS. */
+    public const PRUNE_HOOK = 'titancart_wishlist_guest_prune';
+
     private static WishlistManager $manager;
 
     public static function init(): void {
@@ -31,6 +36,11 @@ class WishlistModule {
 
         // Skip all wishlist functionality if the extension is disabled.
         if ( ! ExtensionsController::is_active( 'wishlist' ) ) {
+            // B158: the guest-prune event has no handler while the extension is
+            // off — drop it rather than leave a daily no-op in the cron table.
+            if ( wp_next_scheduled( self::PRUNE_HOOK ) ) {
+                wp_clear_scheduled_hook( self::PRUNE_HOOK );
+            }
             return;
         }
 
@@ -48,6 +58,47 @@ class WishlistModule {
 
         // REST routes.
         add_action( 'rest_api_init', [ $instance, 'register_routes' ] );
+
+        // ── Guest lists (B158, 0.2.83) ────────────────────────────────────
+        // Merge at login AFTER AccountsModule::on_wp_login (10) created the
+        // customer row and beside CartManager::merge_on_login (10).
+        add_action( 'wp_login', [ $instance, 'on_login' ], 11, 2 );
+        // A guest order rotates tc_session (CartManager::destroy_after_order);
+        // the guest list follows the new key.
+        add_action( 'titancart_cart_session_regenerated', [ $instance, 'on_session_regenerated' ], 10, 2 );
+        // Stale guest rows (cookie dead after 30 days) — daily, like the GDPR tick.
+        if ( ! wp_next_scheduled( self::PRUNE_HOOK ) ) {
+            wp_schedule_event( time() + ( 3 * HOUR_IN_SECONDS ), 'daily', self::PRUNE_HOOK );
+        }
+        add_action( self::PRUNE_HOOK, [ $instance, 'prune_guest_lists' ] );
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // GUEST LIFECYCLE (B158)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /** wp_login @11 — fold the session's guest list into the customer's. */
+    public function on_login( string $user_login, $user ): void {
+        if ( ! $user instanceof \WP_User ) {
+            return;
+        }
+        $moved = self::$manager->merge_on_login( (int) $user->ID );
+        if ( $moved > 0 ) {
+            titancart_log( sprintf( '[TitanCart] Wishlist: %d guest item(s) merged into the account of user #%d at login (B158).', $moved, (int) $user->ID ) );
+        }
+    }
+
+    /** titancart_cart_session_regenerated — keep the guest list reachable after a guest order. */
+    public function on_session_regenerated( string $old_key, string $new_key ): void {
+        self::$manager->rekey_guest_session( $old_key, $new_key );
+    }
+
+    /** Daily cron handler. */
+    public function prune_guest_lists(): void {
+        $removed = self::$manager->prune_guest_lists();
+        if ( $removed > 0 ) {
+            titancart_log( sprintf( '[TitanCart] Wishlist: %d stale guest list(s) pruned (B158).', $removed ) );
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -87,6 +138,30 @@ class WishlistModule {
 
         if ( ! is_user_logged_in() ) {
             $login_url = titancart_login_url();
+
+            // B158 (0.2.83): a guest's own list while "Allow guest wish lists" is on.
+            if ( WishlistManager::guests_allowed() ) {
+                $page   = max( 1, absint( wp_unslash( $_GET['paged'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination).
+                $result = self::$manager->get_items( 0, $page, 20 );
+                echo '<p class="tc-notice tc-notice--info">' . wp_kses_post(
+                    sprintf(
+                        /* translators: %s: login page URL. */
+                        __( 'Your wishlist is saved in this browser for 30 days. <a href="%s">Log in or create an account</a> to keep it on every device.', 'titancart-lite' ),
+                        esc_url( $login_url )
+                    )
+                ) . '</p>';
+                TemplateLoader::get( 'wishlist/wishlist.php', [
+                    'items'        => $result['items'],
+                    'total'        => $result['total'],
+                    'total_pages'  => $result['pages'],
+                    'current_page' => $page,
+                    'customer'     => null,
+                    'share_url'    => '',
+                    'readonly'     => false,
+                ] );
+                return (string) ob_get_clean();
+            }
+
             echo '<p class="tc-notice">' . wp_kses_post(
                 sprintf(
                     /* translators: %s: login page URL. */
@@ -140,14 +215,9 @@ class WishlistModule {
             return $html;
         }
 
-        $in_list = false;
-        if ( is_user_logged_in() ) {
-            $acc_manager = new AccountManager();
-            $customer    = $acc_manager->get_current_customer();
-            if ( $customer ) {
-                $in_list = self::$manager->is_in_wishlist( (int) $customer['id'], $product_id );
-            }
-        }
+        // null = the current viewer: the signed-in customer, else the guest
+        // session while the toggle is on (B158). A read — never creates a row.
+        $in_list = self::$manager->is_in_wishlist( null, $product_id );
 
         $label_add    = esc_attr__( 'Add to Wishlist', 'titancart-lite' );
         $label_remove = esc_attr__( 'Remove from Wishlist', 'titancart-lite' );
@@ -209,6 +279,7 @@ class WishlistModule {
             'customerId' => $customer_id,
             'loginUrl'   => titancart_login_url(),
             'isLoggedIn' => is_user_logged_in(),
+            'allowGuest' => WishlistManager::guests_allowed(), // B158 (0.2.83)
             'i18n'       => [
                 'addToWishlist'      => __( 'Add to Wishlist', 'titancart-lite' ),
                 'removeFromWishlist' => __( 'Remove from Wishlist', 'titancart-lite' ),

@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.82
+Stable tag: 0.2.83
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,9 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.83 =
+* Fixed: Wish List → "Allow guest wish lists" (on by default) now does what it says. A shopper who is not signed in can save items with the heart on product cards and product pages, see the list at My Account → Wishlist (with a note that it lives in this browser for 30 days), remove items and add them to the cart. The list is kept on the same cookie as the cart, follows the shopper through a guest checkout, and is merged into their account when they sign in or register, respecting "Maximum items per wish list". Guest list changes are limited to 60 per hour per network address; lists untouched for 30 days are cleaned up daily. Sharing a list still needs an account. With the switch off, guests are asked to log in as before.
 
 = 0.2.82 =
 * Fixed: with reCAPTCHA v2 or Cloudflare Turnstile, a guest checkout paid by a card entered on the page (Stripe, Authorize.net, Square) or by Venmo that failed once — an address error, a declined card, a cancelled Venmo window — could not be re-submitted without reloading. The widget now resets on those paths too; 0.2.81 covered offline methods, PayPal and free orders.
