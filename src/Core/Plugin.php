@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 89;
+    public const MIGRATION_LATEST = 90;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -4034,7 +4034,24 @@ JS;
                     titancart_log( '[TitanCart] Migration 89: tc_wishlists.session_key ready for guest wish lists (B158).' );
                 }
                 update_option( 'titancart_migration_version', 89, false );
-                // ⚠️ Adding Migration 90+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 90 (0.2.84, S570): B167 — the "Subscription confirmation"
+            // e-mail template (slug newsletter_confirm, customer). Email Campaigns
+            // promised double opt-in, but the confirmation mail was only ever a
+            // list autoresponder the merchant had to build; a store without one
+            // collected sign-ups nobody could confirm. The row is inserted only
+            // where missing (insert_missing_templates(), the Migration 79 shape);
+            // nothing existing is touched; an empty table is left to the lazy
+            // seeder; on an edition without the module the seed list has no such
+            // row, so nothing is inserted. Re-entry safe.
+            if ( $migration_version < 90 ) {
+                if ( class_exists( \TitanCart\REST\Settings\NotificationsController::class ) ) {
+                    $tc_m90 = ( new \TitanCart\REST\Settings\NotificationsController() )->insert_missing_templates();
+                    titancart_log( sprintf( '[TitanCart] Migration 90: e-mail templates — %d inserted (newsletter_confirm).', $tc_m90 ) );
+                }
+                update_option( 'titancart_migration_version', 90, false );
+                // ⚠️ Adding Migration 91+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

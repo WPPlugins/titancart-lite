@@ -249,6 +249,7 @@ class CheckoutController extends WP_REST_Controller {
                 'source'     => 'checkout',
                 'ip_address' => titancart_client_ip(), // WP.org R1 🅱2: validated capture.
                 'list_ids'   => $target,
+                'consent'    => true, // B170 (S570): the tick re-activates an address that opted out earlier.
             ] );
         } catch ( \Throwable $e ) {
             // Swallow — the order already succeeded; a newsletter hiccup is non-fatal.

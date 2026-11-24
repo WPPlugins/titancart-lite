@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.83
+Stable tag: 0.2.84
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,11 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.84 =
+* Fixed: Email Campaigns — the %UNSUBSCRIBE_LINK and %ACTIVATION_LINK tags printed a bare web address in the mail. They now render as "Unsubscribe" and "Confirm subscription" links; a tag placed inside your own link keeps working as before. Opening an unsubscribe link now shows a page with an Unsubscribe button instead of unsubscribing on the spot, so mail scanners and link previews that fetch links can no longer opt a reader out. The one-click unsubscribe mailbox providers use (the List-Unsubscribe header) is unchanged.
+* Fixed: Email Campaigns — a reader who had unsubscribed could not sign up again: the form answered "You are already subscribed!" and changed nothing. Signing up again through the form, the checkout tick or the registration tick now re-activates the address ("Welcome back — you're subscribed again."), keeping its lists. Adding an address by hand under Growth → Email Campaigns does not.
+* Fixed: Email Campaigns — the double opt-in confirmation mail only existed if you had built an autoresponder carrying %ACTIVATION_LINK and attached it to the list; without one, sign-ups stayed unconfirmed and never received a campaign. A built-in "Subscription confirmation" mail now goes out whenever no autoresponder with the tag does — editable under Settings → Notifications → Templates, with its own toggle under Email Campaigns. A sign-up that never got a link can re-submit the form to receive it.
 
 = 0.2.83 =
 * Fixed: Wish List → "Allow guest wish lists" (on by default) now does what it says. A shopper who is not signed in can save items with the heart on product cards and product pages, see the list at My Account → Wishlist (with a note that it lives in this browser for 30 days), remove items and add them to the cart. The list is kept on the same cookie as the cart, follows the shopper through a guest checkout, and is merged into their account when they sign in or register, respecting "Maximum items per wish list". Guest list changes are limited to 60 per hour per network address; lists untouched for 30 days are cleaned up daily. Sharing a list still needs an account. With the switch off, guests are asked to log in as before.

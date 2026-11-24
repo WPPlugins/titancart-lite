@@ -199,6 +199,19 @@ class NotificationsController {
                 ],
             ];
         }
+        // B167 (S570): the double opt-in mail Email Campaigns always promised. The
+        // subscriber manager's send_confirmation_email() sends it when no list
+        // autoresponder that went out carried %ACTIVATION_LINK. Only where the
+        // module ships (not Lite).
+        if ( class_exists( \TitanCart\Modules\Newsletters\NewslettersModule::class ) ) {
+            $groups[] = [
+                'group' => 'Email Campaigns',
+                'events' => [
+                    [ 'id' => 'newsletter.confirm', 'name' => 'Subscription confirmation (double opt-in)', 'receivers' => ['customer'], 'default' => [ 'customer' => 1 ],
+                      'hint' => 'Sent to a new subscriber when none of their lists has an autoresponder carrying the %ACTIVATION_LINK tag. The link confirms the address; no campaign reaches it until then. A list autoresponder with the tag is used instead and is never doubled. Off: those sign-ups stay unconfirmed and receive nothing.' ],
+                ],
+            ];
+        }
         if ( class_exists( \TitanCart\Modules\Rma\RmaModule::class ) ) {
             $groups[] = [
                 'group' => 'Returns',
@@ -1751,6 +1764,23 @@ class NotificationsController {
             ),
         ];
 
+        /* ── Email Campaigns (customer) — B167 (S570): the built-in double opt-in mail.
+         * Seeded only where the module ships; insert_missing_templates() adds it to
+         * existing stores (Migration 90). ── */
+        if ( class_exists( \TitanCart\Modules\Newsletters\NewslettersModule::class ) ) {
+            $rows[] = [ 'slug' => 'newsletter_confirm', 'receiver' => 'customer',
+                'name'    => 'Subscription confirmation',
+                'subject' => 'Please confirm your subscription to {site_name}',
+                'body'    => $this->order_wrap(
+                    $this->order_h1( 'One more step' )
+                    . $this->order_lead( 'Hi {first_name}, click the button below to confirm you want to receive our e-mails at <strong>{subscriber_email}</strong>.' )
+                    . '<div style="margin:24px 0 0;">' . $this->order_btn( '{activation_url}', 'Confirm subscription' ) . '</div>'
+                    . $this->order_footer_note( 'If you didn\'t sign up, ignore this e-mail — nothing is sent to you until you confirm.' ),
+                    'You received this email because this address was entered on our newsletter sign-up form.'
+                ),
+            ];
+        }
+
         return $rows;
     }
 
@@ -2008,6 +2038,7 @@ class NotificationsController {
             'password_recovery'        => null, // WordPress core sends its own
             'group_activation'         => 'account.group_approved',   // F49 (S556): revived
             'group_declined'           => 'account.group_declined',   // F49 (S556): new
+            'newsletter_confirm'       => 'newsletter.confirm',       // B167 (S570): built-in double opt-in mail
             'group_deactivation'       => null,
             'group_request'            => 'customer.group_requested', // F49 (S556): revived
             'review_reply'             => null,
@@ -2104,6 +2135,8 @@ class NotificationsController {
             // account.updated (B80)
             'changed_fields' => 'E-mail address, Phone', 'updated_at' => titancart_format_datetime( gmdate( 'Y-m-d H:i:s' ) ),
             'customer_admin_url' => admin_url( 'admin.php?page=titancart#/customers' ), 'account_url' => home_url( '/my-account/' ),
+            // newsletter.confirm (B167, S570)
+            'activation_url' => home_url( '/' ), 'subscriber_email' => $to !== '' ? $to : 'subscriber@example.com', 'first_name' => 'Sarah', 'last_name' => 'Mitchell',
         ];
     }
 }
