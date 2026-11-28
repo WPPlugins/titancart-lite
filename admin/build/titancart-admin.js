@@ -8015,11 +8015,13 @@
                                     ),
                                     h('div', null,
                                         h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Signup Fee'),
-                                        h('input', { style:sfs, type:'number', step:'0.01', value:spForm.signup_fee, onChange:function(e){ spSetF('signup_fee', e.target.value); } })
+                                        h('input', { style:sfs, type:'number', step:'0.01', value:spForm.signup_fee, onChange:function(e){ spSetF('signup_fee', e.target.value); } }),
+                                        h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'One-time, added to the first order; never part of the renewal price')
                                     ),
                                     h('div', null,
                                         h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Trial Days'),
-                                        h('input', { style:sfs, type:'number', min:'0', value:spForm.trial_days, onChange:function(e){ spSetF('trial_days', e.target.value); } })
+                                        h('input', { style:sfs, type:'number', min:'0', value:spForm.trial_days, onChange:function(e){ spSetF('trial_days', e.target.value); } }),
+                                        h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'Plan price is $0 at checkout; the card is saved and the first charge is taken when the trial ends (Stripe only when nothing else is paid today)')
                                     ),
                                     h('div', null,
                                         h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Max Renewals'),
@@ -20966,11 +20968,13 @@
                             ),
                             h('div', null,
                                 h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Signup Fee'),
-                                h('input', { style:fs, type:'number', step:'0.01', value:form.signup_fee, onChange:function(e){ setF('signup_fee', e.target.value); } })
+                                h('input', { style:fs, type:'number', step:'0.01', value:form.signup_fee, onChange:function(e){ setF('signup_fee', e.target.value); } }),
+                                h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'One-time, added to the first order; never part of the renewal price')
                             ),
                             h('div', null,
                                 h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Trial Days'),
-                                h('input', { style:fs, type:'number', min:'0', value:form.trial_days, onChange:function(e){ setF('trial_days', e.target.value); } })
+                                h('input', { style:fs, type:'number', min:'0', value:form.trial_days, onChange:function(e){ setF('trial_days', e.target.value); } }),
+                                h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'Plan price is $0 at checkout; the card is saved and the first charge is taken when the trial ends (Stripe only when nothing else is paid today)')
                             ),
                             h('div', null,
                                 h('label', { style:{ fontSize:12, fontWeight:500, color:mutedColor, display:'block', marginBottom:S.xs } }, 'Max Renewals'),
@@ -21170,8 +21174,8 @@
                     h(Card, { cardBg, borderColor, dark, style:{ padding:S.xl } },
                         h('h3', { style:{ fontSize:15, fontWeight:600, marginBottom:S.lg } }, 'General'),
                         Toggle('enabled', 'Enable Subscriptions', 'Master switch for subscription functionality'),
-                        Toggle('mixed_checkout', 'Allow Mixed Cart', 'Allow subscriptions and one-time products in the same cart'),
-                        Toggle('zero_initial_checkout', 'Zero Initial Checkout', 'Allow $0 initial order without payment method (free trial)'),
+                        Toggle('mixed_checkout', 'Allow Mixed Cart', 'Allow subscriptions and one-time products in the same cart. Off: adding one kind while the cart holds the other is refused with a message (Subscriptions 1.0.10+)'),
+                        Toggle('zero_initial_checkout', 'Zero Initial Checkout', 'A free-trial or pre-order order with nothing to pay today completes without saving a card. When the first payment falls due nothing can be charged: you receive the Manual Renewal Alert to collect it and the due date rolls one period forward meanwhile. Off: the card is saved at checkout, Stripe only (Subscriptions 1.0.10+)'),
                         TextInput('add_to_cart_text', 'Subscribe Button Text', 'Button text on PDP for subscription products'),
                         TextInput('place_order_text', 'Place Order Button Text', 'Checkout button text for subscription orders')
                     ),

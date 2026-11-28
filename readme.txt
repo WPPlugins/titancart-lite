@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.84
+Stable tag: 0.2.85
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,12 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.85 =
+* Fixed: a card payment confirmed on the page (Stripe) could leave the order at "Pending Payment" with its transaction still pending whenever Stripe's webhook did not reach the store (endpoint not created, signing secret changed, delivery blocked), although the money was taken. The shopper's own return to the store now completes the transaction and moves the order to Processing, and an order already in that state is completed the next time its finalize call runs; the webhook remains the backup for a tab closed mid-payment.
+* Fixed: on the product page, the shop grid and quick view, the message explaining why a product could not be added to the cart (choose the options first, out of stock, a store rule) was written to the very bottom of the page, out of sight. It now appears directly under the button that was clicked.
+* Changed: the checkout note and the refusal shown when an order saves a card without charging it today (a Subscriptions pre-order, and from Subscriptions 1.0.10 a free trial) no longer say "pre-order" in every case; the Subscriptions extension supplies the pre-order or free-trial wording. New filters titancart_payment_restriction and titancart_vault_only_refusal.
+* Changed: the Subscriptions plan form explains Signup Fee and Trial Days, and the Allow Mixed Cart / Zero Initial Checkout settings say what they do, as built in Subscriptions 1.0.10.
 
 = 0.2.84 =
 * Fixed: Email Campaigns — the %UNSUBSCRIBE_LINK and %ACTIVATION_LINK tags printed a bare web address in the mail. They now render as "Unsubscribe" and "Confirm subscription" links; a tag placed inside your own link keeps working as before. Opening an unsubscribe link now shows a page with an Unsubscribe button instead of unsubscribing on the spot, so mail scanners and link previews that fetch links can no longer opt a reader out. The one-click unsubscribe mailbox providers use (the List-Unsubscribe header) is unchanged.

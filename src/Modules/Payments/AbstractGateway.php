@@ -422,6 +422,26 @@ abstract class AbstractGateway implements PaymentGatewayInterface {
         // Default: no-op. Vault-capable gateways override.
     }
 
+    /**
+     * Settle a payment the deferred-commit endpoint has just verified (0.2.85, KI-174).
+     *
+     * Called by CheckoutManager::finalize_order() right after verify_async_payment()
+     * returned true and the order was committed — and again, for a committed order
+     * whose charge row is still `pending`, on any later finalize call. A gateway
+     * whose "payment confirmed" step normally arrives by webhook (Stripe) overrides
+     * this to complete its transaction row, advance the order and fire its success
+     * action idempotently, so the shopper's own return leg never leaves a paid
+     * order reading Pending Payment when the webhook is late, misconfigured or
+     * missing. Synchronous gateways keep the no-op.
+     *
+     * @param string $transaction_id  Gateway transaction id from the charge row.
+     * @param array  $settings        Decoded gateway settings.
+     * @param array  $txn             The tc_payment_transactions row (type charge/authorize).
+     */
+    public function settle_verified_payment( string $transaction_id, array $settings, array $txn ): void {
+        // Default: no-op. Webhook-settled gateways override.
+    }
+
     // ══════════════════════════════════════════════════════════════════════════
     // AUTHORISED PAYMENTS — authorise now, capture later (B27 / F11, S524)
     // ══════════════════════════════════════════════════════════════════════════

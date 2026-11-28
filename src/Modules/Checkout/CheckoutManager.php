@@ -153,24 +153,45 @@ class CheckoutManager {
                 $vault_hidden
             ) ) ) );
             if ( ! empty( $all_hidden ) || empty( $payment_methods ) ) {
+                // 0.2.85 (B169): the words no longer assume a pre-order — a
+                // Subscriptions free trial saves the card the same way. Core
+                // says what it knows (nothing is charged today); the extension
+                // that deferred the charge names the occasion through the
+                // filter below (Rule 4: core never references an extension).
                 $payment_restriction = [
-                    'reason'  => 'preorder',
+                    'reason'  => 'vault_only',
                     'hidden'  => $all_hidden,
                     'message' => ! empty( $all_hidden )
                         ? sprintf(
                             /* translators: %s: comma-separated list of payment method names that were removed from the picker. */
                             _n(
-                                'Your order is a pre-order: nothing is charged today and your card is saved for the launch date. %s cannot save a card without a charge, so it is not available for this order.',
-                                'Your order is a pre-order: nothing is charged today and your card is saved for the launch date. %s cannot save a card without a charge, so they are not available for this order.',
+                                'Nothing is charged for this order today; your card is saved for the first payment. %s cannot save a card without a charge, so it is not available for this order.',
+                                'Nothing is charged for this order today; your card is saved for the first payment. %s cannot save a card without a charge, so they are not available for this order.',
                                 count( $all_hidden ),
                                 'titancart-lite'
                             ),
                             implode( ', ', $all_hidden )
                         )
-                        : __( 'Your order is a pre-order, and none of this store\'s payment methods can save a card without charging it. Please contact us to complete your order.', 'titancart-lite' ),
+                        : __( 'Nothing is charged for this order today and your card must be saved for the first payment, but none of this store\'s payment methods can save a card without charging it. Please contact us to complete your order.', 'titancart-lite' ),
                 ];
             }
         }
+
+        /**
+         * Filter: titancart_payment_restriction (0.2.85, B169)
+         *
+         * The notice above the payment picker, or null. `reason` is
+         * 'subscription' (KI-79: methods that cannot renew) or 'vault_only'
+         * (B154: methods that cannot save a card without a charge); `hidden`
+         * names the methods removed; `message` is what the shared partial
+         * prints. The extension that made the cart defer its first charge
+         * (Subscriptions: pre-order, free trial) rewrites `message` to name the
+         * occasion and the date. Listeners must keep the array shape.
+         *
+         * @param array|null $payment_restriction
+         * @param array      $cart  Hydrated cart.
+         */
+        $payment_restriction = apply_filters( 'titancart_payment_restriction', $payment_restriction, $cart );
 
         // S138 Phase 5 (mixed-content reread): digital-only carts skip the
         // shipping pipeline entirely. The picker is forced empty so the JS
@@ -454,9 +475,18 @@ class CheckoutManager {
         if ( (bool) apply_filters( 'titancart_cart_requires_vault_only', false, $cart ) ) {
             $gateway = $this->resolve_gateway_for_method( $payment_method_id );
             if ( ! $gateway instanceof AbstractGateway || ! $gateway->supports_vault_only() ) {
-                return $this->fail( __(
-                    'This pre-order saves your card without charging it today, and the selected payment method cannot do that. Please choose another payment method.',
-                    'titancart-lite'
+                /**
+                 * Filter: titancart_vault_only_refusal (0.2.85, B169) — the
+                 * place_order refusal for a cart that must save a card without
+                 * a charge; the deferring extension may name the occasion.
+                 *
+                 * @param string $message
+                 * @param array  $cart  Hydrated cart.
+                 */
+                return $this->fail( (string) apply_filters(
+                    'titancart_vault_only_refusal',
+                    __( 'This order saves your card without charging it today, and the selected payment method cannot do that. Please choose another payment method.', 'titancart-lite' ),
+                    $cart
                 ) );
             }
         }
@@ -1210,15 +1240,10 @@ class CheckoutManager {
             return [ 'success' => false, 'message' => __( 'Invalid order ID.', 'titancart-lite' ) ];
         }
 
-        // Idempotency check — already finalized? Return success without redoing work.
-        if ( get_transient( "titancart_order_committed_{$order_id}" ) ) {
-            return [
-                'success'           => true,
-                'message'           => __( 'Order already finalized.', 'titancart-lite' ),
-                'already_finalized' => true,
-            ];
-        }
-
+        // 0.2.85 (KI-174): the one-hour transient that short-circuited even the
+        // order read is gone — a second finalize must be able to SEE a committed
+        // order whose charge row is still `pending` (the committed_at branch
+        // below settles it). The transient is still written there as a marker.
         $db = titancart_db();
 
         // Look up the order. If it doesn't exist, refuse.
@@ -1236,6 +1261,11 @@ class CheckoutManager {
         // upgrade are backfilled by the migration, so a PayPal order placed under
         // the old code and captured under this one cannot be committed twice.
         if ( ! empty( $order['committed_at'] ) ) {
+            // 0.2.85 (KI-174): a committed order whose CHARGE row is still
+            // `pending` is a paid order the gateway's webhook never settled —
+            // the shopper's own call settles it here (idempotent; the gateway
+            // re-reads the intent and only acts on `succeeded`).
+            $this->settle_pending_payment( $order );
             set_transient( "titancart_order_committed_{$order_id}", 1, HOUR_IN_SECONDS );
             return [
                 'success'           => true,
@@ -1388,12 +1418,60 @@ class CheckoutManager {
         // with the setup_intent.succeeded webhook (completed-status guard). (S279, B2)
         if ( $is_setup_intent && ! empty( $setup['intent'] ) ) {
             $gateway->handle_setup_intent_succeeded( $setup['intent'], $txn );
+        } else {
+            // 0.2.85 (KI-174): the SetupIntent branch above has always completed
+            // its transaction and advanced the order inline; the PaymentIntent
+            // branch left both to the gateway's webhook, so a card order whose
+            // webhook never arrived stayed "Pending Payment" with a `pending`
+            // charge row although Stripe had the money and this very method had
+            // just verified it. Same inline completion for both; the webhook
+            // stays the backup for a tab closed after 3DS (KI-151).
+            $gateway->settle_verified_payment( $transaction_id, $settings, $txn );
         }
 
         return [
             'success' => true,
             'message' => __( 'Order finalized.', 'titancart-lite' ),
         ];
+    }
+
+    /**
+     * A committed order whose latest charge row is still `pending`: ask the
+     * gateway to settle it if the money has in fact settled (0.2.85, KI-174).
+     * Never throws, never touches a non-pending row; SetupIntents are settled
+     * inline by finalize_order() already.
+     */
+    private function settle_pending_payment( array $order ): void {
+        try {
+            $db  = titancart_db();
+            $txn = $db->getRow(
+                "SELECT * FROM {$db->table('payment_transactions')}
+                 WHERE order_id = ?i AND type IN ('charge','authorize')
+                 ORDER BY id DESC LIMIT 1",
+                (int) $order['id']
+            );
+            if ( ! $txn || ( $txn['status'] ?? '' ) !== 'pending' ) {
+                return;
+            }
+            $transaction_id = (string) ( $txn['transaction_id'] ?? '' );
+            if ( $transaction_id === '' || strpos( $transaction_id, 'seti_' ) === 0 ) {
+                return;
+            }
+            $payment_method_id = (int) ( $order['payment_method_id'] ?? 0 );
+            $gateway_slug      = (string) ( $txn['gateway'] ?? '' );
+            $registry          = GatewayRegistry::instance();
+            if ( $payment_method_id <= 0 || ! $registry->has( $gateway_slug ) ) {
+                return;
+            }
+            $gateway = $registry->make( $gateway_slug );
+            if ( ! $gateway instanceof AbstractGateway ) {
+                return;
+            }
+            $settings = ( new PaymentMethodRepository() )->get_settings( $payment_method_id );
+            $gateway->settle_verified_payment( $transaction_id, $settings, $txn );
+        } catch ( \Throwable $e ) {
+            titancart_log( 'TitanCart finalize: settle_pending_payment failed for order #' . (int) ( $order['id'] ?? 0 ) . ': ' . $e->getMessage() );
+        }
     }
 
     // ══════════════════════════════════════════════════════════════════════════

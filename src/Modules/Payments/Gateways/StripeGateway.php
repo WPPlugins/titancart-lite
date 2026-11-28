@@ -902,24 +902,76 @@ class StripeGateway extends AbstractGateway {
     /**
      * Handle payment_intent.succeeded — mark transaction completed, advance order.
      *
+     * Webhook entry: resolves the transaction row and commits (PaymentCommit).
+     *
      * @param array $intent  The PaymentIntent object from Stripe.
      */
     private function on_payment_intent_succeeded( array $intent ): void {
+        $this->handle_payment_intent_succeeded( $intent, null, true );
+    }
+
+    /**
+     * Settle a PaymentIntent the gateway confirms as succeeded (0.2.85, KI-174).
+     *
+     * Second caller of the webhook's success path: CheckoutManager::finalize_order()
+     * has just re-read the PaymentIntent through verify_async_payment() and
+     * committed the order, so the shopper's own finalize completes the
+     * transaction row, advances the order to processing and fires the success
+     * action itself — exactly what the webhook does — instead of leaving a paid
+     * order reading "Pending Payment" until a webhook that may never arrive
+     * (unreachable endpoint, stale signing secret, a store that never created
+     * one). Settles on `succeeded` only; a `processing` intent (bank debits)
+     * still waits for its webhook. $commit = false because finalize has
+     * committed already; the webhook path keeps PaymentCommit as before.
+     */
+    public function settle_verified_payment( string $transaction_id, array $settings, array $txn ): void {
+        $secret_key = $this->setting( $settings, 'secret_key' );
+        if ( ! $secret_key || $transaction_id === '' || strpos( $transaction_id, 'pi_' ) !== 0 ) {
+            return;
+        }
+        $response = $this->stripe_get( '/payment_intents/' . $transaction_id, $secret_key );
+        if ( empty( $response['ok'] ) || ! is_array( $response['body'] ) ) {
+            return;
+        }
+        if ( ( $response['body']['status'] ?? '' ) !== 'succeeded' ) {
+            return;
+        }
+        $this->handle_payment_intent_succeeded( $response['body'], $txn, false );
+    }
+
+    /**
+     * Mark the transaction completed, advance the order, commit (webhook path)
+     * and fire titancart_stripe_payment_intent_succeeded — once. Idempotent on
+     * the transaction row's status so the webhook and the shopper's finalize
+     * can both arrive (0.2.85, KI-174).
+     *
+     * @param array      $intent  The PaymentIntent object from Stripe.
+     * @param array|null $txn     Matching tc_payment_transactions row; resolved from the intent id when null.
+     * @param bool       $commit  Run PaymentCommit::finalize() (webhook path); false when the caller is finalize itself.
+     */
+    public function handle_payment_intent_succeeded( array $intent, ?array $txn = null, bool $commit = true ): void {
         $pi_id = $intent['id'] ?? '';
         if ( ! $pi_id ) {
             return;
         }
 
-        $txn = titancart_db()->getRow(
-            "SELECT * FROM {$this->db->table('payment_transactions')}
-             WHERE transaction_id = ?s AND gateway = ?s
-             ORDER BY id DESC LIMIT 1",
-            $pi_id,
-            self::SLUG
-        );
+        if ( ! is_array( $txn ) || empty( $txn ) ) {
+            $txn = titancart_db()->getRow(
+                "SELECT * FROM {$this->db->table('payment_transactions')}
+                 WHERE transaction_id = ?s AND gateway = ?s
+                 ORDER BY id DESC LIMIT 1",
+                $pi_id,
+                self::SLUG
+            );
+        }
 
         if ( ! $txn ) {
             titancart_log( "TitanCart Stripe webhook: no transaction found for PaymentIntent {$pi_id}" );
+            return;
+        }
+
+        // Already settled by the other caller (webhook ↔ finalize) — nothing to repeat.
+        if ( ( $txn['status'] ?? '' ) === 'completed' ) {
             return;
         }
 
@@ -960,7 +1012,9 @@ class StripeGateway extends AbstractGateway {
         // commit must precede them: the confirmation email should compose after
         // the commit's own side effects have run, and a listener must never be
         // the thing a commit depends on.
-        PaymentCommit::finalize( (int) $txn['order_id'], 'stripe-webhook' );
+        if ( $commit ) {
+            PaymentCommit::finalize( (int) $txn['order_id'], 'stripe-webhook' );
+        }
 
         /**
          * Action: titancart_stripe_payment_intent_succeeded

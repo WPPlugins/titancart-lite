@@ -421,7 +421,7 @@
                 // KI-123 (S478): the server trimmed the quantity (stock cap / max
                 // per product) — say so instead of a bare "Added".
                 if ( result.adjusted && result.message ) {
-                    const adjEl = form?.querySelector( '.tc-cart__msg' ) || createMsgEl();
+                    const adjEl = form?.querySelector( '.tc-cart__msg' ) || createMsgEl( btn );
                     showMessage( adjEl, result.message, true );
                 }
 
@@ -444,7 +444,7 @@
                 btn.innerHTML = origHTML;
                 btn.disabled    = false;
                 // Show error near the button if possible.
-                const msgEl = form?.querySelector( '.tc-cart__msg' ) || createMsgEl();
+                const msgEl = form?.querySelector( '.tc-cart__msg' ) || createMsgEl( btn );
                 showMessage( msgEl, err.message, true );
             }
         } );
@@ -490,7 +490,7 @@
                 // alongside the open drawer so the customer can see what
                 // landed vs what didn't.
                 if ( Array.isArray( result.errors ) && result.errors.length > 0 ) {
-                    const msgEl = createMsgEl();
+                    const msgEl = createMsgEl( btn );
                     showMessage(
                         msgEl,
                         result.message || 'Bundle partially added to cart.',
@@ -500,7 +500,7 @@
             } catch ( err ) {
                 btn.innerHTML = origHTML;
                 btn.disabled  = false;
-                const msgEl   = createMsgEl();
+                const msgEl   = createMsgEl( btn );
                 showMessage( msgEl, err.message, true );
             }
         } );
@@ -726,11 +726,28 @@
         if ( el ) el.innerHTML = html;
     }
 
-    function createMsgEl() {
+    // 0.2.85 (B180): a page with no .tc-cart__msg line (core's product page,
+    // the shop grid, quick view) used to get one appended to the END of the
+    // document body — every refusal ("choose the options", stock, the mixed-
+    // cart rule) landed off-screen at the page bottom and read as "nothing
+    // happened". The line now goes right after the button that was clicked
+    // (one per button, reused), falling back to the body only when there is
+    // no anchor in the DOM.
+    function createMsgEl( anchor ) {
+        if ( anchor && anchor.parentNode ) {
+            const next = anchor.nextElementSibling;
+            if ( next && next.classList && next.classList.contains( 'tc-cart__msg' ) ) {
+                return next;
+            }
+        }
         const el     = document.createElement( 'div' );
         el.className = 'tc-cart__msg';
         el.style.display = 'none';
-        document.body.appendChild( el );
+        if ( anchor && anchor.parentNode ) {
+            anchor.insertAdjacentElement( 'afterend', el );
+        } else {
+            document.body.appendChild( el );
+        }
         return el;
     }
 
