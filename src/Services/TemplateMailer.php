@@ -188,16 +188,25 @@ class TemplateMailer {
      * Used by the Templates tab's "Send test" so a test shows the EDITED body
      * (before S539 every test sent one of the three PHP layouts). [B77]
      *
-     * @param  array $raw     Raw-HTML token keys (see send()).
-     * @param  array $append  Append-when-missing block keys (see send()).
+     * @param  array  $raw      Raw-HTML token keys (see send()).
+     * @param  array  $append   Append-when-missing block keys (see send()).
+     * @param  string $event_id When non-empty, the `titancart_template_email_tokens`
+     *                          filter runs exactly as in send() — a real mail
+     *                          rendered this way (the admin "Resend downloads
+     *                          email") keeps every extension block. The Templates
+     *                          tab "Send test" passes none: sample tokens, no
+     *                          order to resolve. (B182, S573)
      * @return array{subject:string,html:string}|null  null when no such row.
      */
-    public static function render( string $slug, string $receiver, array $tokens = [], array $raw = [], array $append = [] ): ?array {
+    public static function render( string $slug, string $receiver, array $tokens = [], array $raw = [], array $append = [], string $event_id = '' ): ?array {
         $tpl = self::load_template( $slug, $receiver === 'admin' ? 'admin' : 'customer' );
         if ( ! $tpl ) {
             return null;
         }
         $tokens = self::common_tokens() + $tokens;
+        if ( $event_id !== '' ) {
+            $tokens = (array) apply_filters( 'titancart_template_email_tokens', $tokens, $event_id, $receiver );
+        }
         $raw    = array_merge( $raw, $append, self::COMMON_RAW );
         $body   = self::append_missing_blocks( (string) $tpl['body_html'], $tokens, $append );
         return [
@@ -226,12 +235,33 @@ class TemplateMailer {
      * (or at the end when the body has no </body>). Substitution then fills it.
      * Keeps a customised order-confirmation body from dropping the payment
      * instructions or the download links it never had a token for (B79, S543).
+     *
+     * The `extension_blocks` slot (licence keys, tickets — filled by extensions
+     * through `titancart_template_email_tokens`) is the exception: a body that
+     * carries `{downloads}` (else `{payment_instructions}`) gets the placeholder
+     * inserted RIGHT AFTER that token, inside the branded card under the items
+     * table, instead of a stray card below the footer (B182, S573). Bodies with
+     * neither token fall back to the footer card like every other key.
      */
     private static function append_missing_blocks( string $body, array $tokens, array $append ): string {
         foreach ( $append as $key ) {
             $value = $tokens[ $key ] ?? '';
             if ( ! is_string( $value ) || trim( $value ) === '' || str_contains( $body, '{' . $key . '}' ) ) {
                 continue;
+            }
+            if ( $key === 'extension_blocks' ) {
+                $anchored = false;
+                foreach ( [ '{downloads}', '{payment_instructions}' ] as $anchor ) {
+                    $at = strpos( $body, $anchor );
+                    if ( $at !== false ) {
+                        $body     = substr_replace( $body, $anchor . '{extension_blocks}', $at, strlen( $anchor ) );
+                        $anchored = true;
+                        break;
+                    }
+                }
+                if ( $anchored ) {
+                    continue;
+                }
             }
             $card = '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;"><tr><td align="center" style="padding:0 16px 32px;">'
                 . '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 1px 4px #E1E5EA;">'

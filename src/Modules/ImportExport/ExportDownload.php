@@ -119,16 +119,18 @@ final class ExportDownload {
 
 	/**
 	 * Stream the file a `source: 'file'` ticket names and exit. The path must
-	 * resolve inside uploads/titancart/ (realpath — no traversal, no symlink
-	 * out); anything else is a 404, never a disclosure of why.
+	 * resolve inside uploads/titancart/ or the PrivateStorage directory
+	 * (0.2.94 — backups live there now) by realpath — no traversal, no
+	 * symlink out; anything else is a 404, never a disclosure of why.
 	 *
 	 * @return \WP_REST_Response Only when the file cannot be served.
 	 */
 	public static function stream_file( array $ticket ) {
 		$path = (string) ( $ticket['path'] ?? '' );
 		$real = $path !== '' ? realpath( $path ) : false;
-		$root = realpath( trailingslashit( wp_upload_dir()['basedir'] ) . 'titancart' );
-		if ( ! $real || ! $root || ! is_file( $real ) || strpos( $real, trailingslashit( $root ) ) !== 0 ) {
+		$root    = realpath( trailingslashit( wp_upload_dir()['basedir'] ) . 'titancart' );
+		$in_root = $real && $root && strpos( $real, trailingslashit( $root ) ) === 0;
+		if ( ! $real || ! is_file( $real ) || ( ! $in_root && ! \TitanCart\Services\PrivateStorage::contains( $real ) ) ) {
 			return new \WP_REST_Response( [ 'error' => 'This file is no longer available.' ], 404 );
 		}
 

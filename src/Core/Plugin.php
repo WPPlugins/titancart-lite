@@ -846,7 +846,7 @@ JS;
      * unsupported pre-init). ADDING A MIGRATION? Bump this constant in the
      * same commit, and make sure Schema.php already reflects the end state.
      */
-    public const MIGRATION_LATEST = 90;
+    public const MIGRATION_LATEST = 92;
 
     /**
      * Run pending column migrations that dbDelta cannot handle.
@@ -4051,7 +4051,109 @@ JS;
                     titancart_log( sprintf( '[TitanCart] Migration 90: e-mail templates — %d inserted (newsletter_confirm).', $tc_m90 ) );
                 }
                 update_option( 'titancart_migration_version', 90, false );
-                // ⚠️ Adding Migration 91+? Bump Plugin::MIGRATION_LATEST above
+            }
+
+            // ── Migration 91 (0.2.86, S573): B172 — a customer could hold two
+            // tc_wishlists rows (the old get_or_create() raced on first use);
+            // find() reads the lowest id, so the second list and its items were
+            // invisible. Merge every customer's extra rows into the lowest id
+            // (skip products already there, carry a share key the kept row
+            // lacks) and delete the extras. ONLY where Wishlist+ has never
+            // touched the table: that extension adds an `is_default` column and
+            // creates named lists / registries per customer on purpose — with
+            // the column present this migration logs and does nothing. No
+            // UNIQUE key is added (Wishlist+ needs several rows per customer).
+            // Guest rows (customer_id 0) are untouched. Re-entry safe.
+            if ( $migration_version < 91 ) {
+                global $wpdb;
+                $tc_wl  = $wpdb->prefix . 'tc_wishlists';
+                $tc_wli = $wpdb->prefix . 'tc_wishlist_items';
+                $has_wplus = (bool) $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$tc_wl} LIKE %s", 'is_default' ) );
+                if ( $has_wplus ) {
+                    titancart_log( '[TitanCart] Migration 91: wish lists — Wishlist+ columns present, duplicate-list merge skipped (named lists are intentional).' );
+                } else {
+                    $groups = $wpdb->get_results(
+                        "SELECT customer_id, MIN(id) AS keep_id, COUNT(*) AS n FROM {$tc_wl} WHERE customer_id > 0 GROUP BY customer_id HAVING n > 1",
+                        ARRAY_A
+                    ) ?: [];
+                    $merged = 0;
+                    $moved  = 0;
+                    foreach ( $groups as $g ) {
+                        $keep   = (int) $g['keep_id'];
+                        $extras = array_map( 'intval', $wpdb->get_col( $wpdb->prepare(
+                            "SELECT id FROM {$tc_wl} WHERE customer_id = %d AND id <> %d",
+                            (int) $g['customer_id'],
+                            $keep
+                        ) ) );
+                        if ( ! $extras ) {
+                            continue;
+                        }
+                        $in = implode( ',', $extras );
+                        // Items the kept list does not have yet move over — one extra at a
+                        // time (oldest first), so a product on two extras lands once. The
+                        // kept list's product ids are read in PHP first: MariaDB refuses an
+                        // UPDATE that reads its own target table through a subquery (error
+                        // 1093 — the S573 Lite run hit exactly that), MySQL tolerates it.
+                        // Any refusal aborts this customer BEFORE anything is deleted.
+                        $failed = false;
+                        foreach ( $extras as $extra ) {
+                            $have   = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT product_id FROM {$tc_wli} WHERE wishlist_id = %d", $keep ) ) );
+                            $not_in = $have ? ' AND product_id NOT IN (' . implode( ',', $have ) . ')' : '';
+                            $res    = $wpdb->query( $wpdb->prepare(
+                                "UPDATE {$tc_wli} SET wishlist_id = %d WHERE wishlist_id = %d{$not_in}",
+                                $keep,
+                                $extra
+                            ) );
+                            if ( $res === false || $wpdb->last_error !== '' ) {
+                                titancart_log( sprintf( '[TitanCart] Migration 91: wish lists — move from list %d to %d refused (%s); customer %d left untouched.', $extra, $keep, $wpdb->last_error, (int) $g['customer_id'] ) );
+                                $failed = true;
+                                break;
+                            }
+                            $moved += (int) $res;
+                        }
+                        if ( $failed ) {
+                            continue;
+                        }
+                        // A share key on an extra row (its public URL) survives when the kept row has none.
+                        $keep_key = (string) $wpdb->get_var( $wpdb->prepare( "SELECT share_key FROM {$tc_wl} WHERE id = %d", $keep ) );
+                        if ( $keep_key === '' ) {
+                            $donor = $wpdb->get_row(
+                                "SELECT is_public, share_key FROM {$tc_wl} WHERE id IN ({$in}) AND share_key IS NOT NULL AND share_key <> '' ORDER BY id ASC LIMIT 1",
+                                ARRAY_A
+                            );
+                            if ( $donor ) {
+                                $wpdb->update( $tc_wl, [ 'is_public' => (int) $donor['is_public'], 'share_key' => (string) $donor['share_key'] ], [ 'id' => $keep ] );
+                            }
+                        }
+                        // Duplicate items (same product on both lists) go with the extra rows.
+                        $wpdb->query( "DELETE FROM {$tc_wli} WHERE wishlist_id IN ({$in})" );
+                        $wpdb->query( "DELETE FROM {$tc_wl} WHERE id IN ({$in})" );
+                        $merged += count( $extras );
+                    }
+                    titancart_log( sprintf( '[TitanCart] Migration 91: wish lists — %d duplicate list(s) merged for %d customer(s), %d item(s) moved.', $merged, count( $groups ), $moved ) );
+                }
+                update_option( 'titancart_migration_version', 91, false );
+            }
+
+            // ── Migration 92 (0.2.88, S575): one stock rule (B60) — an untracked
+            // product is unlimited. ProductRepository::save() derived stock_status
+            // from the quantity alone, so one editor Save on a "Track inventory =
+            // No / In stock 0" product (every Printful import in "Always in stock"
+            // mode) stamped out_of_stock: the storefront said Sold Out, the Products
+            // list said Unlimited and the cart still allowed the add. The save rule
+            // now honours the flag; repair the rows it already mis-stamped. Tracked
+            // rows and on_backorder rows are untouched, and no waitlist mail fires
+            // (StockEvents is not involved — this is a correction, not a restock).
+            if ( $migration_version < 92 ) {
+                global $wpdb;
+                $tc_p = $wpdb->prefix . 'tc_products';
+                $fixed = $wpdb->query(
+                    "UPDATE {$tc_p} SET stock_status = 'in_stock'
+                      WHERE track_inventory = 0 AND stock_status = 'out_of_stock' AND deleted_at IS NULL"
+                );
+                titancart_log( sprintf( '[TitanCart] Migration 92: untracked products — %d row(s) restored to in_stock.', (int) $fixed ) );
+                update_option( 'titancart_migration_version', 92, false );
+                // ⚠️ Adding Migration 93+? Bump Plugin::MIGRATION_LATEST above
                 // in the same commit (fresh installs stamp it at activation).
             }
         } catch ( \Throwable $e ) {

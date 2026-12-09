@@ -686,7 +686,9 @@ class Mailer {
 
         // Resend: render the row directly (no toggle) and send with our headers.
         $built    = $this->order_tokens( $order, (array) ( $order['items'] ?? [] ), $extra );
-        $rendered = TemplateMailer::render( $slug, 'customer', $built['tokens'], $built['raw'], [ 'downloads', 'extension_blocks' ] );
+        // B182 (S573): the event id makes render() run the token filter, so the
+        // resent mail carries the extension blocks (licence keys) like the first one.
+        $rendered = TemplateMailer::render( $slug, 'customer', $built['tokens'], $built['raw'], [ 'downloads', 'extension_blocks' ], 'order.downloads_ready' );
         if ( ! $rendered ) {
             titancart_log( sprintf( 'TitanCart Mailer: no "%s" template for the downloads resend of order #%d', $slug, $order_id ) );
             return false;

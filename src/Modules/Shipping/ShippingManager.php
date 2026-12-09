@@ -175,6 +175,160 @@ class ShippingManager {
         return $this->finalize_rates( $output, $cart, $address, $cart_totals );
     }
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // SERVED COUNTRIES (B175, 0.2.87)
+    // ══════════════════════════════════════════════════════════════════════════
+
+    /** @var bool        Per-request memo flag for get_served_countries(). */
+    private static bool $served_memo_set = false;
+    /** @var string[]|null  The memoised answer (null = ships everywhere). */
+    private static ?array $served_memo = null;
+
+    /**
+     * The countries this store can ship to, derived from the shipping setup.
+     *
+     * Feeds the checkout Country selects (B175): shoppers are offered only the
+     * countries a shipping zone covers, and exactly one country becomes a fixed
+     * field. Returns **null when the store ships everywhere** — the checkout then
+     * keeps the full active-country list — which is the case whenever ANY of
+     * these holds:
+     *   - an active Free Shipping method exists (never zone-gated — S420);
+     *   - on Pro, an active realtime carrier (USPS / UPS / FedEx) exists (never
+     *     zone-gated); on Lite the carrier classes are absent, so a carrier row
+     *     produces no rates and does not count;
+     *   - no active zone has a rate row on an active method (a digital store, or
+     *     nothing configured yet — today's behaviour is kept);
+     *   - an active zone with rates has no destinations (worldwide), or has a
+     *     postcode row or a state row without its "CC:" country half — both of
+     *     those match the same code in every country (ShippingZone L309-318);
+     *   - an extension shipping provider answers null on the filter below
+     *     (live carrier rates from a print-on-demand provider, for example).
+     * Otherwise: the sorted ISO 3166-1 alpha-2 codes of every country a
+     * rate-bearing active zone names, plus the country half of "CC:ST" state
+     * rows, restricted to the active rows of tc_countries. An empty result (every
+     * zone code unknown) falls back to null rather than an unusable checkout.
+     *
+     * Filter `titancart_shipping_served_countries` ( array|null $codes ): an
+     * extension that ships anywhere returns null; one that ships to a fixed set
+     * may add codes. Memoised per request.
+     *
+     * @return string[]|null
+     */
+    public function get_served_countries(): ?array {
+        if ( self::$served_memo_set ) {
+            return self::$served_memo;
+        }
+        self::$served_memo     = $this->normalize_served( apply_filters( 'titancart_shipping_served_countries', $this->compute_served_countries() ) );
+        self::$served_memo_set = true;
+        return self::$served_memo;
+    }
+
+    /** Forget the per-request memo (tests / admin writes within one request). */
+    public static function flush_served_countries(): void {
+        self::$served_memo_set = false;
+        self::$served_memo     = null;
+    }
+
+    /**
+     * @return string[]|null  See get_served_countries().
+     */
+    private function compute_served_countries(): ?array {
+        $methods = $this->db->table( 'shipping_methods' );
+
+        // 1. Free Shipping — offered wherever it is active (merge_free_rates()).
+        $free = (int) $this->db->getField(
+            "SELECT COUNT(*) FROM {$methods} WHERE status = 'active' AND carrier = 'free'"
+        );
+        if ( $free > 0 ) {
+            return null;
+        }
+
+        // 2. Realtime carriers — not zone-gated (merge_realtime_rates()); Pro only.
+        if ( \TitanCart\Core\Edition::is_pro() ) {
+            $realtime = (int) $this->db->getField(
+                "SELECT COUNT(*) FROM {$methods} WHERE status = 'active' AND carrier IN ('usps','ups','fedex')"
+            );
+            if ( $realtime > 0 ) {
+                return null;
+            }
+        }
+
+        // 3. Zones that actually produce rates (the same INNER JOIN get_available_rates() uses).
+        $zone_ids = $this->db->getColumn(
+            "SELECT DISTINCT r.zone_id
+             FROM {$this->db->table('shipping_rates')} r
+             INNER JOIN {$methods} m ON m.id = r.method_id
+             INNER JOIN {$this->db->table('shipping_zones')} z ON z.id = r.zone_id
+             WHERE m.status = 'active' AND z.status = 'active'"
+        );
+        $zone_ids = array_values( array_filter( array_map( 'intval', $zone_ids ) ) );
+        if ( empty( $zone_ids ) ) {
+            return null;
+        }
+
+        $locations = $this->db->getArray(
+            "SELECT zone_id, type, code FROM {$this->db->table('shipping_zone_locations')} WHERE zone_id IN (?a)",
+            $zone_ids
+        );
+        $by_zone = [];
+        foreach ( $locations as $loc ) {
+            $by_zone[ (int) $loc['zone_id'] ][] = $loc;
+        }
+
+        $codes = [];
+        foreach ( $zone_ids as $zid ) {
+            $rows = $by_zone[ $zid ] ?? [];
+            if ( empty( $rows ) ) {
+                return null; // worldwide zone
+            }
+            foreach ( $rows as $loc ) {
+                $code = strtoupper( trim( (string) $loc['code'] ) );
+                switch ( (string) $loc['type'] ) {
+                    case 'country':
+                        if ( strlen( $code ) === 2 ) {
+                            $codes[ $code ] = true;
+                        }
+                        break;
+                    case 'state':
+                        if ( preg_match( '/^([A-Z]{2}):/', $code, $m ) ) {
+                            $codes[ $m[1] ] = true;
+                            break;
+                        }
+                        return null; // a bare state code matches in any country
+                    default:
+                        return null; // postcode rows carry no country
+                }
+            }
+        }
+
+        // 4. Only countries the store knows (active tc_countries rows).
+        $active = function_exists( 'titancart_get_countries' ) ? array_keys( titancart_get_countries() ) : [];
+        $served = $active ? array_values( array_intersect( array_keys( $codes ), $active ) ) : array_keys( $codes );
+        sort( $served );
+
+        return $served ?: null;
+    }
+
+    /**
+     * @param  mixed $value  Whatever the filter returned.
+     * @return string[]|null
+     */
+    private function normalize_served( mixed $value ): ?array {
+        if ( ! is_array( $value ) ) {
+            return null;
+        }
+        $out = [];
+        foreach ( $value as $code ) {
+            $code = strtoupper( trim( (string) $code ) );
+            if ( strlen( $code ) === 2 ) {
+                $out[ $code ] = true;
+            }
+        }
+        $out = array_keys( $out );
+        sort( $out );
+        return $out ?: null;
+    }
+
     /**
      * Return the shipping cost for a specific method + cart + address.
      *

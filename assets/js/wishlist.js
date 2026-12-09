@@ -101,12 +101,21 @@
         var buttons = document.querySelectorAll( '.tc-wishlist-toggle' );
         if ( ! buttons.length ) return;
 
-        apiFetch( cfg.restUrl, 'GET' ).then( function ( r ) {
-            if ( ! r.ok || ! r.data ) return;
-            // The REST endpoint returns the items array directly (not wrapped in {items:[…]}).
-            var items = Array.isArray( r.data ) ? r.data : ( r.data.items || [] );
-            if ( ! items.length ) return;
-            var ids = items.map( function ( item ) { return String( item.product_id ); } );
+        // B178 (0.2.86): /wishlist/ids returns EVERY saved product id in one
+        // cheap call; the paged items route lit only the 20 newest saves. A
+        // store still on an older core (no /ids route) falls back to that call.
+        apiFetch( cfg.restUrl.replace( /\/$/, '' ) + '/ids', 'GET' ).then( function ( r ) {
+            if ( r.ok && r.data && Array.isArray( r.data.ids ) ) {
+                return r.data.ids.map( String );
+            }
+            return apiFetch( cfg.restUrl, 'GET' ).then( function ( r2 ) {
+                if ( ! r2.ok || ! r2.data ) return [];
+                // The REST endpoint returns the items array directly (not wrapped in {items:[…]}).
+                var items = Array.isArray( r2.data ) ? r2.data : ( r2.data.items || [] );
+                return items.map( function ( item ) { return String( item.product_id ); } );
+            } );
+        } ).then( function ( ids ) {
+            if ( ! ids || ! ids.length ) return;
 
             buttons.forEach( function ( btn ) {
                 var pid = btn.dataset.productId;

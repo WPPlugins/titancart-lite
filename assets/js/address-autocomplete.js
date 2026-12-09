@@ -87,6 +87,9 @@
      */
     function setValue(el, value) {
         if (!el || value == null) return;
+        // B175 (0.2.87): a single-country store renders the Country field as a
+        // hidden input; Google's country never overwrites it.
+        if (el.type === 'hidden') return;
 
         if (el.tagName === 'SELECT') {
             var matched = false;

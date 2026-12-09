@@ -93,6 +93,17 @@ class SettingsController extends WP_REST_Controller {
                 }
 
                 $values[ $key ] = isset( $stored[ $key ] ) ? $stored[ $key ] : ( $field['default'] ?? '' );
+
+                // B185 (0.2.87): stores that saved the old free-text "Default country"
+                // hold a NAME ("United States"); the field is a code select now, so
+                // show the matching code rather than "— None —" (the checkout already
+                // maps the stored name on read — CheckoutManager::resolve_country_code()).
+                if ( $key === 'default_country' && strlen( (string) $values[ $key ] ) > 2 && function_exists( 'titancart_get_countries' ) ) {
+                    $code = array_search( (string) $values[ $key ], titancart_get_countries(), true );
+                    if ( $code !== false ) {
+                        $values[ $key ] = (string) $code;
+                    }
+                }
             }
         }
 
@@ -845,6 +856,22 @@ class SettingsController extends WP_REST_Controller {
     // 4 — CHECKOUT
     // ══════════════════════════════════════════════════════════════════════════
 
+    /**
+     * B185 (0.2.87): the Default country options — every active tc_countries
+     * row as { value: ISO code, label: name }, headed by an empty "— None —".
+     *
+     * @return array<int, array{value:string,label:string}>
+     */
+    private static function country_options(): array {
+        $options = [ [ 'value' => '', 'label' => '— None —' ] ];
+        if ( function_exists( 'titancart_get_countries' ) ) {
+            foreach ( titancart_get_countries() as $code => $name ) {
+                $options[] = [ 'value' => (string) $code, 'label' => (string) $name ];
+            }
+        }
+        return $options;
+    }
+
     private static function schema_checkout(): array {
         return [
             'section' => 'checkout',
@@ -890,7 +917,7 @@ class SettingsController extends WP_REST_Controller {
                         [ 'key' => 'default_address',  'label' => 'Default address',  'type' => 'text', 'default' => '',              'hint' => 'Pre-fills the checkout address form for guests and logged-in users without a saved address. Useful for stores that primarily serve customers in one country/region — saves them a few clicks. Leave blank to disable. Country must be set for any of these to apply.' ],
                         [ 'key' => 'default_zipcode',  'label' => 'Default zipcode',  'type' => 'text', 'default' => '' ],
                         [ 'key' => 'default_city',     'label' => 'Default city',     'type' => 'text', 'default' => '' ],
-                        [ 'key' => 'default_country',  'label' => 'Default country',  'type' => 'text', 'default' => 'United States', 'hint' => 'Required for any default-location pre-fill to apply. If empty, none of the default fields above/below are used.' ],
+                        [ 'key' => 'default_country',  'label' => 'Default country',  'type' => 'select', 'default' => 'US', 'options' => self::country_options(), 'hint' => 'Required for any default-location pre-fill to apply. If empty, none of the default fields above/below are used.' ], // B185 (0.2.87): a code select — the old free-text default "United States" never matched the checkout's ISO codes
                         [ 'key' => 'default_state',    'label' => 'Default state',    'type' => 'text', 'default' => '' ],
                         [ 'key' => 'default_phone',    'label' => 'Default phone',    'type' => 'text', 'default' => '' ],
                     ],

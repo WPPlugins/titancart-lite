@@ -278,17 +278,22 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                 </div>
 
                 <div class="tc-field">
-                    <label for="billing_country"><?php esc_html_e( 'Country', 'titancart-lite' ); ?> <span aria-hidden="true">*</span></label>
-                    <select id="billing_country" name="billing_country" class="tc-input tc-select" required>
-                        <option value=""><?php esc_html_e( '— Select country —', 'titancart-lite' ); ?></option>
-                        <?php foreach ( titancart_get_countries() as $code => $name ) : ?>
-                            <option value="<?php echo esc_attr( $code ); ?>"
-                                <?php selected( $saved['country'] ?? '', $code ); ?>>
-                                <?php echo esc_html( $name ); ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
-                    <span class="tc-field__error" data-field="billing_country"></span>
+                    <?php
+                    // B175 (0.2.87): the Country control is a core partial shared with the
+                    // Marketplace checkout (#819). `checkout_countries` = the store's served
+                    // countries when the cart ships, the full list otherwise; one country
+                    // renders as a fixed value.
+                    \TitanCart\Storefront\TemplateLoader::get_template( 'checkout/partials/country-field.php', [
+                        'field'        => 'billing',
+                        'countries'    => $data['checkout_countries'] ?? titancart_get_countries(),
+                        'selected'     => (string) ( $saved['country'] ?? '' ),
+                        'required'     => true,
+                        'label_class'  => '',
+                        'select_class' => 'tc-input tc-select',
+                        'error_class'  => 'tc-field__error',
+                        'star_class'   => '',
+                    ] );
+                    ?>
                 </div>
 
                 <?php /* Ship to different address toggle (hidden when admin
@@ -363,14 +368,18 @@ $_ph_rendered = \TitanCart\Storefront\PageHeader::render( [
                     </div>
                 </div>
                 <div class="tc-field">
-                    <label for="shipping_country"><?php esc_html_e( 'Country', 'titancart-lite' ); ?> <span aria-hidden="true">*</span></label>
-                    <select id="shipping_country" name="shipping_country" class="tc-input tc-select">
-                        <option value=""><?php esc_html_e( '— Select country —', 'titancart-lite' ); ?></option>
-                        <?php foreach ( titancart_get_countries() as $code => $name ) : ?>
-                            <option value="<?php echo esc_attr( $code ); ?>"><?php echo esc_html( $name ); ?></option>
-                        <?php endforeach; ?>
-                    </select>
-                    <span class="tc-field__error" data-field="shipping_country"></span>
+                    <?php
+                    \TitanCart\Storefront\TemplateLoader::get_template( 'checkout/partials/country-field.php', [ // B175 (0.2.87), see the billing field
+                        'field'        => 'shipping',
+                        'countries'    => $data['checkout_countries'] ?? titancart_get_countries(),
+                        'selected'     => '',
+                        'required'     => false,
+                        'label_class'  => '',
+                        'select_class' => 'tc-input tc-select',
+                        'error_class'  => 'tc-field__error',
+                        'star_class'   => '',
+                    ] );
+                    ?>
                 </div>
             </section>
             <?php endif; ?>
@@ -1308,44 +1317,4 @@ wp_add_inline_script( 'titancart-stripe-js', $tc_stripe_js, 'after' );
 // Checkout JS is loaded by StorefrontModule with TitancartCheckout config.
 if ( ! $is_shortcode ) { get_footer(); }
 
-/**
- * Helper: return country list.
- * In future this will query tc_countries; for now a curated list.
- */
-if ( ! function_exists( 'titancart_get_countries' ) ) :
-function titancart_get_countries(): array {
-    return apply_filters( 'titancart_countries', [
-        'US' => 'United States',
-        'CA' => 'Canada',
-        'GB' => 'United Kingdom',
-        'AU' => 'Australia',
-        'DE' => 'Germany',
-        'FR' => 'France',
-        'NL' => 'Netherlands',
-        'ES' => 'Spain',
-        'IT' => 'Italy',
-        'JP' => 'Japan',
-        'CN' => 'China',
-        'IN' => 'India',
-        'BR' => 'Brazil',
-        'MX' => 'Mexico',
-        'ZA' => 'South Africa',
-        'SG' => 'Singapore',
-        'NZ' => 'New Zealand',
-        'IE' => 'Ireland',
-        'SE' => 'Sweden',
-        'NO' => 'Norway',
-        'DK' => 'Denmark',
-        'FI' => 'Finland',
-        'CH' => 'Switzerland',
-        'AT' => 'Austria',
-        'BE' => 'Belgium',
-        'PT' => 'Portugal',
-        'PL' => 'Poland',
-        'HU' => 'Hungary',
-        'CZ' => 'Czech Republic',
-        'RO' => 'Romania',
-    ] );
-}
-endif;
 ?>

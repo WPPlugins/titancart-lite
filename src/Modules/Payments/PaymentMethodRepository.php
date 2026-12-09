@@ -51,7 +51,7 @@ class PaymentMethodRepository {
 
         $rows = $this->db->getArray(
             "SELECT pm.*,
-                    COALESCE(pmt.name,         pm.gateway) AS label,
+                    NULLIF(NULLIF(COALESCE(pmt.name, ''), ''), pm.gateway) AS label,
                     COALESCE(pmt.description,  '')          AS description,
                     COALESCE(pmt.instructions, '')          AS instructions
              FROM {$this->db->table('payment_methods')} pm
@@ -85,7 +85,7 @@ class PaymentMethodRepository {
     public function get_by_id( int $id, string $lang = 'en' ): ?array {
         $row = $this->db->getRow(
             "SELECT pm.*,
-                    COALESCE(pmt.name,         pm.gateway) AS label,
+                    NULLIF(NULLIF(COALESCE(pmt.name, ''), ''), pm.gateway) AS label,
                     COALESCE(pmt.description,  '')          AS description,
                     COALESCE(pmt.instructions, '')          AS instructions
              FROM {$this->db->table('payment_methods')} pm
@@ -365,6 +365,28 @@ class PaymentMethodRepository {
             $decoded = json_decode( $row['settings'], true );
             $row['settings'] = is_array( $decoded ) ? $decoded : [];
         }
+        // B181 (S573): the SELECT leaves `label` NULL when the method has no name
+        // row for the language, an empty name, or a name that is just the gateway
+        // slug (the admin form used to prefill and persist the slug). Fall back to
+        // the gateway's own display name ("Pay by Check"), the slug last — so the
+        // checkout picker, the KI-79 / vault-only notices, the Marketplace picker
+        // and the admin prefill all stop printing "check" / "authorize_net".
+        $gateway = (string) ( $row['gateway'] ?? '' );
+        if ( ( $row['label'] ?? '' ) === '' || $row['label'] === null ) {
+            $row['label'] = self::gateway_label( $gateway );
+        }
         return $row;
+    }
+
+    /**
+     * Display name for a gateway slug: the registered gateway's label, else the slug.
+     */
+    public static function gateway_label( string $gateway ): string {
+        if ( $gateway === '' ) {
+            return '';
+        }
+        $instance = GatewayRegistry::instance()->make( $gateway );
+        $label    = $instance ? trim( (string) $instance->get_label() ) : '';
+        return $label !== '' ? $label : $gateway;
     }
 }

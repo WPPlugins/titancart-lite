@@ -315,8 +315,22 @@ class ProductRepository {
         // NO bound args, so it applies to both the COUNT and the SELECT (which
         // share $where + $args) without touching $args. Admin listings leave
         // hide_single_group_members false, so every member SKU stays listed.
+        //
+        // 0.2.96 (B204): the representative is picked among the members that
+        // pass this request's own per-product conditions (attribute ids, stock,
+        // price …), not fixed at the first member. Before, the attribute filter
+        // matched each member on its own value and this fragment then kept only
+        // the first member: Size = XL found the XL member, the fragment dropped
+        // it for not being the representative, the S representative did not
+        // match — and the merged product had no card at all. The member
+        // conditions carry bound args; this is the LAST condition added here,
+        // so its args go last and line up for both the COUNT and the SELECT.
         if ( ! empty( $params['hide_single_group_members'] ) ) {
-            $conditions[] = self::single_group_exclusion_sql( 'p' );
+            $member       = $this->group_member_conditions( $params, $lang );
+            $conditions[] = self::single_group_exclusion_sql( 'p', $member['sql'] );
+            foreach ( $member['args'] as $member_arg ) {
+                $args[] = $member_arg;
+            }
         }
 
         /**
@@ -513,7 +527,8 @@ class ProductRepository {
         // groups, override the representative row's name with the group's clean
         // display name (or a best-effort de-suffixed member name). Price needs
         // no enrichment — the representative row IS the returned row, so its own
-        // price (the lowest-position member, e.g. size S) already shows.
+        // price shows: the lowest-position member (e.g. size S), or since
+        // 0.2.96 the first member that passes the request's filters.
         if ( ! empty( $params['hide_single_group_members'] ) ) {
             $products = self::attach_group_single_display( $products );
         }
@@ -680,10 +695,17 @@ class ProductRepository {
      * When no member is listable the subquery yields NULL, `<> NULL` is never
      * true, and nothing is excluded — harmless, since none of them list.
      *
-     * @param  string $alias Outer product-table alias.
-     * @return string        A ready-to-AND WHERE fragment.
+     * 0.2.96 (B204): $member_sql narrows the representative to members that
+     * pass the caller's own filters (see group_member_conditions()). It is the
+     * one part that may carry placeholders — the caller appends their args at
+     * the fragment's position. Callers that pass nothing get the fixed first
+     * member and an arg-free fragment, as before.
+     *
+     * @param  string $alias      Outer product-table alias.
+     * @param  string $member_sql '' or ' AND …' conditions on alias `rp`.
+     * @return string             A ready-to-AND WHERE fragment.
      */
-    public static function single_group_exclusion_sql( string $alias = 'p' ): string {
+    public static function single_group_exclusion_sql( string $alias = 'p', string $member_sql = '' ): string {
         $db = titancart_db();
         $gp = $db->table( 'product_group_products' );
         $g  = $db->table( 'product_groups' );
@@ -702,7 +724,7 @@ class ProductRepository {
                         ON rp.id = rgp.product_id
                        AND rp.deleted_at IS NULL
                        AND rp.status = 'active'
-                WHERE rgp.group_id = sgp.group_id
+                WHERE rgp.group_id = sgp.group_id{$member_sql}
                 ORDER BY rgp.position ASC, rgp.product_id ASC
                 LIMIT 1
             )
@@ -710,11 +732,139 @@ class ProductRepository {
     }
 
     /**
+     * SQL expression that gives every product of one storefront card the same
+     * value: all members of a "display as a single product" group share the
+     * group's key, any other product has its own (0.2.96, B204). Used as
+     * COUNT(DISTINCT <key>) by the Product Filters counts, so a merged product
+     * counts once per filter value — the listing shows it as one card — where
+     * COUNT(DISTINCT p.id) counted it once per size. No bound parameters.
+     *
+     * @param  string $alias Product-table alias in the surrounding query.
+     * @return string
+     */
+    public static function card_key_sql( string $alias = 'p' ): string {
+        $db = titancart_db();
+        $gp = $db->table( 'product_group_products' );
+        $g  = $db->table( 'product_groups' );
+
+        return "COALESCE((
+            SELECT CONCAT('g', MIN(kgp.group_id))
+            FROM {$gp} kgp
+            INNER JOIN {$g} kg
+                    ON kg.id = kgp.group_id
+                   AND kg.display_as_single = 1
+            WHERE kgp.product_id = {$alias}.id
+        ), CONCAT('p', {$alias}.id))";
+    }
+
+    /**
+     * The per-product conditions of a listing request, rewritten for the
+     * representative subquery of single_group_exclusion_sql() (alias `rp`), so
+     * the member shown for a merged group is the first one that itself passes
+     * them (0.2.96, B204).
+     *
+     * MUST stay a subset of what build_list_query() applies to `p`: a group in
+     * which no member passes yields NULL in the subquery, nothing is excluded,
+     * and every member is then removed by the outer conditions — correct only
+     * while each condition here also exists there. The category join and the
+     * name search are rewritten as EXISTS on `rp`, which matches the same rows.
+     * Conditions added by the list-query hook (vendor scope, Age Verification)
+     * are not mirrored; for those the first member by position still decides.
+     *
+     * @param  array  $params Resolved list params (after defaults).
+     * @param  string $lang   Listing language (name search).
+     * @return array{sql:string,args:array} sql is '' or starts with ' AND '.
+     */
+    private function group_member_conditions( array $params, string $lang ): array {
+        $c = [];
+        $a = [];
+
+        if ( ! empty( $params['category_ids'] ) ) {
+            $c[] = "EXISTS (SELECT 1 FROM {$this->t_cats} rpc WHERE rpc.product_id = rp.id AND rpc.category_id IN (?a))";
+            $a[] = array_map( 'intval', $params['category_ids'] );
+        } elseif ( (int) ( $params['category_id'] ?? 0 ) > 0 ) {
+            $c[] = "EXISTS (SELECT 1 FROM {$this->t_cats} rpc WHERE rpc.product_id = rp.id AND rpc.category_id = ?i)";
+            $a[] = (int) $params['category_id'];
+        }
+        if ( ! empty( $params['search'] ) ) {
+            $like = '%' . $params['search'] . '%';
+            $attr = self::attribute_search_sql( (string) $params['search'], '?s', 'rp' );
+            $c[]  = "(EXISTS (SELECT 1 FROM {$this->t_trans} rpt WHERE rpt.product_id = rp.id AND rpt.language_code = ?s AND rpt.name LIKE ?s) OR rp.sku LIKE ?s OR rp.search_words LIKE ?s OR {$attr['sql']})";
+            $a[]  = $lang;
+            $a[]  = $like;
+            $a[]  = $like;
+            $a[]  = $like;
+            foreach ( $attr['args'] as $attr_arg ) {
+                $a[] = $attr_arg;
+            }
+        }
+
+        if ( ! empty( $params['type'] ) ) {
+            $c[] = 'rp.type = ?s';
+            $a[] = $params['type'];
+        }
+        if ( ! empty( $params['sku'] ) ) {
+            $c[] = 'rp.sku = ?s';
+            $a[] = $params['sku'];
+        }
+        if ( (int) ( $params['brand_variant_id'] ?? 0 ) > 0 ) {
+            $c[] = "EXISTS (SELECT 1 FROM {$this->t_feature_vals} rbfv WHERE rbfv.product_id = rp.id AND rbfv.variant_id = ?i)";
+            $a[] = (int) $params['brand_variant_id'];
+        }
+        if ( ( $params['featured'] ?? null ) !== null ) {
+            $c[] = 'rp.featured = ?i';
+            $a[] = $params['featured'] ? 1 : 0;
+        }
+        if ( ! empty( $params['stock_status'] ) ) {
+            $c[] = 'rp.stock_status = ?s';
+            $a[] = $params['stock_status'];
+        }
+        if ( ( $params['price_min'] ?? null ) !== null ) {
+            $c[] = 'rp.price >= ?s';
+            $a[] = number_format( (float) $params['price_min'], 4, '.', '' );
+        }
+        if ( ( $params['price_max'] ?? null ) !== null ) {
+            $c[] = 'rp.price <= ?s';
+            $a[] = number_format( (float) $params['price_max'], 4, '.', '' );
+        }
+        if ( ( $params['min_rating'] ?? null ) !== null && (float) $params['min_rating'] > 0 ) {
+            $c[] = 'rp.rating_avg >= ?s';
+            $a[] = number_format( (float) $params['min_rating'], 2, '.', '' );
+        }
+        if ( ( $params['updated_within_days'] ?? null ) !== null && (int) $params['updated_within_days'] > 0 ) {
+            $c[] = 'rp.updated_at >= (?s - INTERVAL ?i DAY)';
+            $a[] = titancart_now_utc();
+            $a[] = (int) $params['updated_within_days'];
+        }
+        if ( ! empty( $params['ids'] ) ) {
+            $c[] = 'rp.id IN (?a)';
+            $a[] = array_map( 'intval', $params['ids'] );
+        }
+        if ( ! empty( $params['on_sale'] ) ) {
+            $c[] = '(rp.list_price > 0 AND rp.list_price > rp.price)';
+        }
+        if ( ! empty( $params['free_shipping'] ) ) {
+            $c[] = 'rp.free_shipping = 1';
+        }
+        if ( ( $params['parent_id'] ?? null ) !== null ) {
+            $c[] = 'rp.parent_id = ?i';
+            $a[] = (int) $params['parent_id'];
+        }
+
+        return [
+            'sql'  => $c ? ' AND ' . implode( ' AND ', $c ) : '',
+            'args' => $a,
+        ];
+    }
+
+    /**
      * Override the representative row's display name for single-display groups
      * (roadmap #15). Only the representative of each display_as_single group can
      * reach this method's input (non-representatives were excluded upstream by
      * single_group_exclusion_sql), so any returned id found in a single-display
-     * group is that group's representative.
+     * group is that group's representative. Since 0.2.96 (B204) that is the first
+     * member passing the request's filters, so under Size = XL the row — price,
+     * image, link — is the XL member's.
      *
      * Name resolution: the group's `display_name` if set; otherwise a
      * best-effort de-suffix of the member's own name. Price is not changed — the
@@ -1112,9 +1262,34 @@ class ProductRepository {
         ];
         $row = array_intersect_key( $data, array_flip( $allowed_fields ) );
 
-        // Auto-sync stock_status from stock_quantity when not explicitly provided.
-        if ( ! isset( $row['stock_status'] ) && isset( $row['stock_quantity'] ) ) {
-            $row['stock_status'] = ( (int) $row['stock_quantity'] > 0 ) ? 'in_stock' : 'out_of_stock';
+        // Auto-sync stock_status when not explicitly provided. One stock rule
+        // everywhere (B60): an UNTRACKED product is unlimited, so its status is
+        // in_stock whatever the quantity; a tracked one derives from the quantity.
+        // S575: this used to read the quantity alone, so one editor Save on a
+        // "Track inventory = No / In stock 0" product (every Printful import in
+        // "Always in stock" mode) flipped the storefront to Sold Out while the
+        // Products list still said Unlimited and the cart still allowed the add.
+        // A partial save that carries only one of the two fields (group-member
+        // quick edit, Bulk Edit) reads the stored other half. Migration 92 repairs
+        // the rows the old rule mis-stamped.
+        if ( ! isset( $row['stock_status'] ) && ( isset( $row['stock_quantity'] ) || isset( $row['track_inventory'] ) ) ) {
+            $tracked = $row['track_inventory'] ?? null;
+            $qty     = $row['stock_quantity'] ?? null;
+            if ( $product_id > 0 && ( $tracked === null || $qty === null ) ) {
+                $stored = $this->db->getRow(
+                    "SELECT stock_quantity, track_inventory FROM {$this->t_products} WHERE id = ?i",
+                    $product_id
+                );
+                if ( $stored ) {
+                    $tracked = $tracked ?? $stored['track_inventory'];
+                    $qty     = $qty ?? $stored['stock_quantity'];
+                }
+            }
+            if ( $tracked !== null && (int) $tracked === 0 ) {
+                $row['stock_status'] = 'in_stock';
+            } elseif ( $qty !== null ) {
+                $row['stock_status'] = ( (int) $qty > 0 ) ? 'in_stock' : 'out_of_stock';
+            }
         }
 
         $is_new = ( $product_id === 0 );

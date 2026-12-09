@@ -438,7 +438,7 @@ class NotificationsController {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template not found.' ], 404 );
             }
             // B79 (S543): the order tokens carry HTML (items table, addresses …) — pass the raw keys.
-            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens( $to ), self::sample_raw_keys(), [ 'payment_instructions' ] );
+            $rendered = \TitanCart\Services\TemplateMailer::render( (string) $row['slug'], (string) $row['receiver'], self::sample_tokens( $to ), self::sample_raw_keys(), [ 'payment_instructions', 'downloads', 'extension_blocks' ] );
             if ( ! $rendered ) {
                 return new \WP_REST_Response( [ 'success' => false, 'message' => 'Template could not be rendered.' ], 500 );
             }
@@ -745,6 +745,7 @@ class NotificationsController {
                 . $this->order_items_card( 'Your Order' )
                 . '{payment_instructions}'
                 . '{downloads}'
+                . '{extension_blocks}'
                 . $this->order_addresses()
                 . '{customer_note}'
                 . $questions,
@@ -873,6 +874,7 @@ class NotificationsController {
                 . $this->order_lead( $lead )
                 . '<div style="background:#F6F8FB;border-radius:8px;padding:14px 18px;margin:16px 0 8px;font-size:13px;"><strong>Order:</strong> {order_number} &nbsp;&middot;&nbsp; <strong>Placed:</strong> {order_date}</div>'
                 . '{downloads}'
+                . '{extension_blocks}'
                 . '<div style="margin-top:24px;">' . $this->order_btn( '{orders_url}', 'View Your Orders' ) . '</div>'
                 . $questions,
                 $cust_footer

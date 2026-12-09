@@ -679,6 +679,7 @@ class ExtensionsController extends WP_REST_Controller {
                         [ 'key' => 'show_in_header',       'label' => 'Show wishlist icon in header',     'type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'show_on_cards',        'label' => 'Show heart button on product cards','type' => 'checkbox', 'default' => '1' ],
                         [ 'key' => 'show_on_pdp',          'label' => 'Show wishlist button on product detail page', 'type' => 'checkbox', 'default' => '1' ],
+                        [ 'key' => 'remove_purchased_items', 'label' => 'Remove purchased items', 'type' => 'checkbox', 'default' => '0', 'hint' => 'Once an order is paid, the products in it leave the customer\'s wish list. Off keeps them listed until the customer removes them.' ],
                     ],
                 ],
             ],

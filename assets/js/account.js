@@ -31,7 +31,10 @@
         };
         if (body) opts.body = JSON.stringify(body);
         return fetch(API + endpoint, opts).then(function (r) {
-            return r.json().then(function (data) {
+            // 0.2.87: tolerate an empty body (DELETE /wishlist/share answers 204).
+            return r.text().then(function (text) {
+                var data = {};
+                if (text) { try { data = JSON.parse(text); } catch (e) { data = {}; } }
                 if (!r.ok) throw data;
                 return data;
             });
@@ -357,6 +360,66 @@
                 });
         });
     });
+
+    // ── Wishlist: Share / Stop sharing (B184, 0.2.87) ───────────────────
+    // Sharing is opt-in: "Share this list" mints the key (POST /wishlist/share),
+    // "Stop sharing" destroys it (DELETE). The box is server-rendered with the
+    // current state; this only flips it on the replies.
+
+    (function () {
+        var box = qs('#tc-wishlist-share');
+        if (!box) return;
+        var onEl  = qs('.tc-wishlist-share__on', box);
+        var offEl = qs('.tc-wishlist-share__off', box);
+        var link  = qs('#tc-share-link', box);
+        var msgEl = qs('#tc-wishlist-share-msg', box);
+        var I = I18N.wishlistShare || {};
+
+        function setPublic(isPublic, url) {
+            box.setAttribute('data-public', isPublic ? '1' : '0');
+            if (onEl)  onEl.style.display  = isPublic ? 'flex' : 'none';
+            if (offEl) offEl.style.display = isPublic ? 'none' : 'flex';
+            if (link)  link.value = isPublic ? (url || link.value) : '';
+        }
+        function say(text) {
+            if (!msgEl) return;
+            msgEl.textContent = text;
+            msgEl.style.display = 'block';
+            setTimeout(function () { msgEl.style.display = 'none'; }, 4000);
+        }
+
+        box.addEventListener('click', function (e) {
+            var share = e.target.closest('.js-wl-share');
+            var stop  = e.target.closest('.js-wl-stop-share');
+            var copy  = e.target.closest('.js-copy-share');
+            if (share) {
+                share.disabled = true;
+                apiRequest('/wishlist/share', 'POST')
+                    .then(function (d) {
+                        share.disabled = false;
+                        setPublic(true, d && d.share_url);
+                        say(I.shared || 'Your wishlist is shared — anyone with the link can see it.');
+                    })
+                    .catch(function (err) { share.disabled = false; say((err && err.message) || 'Could not share the list.'); });
+            } else if (stop) {
+                stop.disabled = true;
+                apiRequest('/wishlist/share', 'DELETE')
+                    .then(function () {
+                        stop.disabled = false;
+                        setPublic(false);
+                        say(I.unshared || 'Sharing stopped. The old link no longer works.');
+                    })
+                    .catch(function (err) { stop.disabled = false; say((err && err.message) || 'Could not stop sharing.'); });
+            } else if (copy && link) {
+                var done = function () { say(I.copied || 'Link copied.'); };
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(link.value).then(done, function () { link.select(); document.execCommand('copy'); done(); });
+                } else {
+                    link.select(); document.execCommand('copy'); done();
+                }
+            }
+        });
+    })();
 
     // ── Wishlist: Add to Cart (without removing from wishlist) ─────────
 

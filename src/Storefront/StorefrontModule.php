@@ -2247,6 +2247,44 @@ class StorefrontModule {
                 $section = (string) ( $overrides['section'] ?? '' ) ?: ( get_query_var( 'tc_account_section' ) ?: 'dashboard' );
                 $acct_mgr = new \TitanCart\Modules\Accounts\AccountManager();
 
+                // B177 (0.2.87): a SHARED wish list by key, for ANY viewer, before the
+                // login wall — the share link is /my-account/wishlist/?tc_wishlist=KEY
+                // (WishlistManager::share_url()), a route every store has. The keyed
+                // row's own items are read (not the owner's oldest list). An unknown or
+                // withdrawn key sets `shared_missing` and falls through to today's flow,
+                // where dashboard.php prints the notice above the viewer's own list.
+                $shared_wishlist = null;
+                $shared_missing  = false;
+                $shared_key      = sanitize_key( wp_unslash( $_GET['tc_wishlist'] ?? '' ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- the unguessable key IS the credential (public by design, as GET /wishlist/shared/{key}).
+                if ( $section === 'wishlist' && $shared_key !== '' && ExtensionsController::is_active( 'wishlist' ) ) {
+                    $wl_mgr   = new \TitanCart\Modules\Wishlist\WishlistManager();
+                    $wl_row   = $wl_mgr->find_by_share_key( $shared_key );
+                    if ( $wl_row ) {
+                        $db_sw    = titancart_db();
+                        $wl_owner = $db_sw->getRow(
+                            "SELECT first_name FROM {$db_sw->table('customers')} WHERE id = ?i LIMIT 1",
+                            (int) $wl_row['customer_id']
+                        );
+                        $shared_wishlist = [
+                            'owner_name' => trim( (string) ( $wl_owner['first_name'] ?? '' ) ),
+                            'items'      => $wl_mgr->get_items_by_list( (int) $wl_row['id'], 1, 100 )['items'],
+                        ];
+                        return [
+                            'section'         => 'wishlist',
+                            'logged_in'       => false, // the shared page is public, not the viewer's account
+                            'guest_wishlist'  => false,
+                            'shared_wishlist' => $shared_wishlist,
+                            'shared_missing'  => false,
+                            'wishlist'        => [ 'items' => [], 'total' => 0, 'pages' => 1 ],
+                            'customer'        => null,
+                            'addresses'       => [],
+                            'orders'          => [],
+                            'countries'       => [],
+                        ];
+                    }
+                    $shared_missing = true;
+                }
+
                 // Not logged in → return minimal data for login/register form.
                 if ( ! is_user_logged_in() ) {
                     // B158 (0.2.83): /my-account/wishlist/ shows a guest THEIR
@@ -2265,6 +2303,7 @@ class StorefrontModule {
                         'section'        => $section,
                         'logged_in'      => false,
                         'guest_wishlist' => $guest_wishlist,
+                        'shared_missing' => $shared_missing,
                         'wishlist'       => $wishlist_data,
                         'customer'       => null,
                         'addresses'      => [],
@@ -2375,10 +2414,12 @@ class StorefrontModule {
                     : [];
 
                 // Fetch wishlist items (only when on wishlist section, to avoid extra queries).
-                $wishlist_data = [ 'items' => [], 'total' => 0, 'pages' => 1 ];
+                $wishlist_data  = [ 'items' => [], 'total' => 0, 'pages' => 1 ];
+                $wishlist_share = [ 'is_public' => false, 'share_url' => '' ];
                 if ( $section === 'wishlist' && $customer ) {
-                    $wl_mgr = new \TitanCart\Modules\Wishlist\WishlistManager();
-                    $wishlist_data = $wl_mgr->get_items( (int) $customer['id'], 1, 50 );
+                    $wl_mgr         = new \TitanCart\Modules\Wishlist\WishlistManager();
+                    $wishlist_data  = $wl_mgr->get_items( (int) $customer['id'], 1, 50 );
+                    $wishlist_share = $wl_mgr->get_share_state( (int) $customer['id'] ); // B184: Share / Stop sharing box
                 }
 
                 // Fetch download keys (only when on downloads section). Includes
@@ -2440,6 +2481,8 @@ class StorefrontModule {
                     'order_detail'    => $order_detail,
                     'addresses'       => $addresses,
                     'wishlist'        => $wishlist_data,
+                    'wishlist_share'  => $wishlist_share,
+                    'shared_missing'  => $shared_missing,
                     'downloads'       => $downloads,
                     'rewards_balance' => $rewards_balance,
                     'countries'       => self::get_countries_list(),
@@ -2455,13 +2498,16 @@ class StorefrontModule {
      * Get list of active countries for address forms.
      */
     private static function get_countries_list(): array {
-        global $wpdb;
-        $p = $wpdb->prefix . TITANCART_TABLE_PREFIX;
-        $rows = $wpdb->get_results(
-            "SELECT code, name FROM {$p}countries WHERE status = 'active' ORDER BY name ASC",
-            ARRAY_A
-        );
-        return $rows ?: [];
+        // 0.2.87: through AddressService (the raw $wpdb read was the one business
+        // query outside the Database wrapper). The address book keeps the FULL list on purpose
+        // (B175): a billing address abroad is legitimate, and a destination the
+        // store cannot ship to is refused at checkout with "We don't ship to …".
+        $rows = \TitanCart\Services\AddressService::get_countries();
+        $list = [];
+        foreach ( $rows as $row ) {
+            $list[] = [ 'code' => (string) $row->code, 'name' => (string) $row->name ];
+        }
+        return $list;
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -3012,6 +3058,11 @@ JS;
                     'saved'   => __( 'Changes saved!', 'titancart-lite' ),
                     'error'   => __( 'Something went wrong. Please try again.', 'titancart-lite' ),
                     'confirm_delete' => __( 'Are you sure you want to delete this address?', 'titancart-lite' ),
+                    'wishlistShare'  => [ // B184 (0.2.87)
+                        'shared'   => __( 'Your wishlist is shared — anyone with the link can see it.', 'titancart-lite' ),
+                        'unshared' => __( 'Sharing stopped. The old link no longer works.', 'titancart-lite' ),
+                        'copied'   => __( 'Link copied.', 'titancart-lite' ),
+                    ],
                 ],
             ] );
         }

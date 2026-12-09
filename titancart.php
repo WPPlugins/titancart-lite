@@ -3,7 +3,7 @@
  * Plugin Name: TitanCart Lite
  * Plugin URI:  https://titancart.io
  * Description: A self-hosted eCommerce engine for WordPress. No extra plugins. No bloat. Just performance.
- * Version:     0.2.85
+ * Version:     0.2.97
  * Author:      TitanCart
  * Text Domain: titancart-lite
  * Requires at least: 6.0
@@ -34,7 +34,7 @@ define( 'TITANCART_EDITION', 'lite' );
 define( 'TITANCART_NO_PHONEHOME', true );
 
 // ── Constants ────────────────────────────────────────────────────────────────
-define( 'TITANCART_VERSION',     '0.2.85' );
+define( 'TITANCART_VERSION',     '0.2.97' );
 define( 'TITANCART_FILE',        __FILE__ );
 define( 'TITANCART_PATH',        plugin_dir_path( __FILE__ ) );
 define( 'TITANCART_URL',         plugin_dir_url( __FILE__ ) );
@@ -1356,6 +1356,38 @@ if ( ! function_exists( 'titancart_get_countries' ) ) {
     }
 }
 
+
+if ( ! function_exists( 'titancart_checkout_countries' ) ) {
+    /**
+     * Countries to offer in a checkout address form (B175, 0.2.87).
+     *
+     * With $for_shipping true, the list is narrowed to the countries the store's
+     * shipping setup can serve (ShippingManager::get_served_countries()); when
+     * the store ships everywhere the full active list comes back unchanged. Pass
+     * false for an address that never ships (a digital-only cart's billing
+     * address, the vendor business address) to get the full list.
+     *
+     * @param  bool $for_shipping
+     * @return array<string, string>  code => name, same shape as titancart_get_countries().
+     */
+    function titancart_checkout_countries( bool $for_shipping = true ): array {
+        $all = titancart_get_countries();
+        if ( ! $for_shipping || ! class_exists( '\TitanCart\Modules\Shipping\ShippingManager' ) ) {
+            return $all;
+        }
+        $served = ( new \TitanCart\Modules\Shipping\ShippingManager() )->get_served_countries();
+        if ( $served === null ) {
+            return $all;
+        }
+        $out = [];
+        foreach ( $served as $code ) {
+            if ( isset( $all[ $code ] ) ) {
+                $out[ $code ] = $all[ $code ];
+            }
+        }
+        return $out ?: $all;
+    }
+}
 if ( ! function_exists( 'titancart_get_states' ) ) {
     /**
      * Get states/provinces for a country code.

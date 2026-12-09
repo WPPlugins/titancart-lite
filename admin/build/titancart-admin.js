@@ -16334,8 +16334,20 @@
                 order_mode:          s.order_mode != null ? String(s.order_mode) : 'draft',
                 auto_sync:           asBool(s.auto_sync),
                 live_shipping_rates: asBool(s.live_shipping_rates),
+                import_free_shipping: asBool(s.import_free_shipping),
+                included_shipping_scope: s.included_shipping_scope != null ? String(s.included_shipping_scope) : 'home',
                 default_category_id: s.default_category_id != null ? String(s.default_category_id) : '0',
-                webhooks:            (s.webhooks && typeof s.webhooks === 'object') ? s.webhooks : null
+                generate_mockups:    asBool(s.generate_mockups),
+                mockups_auto_apply:  asBool(s.mockups_auto_apply),
+                webhooks:            (s.webhooks && typeof s.webhooks === 'object') ? s.webhooks : null,
+                ship_countries:      (s.ship_countries && typeof s.ship_countries === 'object') ? s.ship_countries : null,
+                rate_health:         (s.rate_health && typeof s.rate_health === 'object') ? s.rate_health : null,
+                // 0.2.95 (S578): the rows these feed are drawn only when the installed Printful
+                // extension answers their keys (free-shipping settings = 1.2.6, country list =
+                // 1.2.7). An older extension drops the save and has no refresh route, so the
+                // page would show a toggle that never sticks and a button that fails.
+                has_free_shipping:   s.import_free_shipping !== undefined,
+                has_ship_countries:  s.ship_countries !== undefined
             };
         }
 
@@ -16345,11 +16357,157 @@
         var _m = useState(null), msg = _m[0], setMsg = _m[1];
         var _t = useState(''), token = _t[0], setToken = _t[1];
         var _c = useState(false), connecting = _c[0], setConnecting = _c[1];
-        var _o = useState({ connection:true, settings:true, webhooks:true, import:true }), open = _o[0], setOpen = _o[1];
+        var _o = useState({ connection:true, settings:true, webhooks:true, import:true, pending:true, mockups:true, styles:true }), open = _o[0], setOpen = _o[1];
         var _wr = useState(false), regWH = _wr[0], setRegWH = _wr[1];
+        var _sc = useState(false), refreshingSC = _sc[0], setRefreshingSC = _sc[1];
         var _im = useState(false), importing = _im[0], setImporting = _im[1];
         var _ip = useState(null), importProg = _ip[0], setImportProg = _ip[1];
         var importPoll = useRef(null);
+        // S576 — categories (for the Default import category field + the pending panel)
+        // and the "new products need a category" list the extension keeps per import.
+        var _cats = useState([]), cats = _cats[0], setCats = _cats[1];
+        var _pend = useState([]), pending = _pend[0], setPending = _pend[1];
+        var _psel = useState([]), pendSel = _psel[0], setPendSel = _psel[1];
+        var _pcat = useState([]), pendCats = _pcat[0], setPendCats = _pcat[1];
+        var _pdef = useState(false), pendDefault = _pdef[0], setPendDefault = _pdef[1];
+        var _pbusy = useState(false), pendBusy = _pbusy[0], setPendBusy = _pbusy[1];
+        var CORE_API = Config.apiUrl || '';
+
+        function coreFetch(path) {
+            return fetch(CORE_API + path, { headers:{ 'X-WP-Nonce': Config.nonce || '' } }).then(function(r){ return r.json(); });
+        }
+        function loadCats() {
+            coreFetch('/categories?per_page=500').then(function(d){
+                setCats(Array.isArray(d) ? d : ((d && d.categories) || []));
+            }).catch(function(){});
+        }
+        function loadPending() {
+            pfApiFetch('/pending-categories').then(function(d){
+                var items = (d && d.data && d.data.items) || [];
+                setPending(items);
+                setPendSel(function(prev){ return prev.filter(function(id){ return items.some(function(it){ return it.sync_product_id === id; }); }); });
+            }).catch(function(){});
+        }
+        function catName(id) {
+            var c = cats.find(function(x){ return Number(x.id) === Number(id); });
+            return c ? (c.name || ('#' + id)) : ('#' + id);
+        }
+        // S576 — Mockup Generator queue status + review state (per product: ordered ids + checked set).
+        var _ms = useState(null), mockStatus = _ms[0], setMockStatus = _ms[1];
+        var _mb = useState(false), mockBusy = _mb[0], setMockBusy = _mb[1];
+        var _rv = useState({}), revState = _rv[0], setRevState = _rv[1];
+        var mockPoll = useRef(null);
+        var dragRef = useRef(null);
+        var _sty = useState({}), styleState = _sty[0], setStyleState = _sty[1];
+
+        var stylesLoaded = useRef({});
+        // 0.2.95 (B197): which product types were waiting at the last status, when a type's
+        // fetch last failed, and a per-type request counter so a slow answer never lands on
+        // top of a newer one.
+        var stylesSeen = useRef({});
+        var stylesFailAt = useRef({});
+        var stylesSeq = useRef({});
+        // refresh = fetch again and keep the merchant's ticks; reset = the type has just
+        // (re)appeared (re-import, Re-render all) so start from the server's answer: the
+        // remembered choice pre-ticked, or everything. A failed fetch is retried on the next
+        // status at most once a minute; Try again on the card asks at once.
+        function loadStyles(cp, refresh, reset) {
+            if (stylesLoaded.current[cp] && !refresh) return;
+            if (!refresh && stylesFailAt.current[cp] && (Date.now() - stylesFailAt.current[cp]) < 60000) return;
+            stylesLoaded.current[cp] = true;
+            var seq = (stylesSeq.current[cp] = (stylesSeq.current[cp] || 0) + 1);
+            function failed() { stylesLoaded.current[cp] = false; stylesFailAt.current[cp] = Date.now(); }
+            setStyleState(function(prev){
+                var n = Object.assign({}, prev);
+                if (reset || !prev[cp]) n[cp] = { loading:true, option_groups:[], options:[], groups:[], views:[], remember:true, error:null, references:[], sample:null };
+                else if (prev[cp].error) n[cp] = Object.assign({}, prev[cp], { loading:true, error:null });
+                else return prev;
+                return n;
+            });
+            pfApiFetch('/mockups/styles?catalog_product_id=' + cp).then(function(d){
+                if (stylesSeq.current[cp] !== seq) return;
+                var r = (d && d.data) || {};
+                // Printful's own failure arrives as a 200 with an error string.
+                if (r.error) failed(); else stylesFailAt.current[cp] = 0;
+                setStyleState(function(prev){
+                    var n = Object.assign({}, prev);
+                    var cur = prev[cp] || {};
+                    var saved = r.saved || null;
+                    var fresh = !cur.option_groups || !cur.option_groups.length;
+                    n[cp] = { loading:false, option_groups:r.option_groups || [], options:r.options || [],
+                        groups: fresh ? (saved ? (saved.option_groups || []) : (r.option_groups || []).slice()) : cur.groups,
+                        views:  fresh ? (saved ? (saved.options || []) : (r.options || []).slice()) : cur.views,
+                        remember: cur.remember == null ? true : cur.remember, error:r.error || null,
+                        references:r.references || [], sample:r.sample || null };
+                    return n;
+                });
+            }).catch(function(e){
+                if (stylesSeq.current[cp] !== seq) return;
+                failed();
+                setStyleState(function(prev){ var n = Object.assign({}, prev); n[cp] = Object.assign({}, n[cp] || {}, { loading:false, error:e.message || 'Could not load styles.' }); return n; });
+            });
+        }
+
+        function applyMockStatus(d) {
+            var st = (d && d.data) || null;
+            if (!st) return;
+            setMockStatus(st);
+            // Seed review state for products we have not seen yet; keep the merchant's order/ticks otherwise.
+            setRevState(function(prev){
+                var n = Object.assign({}, prev);
+                (st.review || []).forEach(function(it){
+                    var ids = (it.images || []).map(function(im){ return im.id; });
+                    if (it.preview) ids.unshift('preview');
+                    var cur = n[it.sync_product_id];
+                    if (!cur) {
+                        // Default: every render ticked; the Printful preview ticked too unless a render
+                        // shows the same view — then the transparent PNG render stands in for it.
+                        var checked = (it.images || []).map(function(im){ return im.id; });
+                        if (it.preview && !it.has_match) checked.unshift('preview');
+                        n[it.sync_product_id] = { order:ids, checked:checked };
+                        return;
+                    }
+                    var known = cur.order.filter(function(id){ return ids.indexOf(id) >= 0; });
+                    ids.forEach(function(id){ if (known.indexOf(id) < 0) known.push(id); });
+                    n[it.sync_product_id] = { order:known, checked:cur.checked.filter(function(id){ return ids.indexOf(id) >= 0; }) };
+                });
+                return n;
+            });
+            var prevRendered = lastRendered.current;
+            var nowRendered = (st.counts && st.counts.rendered) || 0;
+            var nowActive = !!st.active;
+            var moved = prevRendered !== nowRendered || lastActive.current !== nowActive;
+            lastRendered.current = nowRendered; lastActive.current = nowActive;
+            // 0.2.95 (B197): a type that was not waiting at the previous status starts clean,
+            // so its card never shows the ticks and options of an earlier appearance.
+            var nowWaiting = {};
+            (st.styles || []).forEach(function(b){
+                var bcp = b.catalog_product_id;
+                nowWaiting[bcp] = true;
+                var reappeared = !stylesSeen.current[bcp];
+                loadStyles(bcp, moved || reappeared, reappeared);
+            });
+            stylesSeen.current = nowWaiting;
+            if (st.active) startMockPoll(); else stopMockPoll();
+        }
+        var lastRendered = useRef(0);
+        var lastActive = useRef(false);
+        function loadMockups() { pfApiFetch('/mockups/status').then(applyMockStatus).catch(function(){}); }
+        function tickMockups() { pfApiFetch('/mockups/tick', { method:'POST' }).then(applyMockStatus).catch(function(){}); }
+        function stopMockPoll() { if (mockPoll.current) { clearInterval(mockPoll.current); mockPoll.current = null; } }
+        function startMockPoll() { if (mockPoll.current) return; mockPoll.current = setInterval(tickMockups, 15000); }
+        useEffect(function(){ return stopMockPoll; }, []);
+
+        function catOptions() {
+            // Flat list -> "— Parent › Child" labels, indented by depth, for a single-choice select.
+            var byId = {};
+            cats.forEach(function(c){ byId[Number(c.id)] = c; });
+            return cats.map(function(c){
+                var depth = Number(c.depth || 0);
+                if (!c.depth && c.parent_id) { var pp = byId[Number(c.parent_id)]; depth = 1; while (pp && pp.parent_id && byId[Number(pp.parent_id)]) { depth++; pp = byId[Number(pp.parent_id)]; } }
+                return { value:String(c.id), label:(depth > 0 ? '\u00a0\u00a0'.repeat(depth) + '\u2514 ' : '') + (c.name || ('#' + c.id)) };
+            });
+        }
 
         function toggleSection(id) { setOpen(function(p){ var n = Object.assign({}, p); n[id] = !n[id]; return n; }); }
         var edCtx = { mutedColor:mutedColor, borderColor:borderColor, textColor:textColor, open:open, onToggle:toggleSection };
@@ -16364,7 +16522,7 @@
                 setLoading(false);
             });
         }
-        useEffect(function(){ load(); }, []);
+        useEffect(function(){ load(); loadCats(); loadPending(); loadMockups(); }, []);
 
         function set(k, v) { setForm(function(f){ var n = Object.assign({}, f); n[k] = v; return n; }); }
 
@@ -16406,7 +16564,11 @@
                 order_mode:          form.order_mode || 'draft',
                 auto_sync:           form.auto_sync ? '1' : '0',
                 live_shipping_rates: form.live_shipping_rates ? '1' : '0',
-                default_category_id: String(form.default_category_id != null ? form.default_category_id : '0')
+                import_free_shipping: form.import_free_shipping ? '1' : '0',
+                included_shipping_scope: form.included_shipping_scope || 'home',
+                default_category_id: String(form.default_category_id != null ? form.default_category_id : '0'),
+                generate_mockups:    form.generate_mockups ? '1' : '0',
+                mockups_auto_apply:  form.mockups_auto_apply ? '1' : '0'
             };
             pfApiFetch('/settings', { method:'PUT', body:payload }).then(function(d) {
                 setForm(normalize((d && d.data) || d));
@@ -16418,6 +16580,20 @@
                 else if (e.code === 'tcpful_not_connected') t = 'Connect a Printful account before enabling sync.';
                 setMsg({ type:'error', text:t });
                 setSaving(false);
+            });
+        }
+
+        // Printful 1.2.7 (S577): recompute the countries the imported products ship to (checkout Country list).
+        function doRefreshShipCountries() {
+            if (refreshingSC) return;
+            setRefreshingSC(true); setMsg(null);
+            pfApiFetch('/ship-countries/refresh', { method:'POST' }).then(function(d){
+                if (d && d.data) set('ship_countries', d.data);
+                setMsg({ type:'success', text:'Shipping countries refreshed from Printful.' });
+                setRefreshingSC(false);
+            }).catch(function(e){
+                setMsg({ type:'error', text:e.message || 'Could not refresh the shipping countries.' });
+                setRefreshingSC(false);
             });
         }
 
@@ -16462,8 +16638,12 @@
                 var bits = [ created + ' added' ];
                 if (updated) bits.push(updated + ' updated');
                 if (removed) bits.push(removed + ' removed');
-                setMsg({ type:'success', text:'Import & sync complete — ' + bits.join(', ') + (groups ? ' across ' + groups + ' product group(s)' : '') + '.' });
+                var pend = (p && p.pending_categories) || 0;
+                setMsg({ type:'success', text:'Import & sync complete — ' + bits.join(', ') + (groups ? ' across ' + groups + ' product group(s)' : '') + '.'
+                    + (pend ? ' ' + pend + ' new product' + (pend === 1 ? ' has' : 's have') + ' no category yet — pick one under "New products need a category".' : '') });
                 setImporting(false);
+                loadPending();
+                loadMockups();
             }).catch(function(e){
                 stopImportPoll();
                 var t = e.message || 'Import failed.';
@@ -16480,7 +16660,11 @@
                 h('label', { style:{ display:'inline-flex', alignItems:'center', gap:S.sm, fontSize:14, cursor:disabled?'not-allowed':'pointer', paddingTop:6, opacity:disabled?0.55:1 } },
                     h('input', { type:'checkbox', checked:!!(form && form[key]), disabled:disabled,
                         onChange:function(e){ set(key, e.target.checked); } }),
-                    h('span', { style:{ color:textColor } }, note || '')
+                    /* 0.2.96 (B203): the hint used to be printed here AND by FR's
+                       note under the row — every toggle on this page read its hint
+                       twice. The label now states the switch, as on the sibling
+                       extension pages; the hint stays in FR's note. */
+                    h('span', { style:{ color:textColor } }, (form && form[key]) ? 'Enabled' : 'Disabled')
                 )
             );
         }
@@ -16533,7 +16717,7 @@
                     )
                     : h('div', { style:{ paddingBottom:S.md } },
                         h('p', { style:{ fontSize:13, color:mutedColor, margin:'0 0 10px' } },
-                            'Paste a store-level Private Token from the Printful Developer Portal (Settings → Developers → your token). Scopes needed: sync products, orders, stores, file library, webhooks.'),
+                            'Paste a store-level Private Token from the Printful Developer Portal (Settings → Developers → your token). Scopes needed (tick both the view and the view-and-manage box for each): orders, store products, store files, store webhooks.'),
                         h('div', { style:{ display:'flex', gap:S.sm, flexWrap:'wrap', alignItems:'center' } },
                             h('input', { type:'password', value:token, placeholder:'Printful private token', disabled:!licenseActive || connecting,
                                 onChange:function(e){ setToken(e.target.value); },
@@ -16558,7 +16742,39 @@
                         { value:'availability', label:'Follow Printful availability' }
                     ]),
                     toggleRow('auto_sync', 'Daily auto-sync', 'Automatically re-sync prices and availability once a day.', false),
+                    // S576 — Printful's sync API carries one mockup per variant; the other angles come from its Mockup Generator.
+                    toggleRow('generate_mockups', 'Generate Printful mockups', 'After each import, ask Printful to render the extra angles (front, back, sides) for every new product. Runs in the background; Printful allows a couple of renders a minute.', false),
+                    toggleRow('mockups_auto_apply', 'Apply mockups without review', 'Attach every rendered mockup to the product straight away instead of reviewing them on this page first.', !(form && form.generate_mockups)),
                     toggleRow('live_shipping_rates', 'Live Printful shipping rates', 'Charge the live Printful shipping cost at checkout so print-on-demand shipping never eats your margin.', false),
+                    // Printful 1.2.7 (S577): where the products ship to (drives the checkout Country list) + the last swallowed rate failure.
+                    (form && form.live_shipping_rates && form.has_ship_countries) && (function(){
+                        var sc = form.ship_countries || null;
+                        var rh = form.rate_health || null;
+                        var err = rh && rh.last_error;
+                        var scText = (sc && sc.count > 0)
+                            ? ('Checkout offers the ' + sc.count + ' countries your Printful products ship to (checked ' + sc.updated_at + ' UTC).')
+                            : 'Shipping countries not fetched from Printful yet \u2014 checkout offers every country until they are.';
+                        return h('div', { style:{ margin:'4px 0 12px', paddingLeft:4 } },
+                            h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm, flexWrap:'wrap' } },
+                                h('span', { style:{ fontSize:13, color:mutedColor } }, scText),
+                                h(Btn, { variant:'outline', onClick:doRefreshShipCountries, disabled:refreshingSC, mutedColor:mutedColor, borderColor:borderColor }, refreshingSC ? 'Refreshing\u2026' : 'Refresh')
+                            ),
+                            (sc && sc.error) ? h('p', { style:{ fontSize:12, color:TC.amber, margin:'6px 0 0' } }, sc.error) : null,
+                            err ? h('p', { style:{ fontSize:12, color:TC.amber, margin:'6px 0 0' } },
+                                'Last shipping-rate problem: ' + (err.message || '') + ' (' + [err.country, err.state, err.zip].filter(Boolean).join(' ') + ', ' + (err.at || '') + ' UTC)' +
+                                (rh.last_ok_at ? ' \u2014 last good quote ' + rh.last_ok_at + ' UTC.' : '')) : null
+                        );
+                    })(),
+                    // Printful 1.2.6 (S577): Printful's own "free shipping" toggle never reaches the API, so the flag lives on our products.
+                    (form && form.has_free_shipping) && toggleRow('import_free_shipping', 'New imports ship free','Tick Free shipping on every product an import creates, for stores whose Printful retail prices already include shipping. Products already imported: tick Free shipping on the product\u2019s Shipping tab, or bulk-edit them from Products.', false),
+                    // Printful 1.2.6 (S577): the shipping priced into a product covers one country's rates.
+                    (form && form.has_free_shipping) && selectRow('included_shipping_scope', 'Included shipping covers','With My country only, a Free shipping product ships free to your company country (Settings \u2192 General Settings) and an order going abroad pays only the difference between Printful\u2019s rate to that address and its rate to yours. Your company country, state and postcode must be filled in.', [
+                        { value:'home',       label:'My country only' },
+                        { value:'everywhere', label:'Everywhere' }
+                    ]),
+                    // S576 — the setting existed in REST since Phase 2 but the page never rendered it.
+                    selectRow('default_category_id', 'Default import category', 'New products from every import and auto-sync land here. Leave as None to pick categories after each import.',
+                        [ { value:'0', label:'\u2014 None \u2014' } ].concat(catOptions())),
                     h('div', { style:{ display:'flex', justifyContent:'flex-end', marginTop:S.md } },
                         h(Btn, { variant:'primary', onClick:save, disabled:saving, mutedColor:mutedColor, borderColor:borderColor }, saving ? 'Saving…' : 'Save settings')
                     ),
@@ -16588,6 +16804,263 @@
                         )
                     );
                 })()
+            ),
+
+            // S576 — products an import / auto-sync created while no default category was set.
+            (connected && pending.length > 0) && h('div', { style:{ background:cardBg, border:'1px solid '+TC.amber, borderRadius:12, padding:'4px 20px 16px', marginBottom:S.lg } },
+                h(SectionHead, { id:'pending', title:'New products need a category (' + pending.length + ')', ctx:edCtx }),
+                open.pending && (function(){
+                    var allSel = pending.length > 0 && pendSel.length === pending.length;
+                    function toggleSel(id) { setPendSel(function(prev){ return prev.indexOf(id) >= 0 ? prev.filter(function(x){ return x !== id; }) : prev.concat([id]); }); }
+                    function toggleAll() { setPendSel(allSel ? [] : pending.map(function(it){ return it.sync_product_id; })); }
+                    function doAssign() {
+                        if (pendBusy) return;
+                        if (!pendSel.length) { setMsg({ type:'error', text:'Select at least one product first.' }); return; }
+                        if (!pendCats.length) { setMsg({ type:'error', text:'Pick a category first.' }); return; }
+                        setPendBusy(true); setMsg(null);
+                        var names = pendCats.map(catName);
+                        pfApiFetch('/pending-categories/assign', { method:'POST', body:{ ids:pendSel, category_ids:pendCats, set_default:pendDefault } }).then(function(d){
+                            var r = (d && d.data) || {};
+                            setPending(r.remaining || []); setPendSel([]);
+                            var n = r.assigned_items || 0;
+                            var txt = n + ' product' + (n === 1 ? '' : 's') + ' added to ' + names.join(', ') + '.';
+                            if (r.default_set) { txt += ' ' + names[0] + ' is now the default import category.'; set('default_category_id', String(pendCats[0])); }
+                            if (r.errors && r.errors.length) txt += ' ' + r.errors.length + ' issue(s): ' + r.errors.slice(0,2).join('; ');
+                            setMsg({ type:(r.errors && r.errors.length) ? 'error' : 'success', text:txt });
+                            setPendBusy(false);
+                        }).catch(function(e){
+                            setMsg({ type:'error', text:e.message || 'Could not assign categories.' });
+                            setPendBusy(false);
+                        });
+                    }
+                    function doDismiss() {
+                        if (pendBusy || !pendSel.length) return;
+                        setPendBusy(true); setMsg(null);
+                        pfApiFetch('/pending-categories/dismiss', { method:'POST', body:{ ids:pendSel } }).then(function(d){
+                            var r = (d && d.data) || {};
+                            setPending(r.remaining || []); setPendSel([]);
+                            setMsg({ type:'success', text:(r.dismissed || 0) + ' product' + (r.dismissed === 1 ? '' : 's') + ' left uncategorised and removed from this list.' });
+                            setPendBusy(false);
+                        }).catch(function(e){
+                            setMsg({ type:'error', text:e.message || 'Could not update the list.' });
+                            setPendBusy(false);
+                        });
+                    }
+                    var cellSty = { padding:'8px 10px', fontSize:13, color:textColor, borderBottom:'1px solid '+borderColor, verticalAlign:'middle' };
+                    var headSty = Object.assign({}, cellSty, { fontSize:12, fontWeight:600, color:mutedColor, background:tableHeaderBg, textTransform:'uppercase', letterSpacing:'.03em' });
+                    return h('div', null,
+                        h('p', { style:{ fontSize:13, color:mutedColor, margin:'0 0 12px' } },
+                            'Printful has no categories to map from, so these imported products are not in any category yet and only appear on the storefront through search or a direct link. Select them, pick one or more categories (the first becomes the main one), and assign. Products you categorise in the editor or with Bulk Edit drop off this list on their own.'),
+                        h('div', { style:{ display:'flex', gap:S.sm, alignItems:'center', flexWrap:'wrap', marginBottom:S.md } },
+                            h(CategoryTreeMultiPicker, { cats:cats, value:pendCats, onChange:setPendCats, dark:dark, cardBg:cardBg, textColor:textColor, mutedColor:mutedColor, borderColor:borderColor, buttonWidth:260 }),
+                            h(Btn, { variant:'primary', onClick:doAssign, disabled:pendBusy || !pendSel.length || !pendCats.length, mutedColor:mutedColor, borderColor:borderColor },
+                                pendBusy ? 'Working\u2026' : ('Assign to selected' + (pendSel.length ? ' (' + pendSel.length + ')' : ''))),
+                            h(Btn, { variant:'outline', onClick:doDismiss, disabled:pendBusy || !pendSel.length, mutedColor:mutedColor, borderColor:borderColor }, 'Leave uncategorised'),
+                            h('label', { style:{ display:'inline-flex', alignItems:'center', gap:6, fontSize:13, color:textColor, cursor:'pointer', marginLeft:4 } },
+                                h('input', { type:'checkbox', checked:pendDefault, onChange:function(e){ setPendDefault(e.target.checked); } }),
+                                'Also make the first category the default for future imports')
+                        ),
+                        h('table', { style:{ width:'100%', borderCollapse:'collapse' } },
+                            h('thead', null, h('tr', null,
+                                h('th', { style:Object.assign({}, headSty, { width:32 }) },
+                                    h('input', { type:'checkbox', checked:allSel, onChange:toggleAll, title:'Select all' })),
+                                h('th', { style:Object.assign({}, headSty, { textAlign:'left' }) }, 'Product'),
+                                h('th', { style:Object.assign({}, headSty, { textAlign:'left', width:120 }) }, 'Variants'),
+                                h('th', { style:Object.assign({}, headSty, { textAlign:'left', width:170 }) }, 'Imported')
+                            )),
+                            h('tbody', null, pending.map(function(it){
+                                var sel = pendSel.indexOf(it.sync_product_id) >= 0;
+                                var n = (it.product_ids || []).length;
+                                var firstId = (it.product_ids || [])[0];
+                                return h('tr', { key:it.sync_product_id, style:{ background: sel ? (dark ? '#1f2937' : '#f5f7ff') : 'transparent' } },
+                                    h('td', { style:cellSty }, h('input', { type:'checkbox', checked:sel, onChange:function(){ toggleSel(it.sync_product_id); } })),
+                                    h('td', { style:cellSty },
+                                        firstId ? h('a', { href:'#/products/' + firstId, onClick:function(e){ e.preventDefault(); navigate('products/' + firstId); },
+                                            style:{ color:textColor, fontWeight:500, textDecoration:'none' } }, it.name || ('Printful product ' + it.sync_product_id))
+                                               : h('span', { style:{ fontWeight:500 } }, it.name || ('Printful product ' + it.sync_product_id))),
+                                    h('td', { style:Object.assign({}, cellSty, { color:mutedColor }) }, n + ' variant' + (n === 1 ? '' : 's')),
+                                    h('td', { style:Object.assign({}, cellSty, { color:mutedColor }) }, it.added_at || '')
+                                );
+                            }))
+                        )
+                    );
+                })()
+            ),
+
+            // S576 — Mockup styles: pick option groups / views per blank BEFORE Printful renders.
+            (connected && mockStatus && (mockStatus.styles || []).length > 0) && h('div', { style:{ background:cardBg, border:'1px solid '+TC.amber, borderRadius:12, padding:'4px 20px 16px', marginBottom:S.lg } },
+                h(SectionHead, { id:'styles', title:'Mockup styles (' + mockStatus.styles.reduce(function(a, b){ return a + (b.products || []).length; }, 0) + ' waiting)', ctx:edCtx }),
+                open.styles && h('div', null,
+                    h('p', { style:{ fontSize:13, color:mutedColor, margin:'0 0 12px' } },
+                        'Choose which mockups Printful should render for each product type. Untick the groups or views you don\u2019t want; "Remember" applies the same choice to every future import of that type without asking. Nothing is rendered until you click Render.'),
+                    mockStatus.styles.map(function(b){
+                        var cp = b.catalog_product_id;
+                        var st = styleState[cp] || { loading:true, option_groups:[], options:[], groups:[], views:[], remember:true };
+                        function setSt(fn) { setStyleState(function(prev){ var n = Object.assign({}, prev); n[cp] = fn(prev[cp] || st); return n; }); }
+                        function toggle(key, val) { setSt(function(c){ var arr = (c[key] || []).slice(); var i = arr.indexOf(val); if (i >= 0) arr.splice(i, 1); else arr.push(val); var n = Object.assign({}, c); n[key] = arr; return n; }); }
+                        function chips(key, list) {
+                            if (!list.length) return h('span', { style:{ fontSize:12, color:mutedColor } }, 'Printful offers no choice here — everything it has will be rendered.');
+                            return h('div', { style:{ display:'flex', flexWrap:'wrap', gap:6 } }, list.map(function(v){
+                                var on = (st[key] || []).indexOf(v) >= 0;
+                                return h('label', { key:v, style:{ display:'inline-flex', alignItems:'center', gap:5, fontSize:13, padding:'4px 10px', borderRadius:999, cursor:'pointer', border:'1px solid ' + (on ? TC.success : borderColor), background: on ? (dark ? '#14281c' : '#f3fbf5') : 'transparent', color:textColor } },
+                                    h('input', { type:'checkbox', checked:on, onChange:function(){ toggle(key, v); }, style:{ margin:0 } }), v);
+                            }));
+                        }
+                        function doRender() {
+                            if (mockBusy) return;
+                            setMockBusy(true); setMsg(null);
+                            pfApiFetch('/mockups/styles', { method:'POST', body:{ catalog_product_id:cp, option_groups:st.groups || [], options:st.views || [], remember:!!st.remember } }).then(function(d){
+                                applyMockStatus(d);
+                                var q = (d && d.data && d.data.queued) || 0;
+                                var det = (d && d.data && d.data.detached) || 0;
+                                setMsg({ type:'success', text:q + ' product' + (q === 1 ? '' : 's') + ' queued to render' + (det ? ', ' + det + ' previously generated image' + (det === 1 ? '' : 's') + ' taken off' : '') + (st.remember ? ' — this choice is remembered for this product type.' : '.') });
+                                setMockBusy(false);
+                            }).catch(function(e){ setMsg({ type:'error', text:e.message || 'Could not queue.' }); setMockBusy(false); });
+                        }
+                        function doSkipAll() {
+                            if (mockBusy) return;
+                            setMockBusy(true);
+                            Promise.all((b.products || []).map(function(pr){ return pfApiFetch('/mockups/skip', { method:'POST', body:{ sync_product_id:pr.sync_product_id } }); }))
+                                .then(function(){ loadMockups(); setMockBusy(false); }).catch(function(){ loadMockups(); setMockBusy(false); });
+                        }
+                        var names = (b.products || []).map(function(pr){ return pr.name; });
+                        return h('div', { key:cp, style:{ borderTop:'1px solid '+borderColor, padding:'12px 0' } },
+                            h('div', { style:{ fontSize:14, fontWeight:600, color:textColor, marginBottom:4 } }, names.slice(0, 3).join(', ') + (names.length > 3 ? ' +' + (names.length - 3) + ' more' : '')),
+                            h('div', { style:{ fontSize:12, color:mutedColor, marginBottom:10 } }, 'Printful product type #' + cp,
+                                b.saved ? h('span', null, ' \u00b7 a remembered choice is pre-ticked ',
+                                    h('button', { type:'button', onClick:function(){
+                                        if (mockBusy) return; setMockBusy(true);
+                                        pfApiFetch('/mockups/styles/forget', { method:'POST', body:{ catalog_product_id:cp } }).then(function(d){ applyMockStatus(d); loadStyles(cp, true); setMockBusy(false); }).catch(function(){ setMockBusy(false); });
+                                    }, style:{ background:'none', border:'none', color:mutedColor, fontSize:12, cursor:'pointer', textDecoration:'underline', padding:0 } }, 'forget it')) : null),
+                            st.loading ? h('div', { style:{ fontSize:13, color:mutedColor } }, 'Asking Printful what it can render\u2026')
+                                : st.error ? h('div', { style:{ fontSize:13, color:TC.error } }, st.error, ' ',
+                                    h('button', { type:'button', onClick:function(){ loadStyles(cp, true); },
+                                        style:{ background:'none', border:'none', color:TC.error, fontSize:13, cursor:'pointer', textDecoration:'underline', padding:0 } }, 'Try again'))
+                                : h('div', null,
+                                    // Reference pictures: the renders of one product of this type, labelled by group / view.
+                                    (st.references && st.references.length) ? h('div', { style:{ marginBottom:12 } },
+                                        h('div', { style:{ fontSize:12, fontWeight:600, color:mutedColor, margin:'0 0 6px', textTransform:'uppercase', letterSpacing:'.03em' } }, 'What each one looks like'),
+                                        h('div', { style:{ display:'flex', flexWrap:'wrap', gap:10 } }, st.references.map(function(rf, i){
+                                            var inGroup = !rf.group || (st.groups || []).indexOf(rf.group) >= 0;
+                                            var inView  = !rf.view  || (st.views  || []).indexOf(rf.view)  >= 0;
+                                            var on = inGroup && inView;
+                                            return h('div', { key:i, title:(rf.group ? rf.group + ' \u00b7 ' : '') + (rf.view || rf.title), style:{ width:110, opacity: on ? 1 : 0.35, transition:'opacity .15s' } },
+                                                h('div', { style:{ width:110, height:110, display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden', borderRadius:6, border:'1px solid ' + (on ? TC.success : borderColor), background: dark ? '#222' : '#fafafa' } },
+                                                    h('img', { src:rf.url, alt:rf.title, loading:'lazy', style:{ maxWidth:'100%', maxHeight:'100%', objectFit:'contain' } })),
+                                                h('div', { style:{ fontSize:11, color:textColor, marginTop:3, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, rf.view || rf.title),
+                                                rf.group ? h('div', { style:{ fontSize:10, color:mutedColor, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, rf.group) : null
+                                            );
+                                        })),
+                                        h('div', { style:{ fontSize:11, color:mutedColor, marginTop:4 } }, 'Dimmed = outside your current ticks.')
+                                    ) : h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm, flexWrap:'wrap', marginBottom:12, padding:'8px 10px', borderRadius:8, background: dark ? '#262626' : '#f7f7f7' } },
+                                        h('span', { style:{ fontSize:13, color:mutedColor } }, st.sample ? 'Rendering a sample of this type so you can see each group and view\u2026 (' + (st.sample === 'submitted' ? 'Printful is drawing' : 'queued') + ')' : 'No pictures yet for this type.'),
+                                        !st.sample ? h(Btn, { variant:'outline', onClick:function(){
+                                            if (mockBusy) return; setMockBusy(true); setMsg(null);
+                                            pfApiFetch('/mockups/styles/sample', { method:'POST', body:{ catalog_product_id:cp } }).then(function(d){
+                                                applyMockStatus(d); loadStyles(cp, true);
+                                                setMsg({ type:'success', text:'Rendering one product of this type with every group and view \u2014 the pictures appear here when Printful is done (a minute or two).' });
+                                                setMockBusy(false);
+                                            }).catch(function(e){ setMsg({ type:'error', text:e.message || 'Could not start the sample.' }); setMockBusy(false); });
+                                        }, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, 'Render a sample first') : null
+                                    ),
+                                    h('div', { style:{ fontSize:12, fontWeight:600, color:mutedColor, margin:'0 0 6px', textTransform:'uppercase', letterSpacing:'.03em' } }, 'Mockup groups'),
+                                    chips('groups', st.option_groups || []),
+                                    h('div', { style:{ fontSize:12, fontWeight:600, color:mutedColor, margin:'12px 0 6px', textTransform:'uppercase', letterSpacing:'.03em' } }, 'Views'),
+                                    chips('views', st.options || []),
+                                    h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm, flexWrap:'wrap', marginTop:12 } },
+                                        h(Btn, { variant:'primary', onClick:doRender, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, mockBusy ? 'Working\u2026' : 'Render ' + (b.products || []).length + ' product' + ((b.products || []).length === 1 ? '' : 's')),
+                                        h(Btn, { variant:'outline', onClick:doSkipAll, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, 'Skip these'),
+                                        h('label', { style:{ display:'inline-flex', alignItems:'center', gap:6, fontSize:13, color:textColor, cursor:'pointer' } },
+                                            h('input', { type:'checkbox', checked:!!st.remember, onChange:function(e){ var v = e.target.checked; setSt(function(c){ var n = Object.assign({}, c); n.remember = v; return n; }); } }),
+                                            'Remember for this product type')
+                                    ),
+                                    // 0.2.95 (B198): Skip has always left the products alone; say so, because after
+                                    // Re-render all this is how a type keeps the images it already has.
+                                    h('div', { style:{ fontSize:12, color:mutedColor, marginTop:8 } }, 'Skip these leaves the products exactly as they are: the images already on them stay and nothing is rendered.')
+                                )
+                        );
+                    })
+                )
+            ),
+
+            // S576 — Mockup Review: rendered angles waiting for the merchant's pick.
+            (connected && mockStatus && (mockStatus.review || []).length > 0) && h('div', { style:{ background:cardBg, border:'1px solid '+TC.amber, borderRadius:12, padding:'4px 20px 16px', marginBottom:S.lg } },
+                h(SectionHead, { id:'mockups', title:'Mockup review (' + mockStatus.review.length + ')', ctx:edCtx }),
+                open.mockups && h('div', null,
+                    h('p', { style:{ fontSize:13, color:mutedColor, margin:'0 0 12px' } },
+                        'Printful rendered these angles from each product\u2019s artwork. Untick the ones you don\u2019t want, drag to set the order, then Apply: they go on the product page after the Printful preview, per colour. Skip leaves the product as it is. The Printful preview is a tile like the others: drag it anywhere or untick it. A render that shows the same view as the preview is flagged, and the preview starts unticked in its favour (the render is a transparent PNG).'),
+                    mockStatus.review.map(function(it){
+                        var rs = revState[it.sync_product_id] || { order:(it.images||[]).map(function(im){ return im.id; }), checked:[] };
+                        var byId = {}; (it.images || []).forEach(function(im){ byId[im.id] = im; });
+                        if (it.preview) byId['preview'] = { id:'preview', title:'Printful preview', url:it.preview.url, is_preview:true, variants:[] };
+                        var busyKey = 'apply-' + it.sync_product_id;
+                        function setRs(fn) { setRevState(function(prev){ var n = Object.assign({}, prev); n[it.sync_product_id] = fn(prev[it.sync_product_id] || rs); return n; }); }
+                        function toggleImg(id) { setRs(function(cur){ var c = cur.checked.indexOf(id) >= 0 ? cur.checked.filter(function(x){ return x !== id; }) : cur.checked.concat([id]); return { order:cur.order, checked:c }; }); }
+                        function setAll(on) { setRs(function(cur){ return { order:cur.order, checked: on ? cur.order.slice() : [] }; }); }
+                        function moveTo(fromId, toId) { setRs(function(cur){ var o = cur.order.slice(); var fi = o.indexOf(fromId), ti = o.indexOf(toId); if (fi < 0 || ti < 0 || fi === ti) return cur; o.splice(fi, 1); o.splice(ti, 0, fromId); return { order:o, checked:cur.checked }; }); }
+                        function doApply() {
+                            if (mockBusy) return;
+                            var ordered = rs.order.filter(function(id){ return rs.checked.indexOf(id) >= 0; });
+                            if (ordered.length && ordered.every(function(id){ return id === 'preview'; })) { setMsg({ type:'error', text:'Only the Printful preview is ticked — that is what the product has now. Tick at least one render, or Skip.' }); return; }
+                            setMockBusy(true); setMsg(null);
+                            pfApiFetch('/mockups/apply', { method:'POST', body:{ sync_product_id:it.sync_product_id, mockup_ids:ordered } }).then(function(d){
+                                applyMockStatus(d);
+                                var a = (d && d.data && d.data.apply) || {};
+                                setMsg({ type:'success', text: ordered.length
+                                    ? ((a.applied || 0) + ' image' + (a.applied === 1 ? '' : 's') + ' added to ' + it.name + (a.products ? ' (' + a.products + ' variant' + (a.products === 1 ? '' : 's') + ')' : '') + '.'
+                                        + ((a.order && a.order.length) ? ' Gallery order now: ' + a.order.join(' \u2192 ') + '.' : ''))
+                                    : (it.name + ' skipped.') });
+                                setMockBusy(false);
+                            }).catch(function(e){ setMsg({ type:'error', text:e.message || 'Could not apply mockups.' }); setMockBusy(false); });
+                        }
+                        function doSkip() {
+                            if (mockBusy) return;
+                            setMockBusy(true); setMsg(null);
+                            pfApiFetch('/mockups/skip', { method:'POST', body:{ sync_product_id:it.sync_product_id } }).then(function(d){
+                                applyMockStatus(d); setMsg({ type:'success', text:it.name + ' skipped — no images added.' }); setMockBusy(false);
+                            }).catch(function(e){ setMsg({ type:'error', text:e.message || 'Could not skip.' }); setMockBusy(false); });
+                        }
+                        var nChecked = rs.checked.length;
+                        return h('div', { key:it.sync_product_id, style:{ borderTop:'1px solid '+borderColor, padding:'12px 0' } },
+                            h('div', { style:{ display:'flex', alignItems:'center', gap:S.sm, flexWrap:'wrap', marginBottom:10 } },
+                                it.product_id ? h('a', { href:'#/products/' + it.product_id, onClick:function(e){ e.preventDefault(); navigate('products/' + it.product_id); }, style:{ color:textColor, fontWeight:600, fontSize:14, textDecoration:'none' } }, it.name)
+                                              : h('span', { style:{ fontWeight:600, fontSize:14, color:textColor } }, it.name),
+                                h('span', { style:{ fontSize:12, color:mutedColor } }, (it.images || []).length + ' image' + ((it.images||[]).length === 1 ? '' : 's') + ' \u00b7 ' + it.variant_count + ' variant' + (it.variant_count === 1 ? '' : 's')),
+                                h('span', { style:{ flex:1 } }),
+                                h('button', { type:'button', onClick:function(){ setAll(true); }, style:{ background:'none', border:'none', color:TC.primary || textColor, fontSize:12, cursor:'pointer' } }, 'Select all'),
+                                h('button', { type:'button', onClick:function(){ setAll(false); }, style:{ background:'none', border:'none', color:mutedColor, fontSize:12, cursor:'pointer' } }, 'Deselect all'),
+                                h(Btn, { variant:'primary', onClick:doApply, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, mockBusy ? 'Working\u2026' : (nChecked ? 'Apply ' + nChecked + ' selected' : 'Apply none (skip)')),
+                                h(Btn, { variant:'outline', onClick:doSkip, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, 'Skip')
+                            ),
+                            h('div', { style:{ display:'flex', flexWrap:'wrap', gap:12 } },
+                                rs.order.map(function(id, idx){
+                                    var im = byId[id]; if (!im) return null;
+                                    var on = rs.checked.indexOf(id) >= 0;
+                                    var rank = on ? rs.order.filter(function(x){ return rs.checked.indexOf(x) >= 0; }).indexOf(id) + 1 : 0;
+                                    return h('div', { key:id, draggable:true,
+                                        onDragStart:function(e){ dragRef.current = id; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(id)); } catch(_) {} },
+                                        onDragOver:function(e){ e.preventDefault(); },
+                                        onDrop:function(e){ e.preventDefault(); if (dragRef.current && dragRef.current !== id) moveTo(dragRef.current, id); dragRef.current = null; },
+                                        onClick:function(){ toggleImg(id); },
+                                        title:'Drag to reorder \u00b7 click to tick / untick',
+                                        style:{ width:150, border:'2px solid ' + (on ? TC.success : borderColor), borderRadius:8, padding:8, background: on ? (dark ? '#14281c' : '#f3fbf5') : 'transparent', opacity: on ? 1 : 0.55, cursor:'grab', position:'relative', userSelect:'none' } },
+                                        h('span', { style:{ position:'absolute', top:6, left:6, fontSize:11, fontWeight:600, padding:'2px 7px', borderRadius:999, background: on ? TC.success : (dark ? '#444' : '#ddd'), color: on ? '#fff' : mutedColor } }, on ? '#' + rank : '\u2014'),
+                                        im.is_preview ? h('span', { style:{ position:'absolute', top:6, right:6, fontSize:10, fontWeight:600, padding:'2px 6px', borderRadius:999, background: dark ? '#333' : '#eee', color:mutedColor } }, 'Printful') : null,
+                                        h('div', { style:{ width:134, height:134, display:'flex', alignItems:'center', justifyContent:'center', overflow:'hidden', borderRadius:4, background: dark ? '#222' : '#fafafa' } },
+                                            im.url ? h('img', { src:im.url, alt:im.title, loading:'lazy', style:{ maxWidth:'100%', maxHeight:'100%', objectFit:'contain', pointerEvents:'none' } })
+                                                   : h('span', { style:{ fontSize:11, color:mutedColor } }, 'download failed')),
+                                        h('div', { style:{ display:'flex', alignItems:'center', gap:6, marginTop:6 } },
+                                            h('input', { type:'checkbox', checked:on, onChange:function(){ toggleImg(id); }, onClick:function(e){ e.stopPropagation(); } }),
+                                            h('span', { style:{ fontSize:12, color:textColor, fontWeight:500, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, im.title || im.placement || 'Mockup')),
+                                        (im.variants && im.variants.length) ? h('div', { style:{ fontSize:11, color:mutedColor, marginTop:2, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' } }, im.variants.join(', ')) : null,
+                                        im.same_as_preview ? h('div', { style:{ fontSize:11, color:TC.amber, marginTop:2, fontWeight:600 } }, 'same view as the Printful preview') : null,
+                                        (im.is_preview && it.has_match) ? h('div', { style:{ fontSize:11, color:mutedColor, marginTop:2 } }, on ? 'kept alongside the matching render' : 'replaced by the matching render') : null
+                                    );
+                                })
+                            )
+                        );
+                    })
+                )
             ),
 
             connected && h('div', { style:{ background:cardBg, border:'1px solid '+borderColor, borderRadius:12, padding:'4px 20px 16px', marginBottom:S.lg } },
@@ -16620,6 +17093,62 @@
                             (importProg.errors && importProg.errors.length) ? h('div', { style:{ marginTop:8, fontSize:12, color:TC.error } },
                                 importProg.errors.length + ' issue(s): ',
                                 h('span', { style:{ color:mutedColor } }, importProg.errors.slice(0,3).join('; ') + (importProg.errors.length > 3 ? '…' : ''))) : null
+                        );
+                    })() : null,
+                    // S576 — Mockup Generator queue line.
+                    mockStatus ? (function(){
+                        var c = mockStatus.counts || {};
+                        var parts = [];
+                        if (c.styles)    parts.push(c.styles + ' waiting for a style choice');
+                        if (c.queued)    parts.push(c.queued + ' queued');
+                        if (c.submitted) parts.push(c.submitted + ' rendering');
+                        if (c.rendered)  parts.push(c.rendered + ' waiting for review');
+                        if (c.done)      parts.push(c.done + ' done');
+                        if (c.error)     parts.push(c.error + ' failed');
+                        function doGenerate() {
+                            if (mockBusy) return;
+                            setMockBusy(true); setMsg(null);
+                            pfApiFetch('/mockups/generate', { method:'POST' }).then(function(d){
+                                applyMockStatus(d);
+                                var g = (d && d.data && d.data.generate) || {};
+                                setMsg({ type:'success', text:(g.queued || 0) + ' product' + (g.queued === 1 ? '' : 's') + ' queued for Printful mockups' + (g.skipped ? ', ' + g.skipped + ' already have them' : '') + '. Pick the styles under Mockup styles (product types with a remembered choice start rendering straight away); results appear under Mockup review.' });
+                                setMockBusy(false);
+                            }).catch(function(e){
+                                var t = e.message || 'Could not queue mockups.';
+                                if (e.code === 'tcpful_license_required') t = 'An active license is required to generate mockups.';
+                                setMsg({ type:'error', text:t }); setMockBusy(false);
+                            });
+                        }
+                        function doRerender() {
+                            if (mockBusy) return;
+                            // 0.2.95 (B198): since Printful 1.2.5 the old images come off when a type is
+                            // rendered, not at this click. The newer wording is shown where the extension
+                            // is known to be at least 1.2.6; an older one keeps the wording that fits it.
+                            var rerenderAsk = (form && form.has_free_shipping)
+                                ? 'Re-render mockups for EVERY imported product? Every product type asks for its styles again, with any remembered choice pre-ticked. A type keeps the generated images it has until you click Render for it; they then come off the products (and stay in the media library). Skip these keeps a type as it is.'
+                                : 'Re-render mockups for EVERY imported product? Previously generated images are taken off the products (they stay in the media library) and every product type asks for its styles again, with any remembered choice pre-ticked.';
+                            if (!window.confirm(rerenderAsk)) return;
+                            setMockBusy(true); setMsg(null);
+                            pfApiFetch('/mockups/generate', { method:'POST', body:{ force:true } }).then(function(d){
+                                applyMockStatus(d);
+                                var g = (d && d.data && d.data.generate) || {};
+                                setMsg({ type:'success', text:(g.queued || 0) + ' product' + (g.queued === 1 ? '' : 's') + ' queued to re-render' + (g.detached ? ', ' + g.detached + ' previously generated image' + (g.detached === 1 ? '' : 's') + ' taken off the products' : '') + '. Pick the styles under Mockup styles.' });
+                                setMockBusy(false);
+                            }).catch(function(e){ setMsg({ type:'error', text:e.message || 'Could not queue.' }); setMockBusy(false); });
+                        }
+                        function doRetry() {
+                            if (mockBusy) return;
+                            setMockBusy(true);
+                            pfApiFetch('/mockups/retry', { method:'POST' }).then(function(d){ applyMockStatus(d); setMockBusy(false); }).catch(function(){ setMockBusy(false); });
+                        }
+                        return h('div', { style:{ marginTop:S.md, paddingTop:S.md, borderTop:'1px solid '+borderColor, display:'flex', alignItems:'center', gap:S.sm, flexWrap:'wrap' } },
+                            h('span', { style:{ fontSize:13, color:textColor } }, h('strong', null, 'Mockups: '), parts.length ? parts.join(' \u00b7 ') : (mockStatus.enabled ? 'nothing queued' : 'off')),
+                            mockStatus.active ? h('span', { style:{ fontSize:12, color:mutedColor } }, 'working\u2026 Printful allows a couple of renders a minute') : null,
+                            h('span', { style:{ flex:1 } }),
+                            c.error ? h(Btn, { variant:'outline', onClick:doRetry, disabled:mockBusy, mutedColor:mutedColor, borderColor:borderColor }, 'Retry failed') : null,
+                            h(Btn, { variant:'outline', onClick:doGenerate, disabled:mockBusy || importing, mutedColor:mutedColor, borderColor:borderColor }, mockBusy ? 'Working\u2026' : 'Generate mockups'),
+                            (c.done || c.error) ? h('button', { type:'button', onClick:doRerender, disabled:mockBusy, title:'Render every product again with freshly chosen styles', style:{ background:'none', border:'none', color:mutedColor, fontSize:12, cursor:'pointer', textDecoration:'underline' } }, 'Re-render all') : null,
+                            (mockStatus.last_error && c.error) ? h('div', { style:{ flexBasis:'100%', fontSize:12, color:TC.error } }, mockStatus.last_error.name + ': ' + mockStatus.last_error.message) : null
                         );
                     })() : null
                 )
@@ -29750,6 +30279,7 @@
             '{ip_address}':      '203.0.113.7',
             '{payment_instructions}': '',
             '{downloads}':       '',
+            '{extension_blocks}': '',
             '{customer_note}':   '',
             '{capture_notice}':  'If the order is not processed by May 5, 2026, the authorisation lapses and nothing is charged.',
             '{authorized_amount}': '284.50 USD',
@@ -30082,6 +30612,7 @@
                             ['{order_totals}',    'Totals rows (HTML)'],
                             ['{payment_instructions}', 'Payment instructions block (HTML)'],
                             ['{downloads}',       'Download links block (HTML)'],
+                            ['{extension_blocks}', 'Extension blocks — licence keys, tickets (HTML)'],
                             ['{customer_note}',   'Customer note block (HTML)'],
                             ['{customer_name}',   'Customer name'],
                             ['{customer_first_name}', 'Customer first name'],

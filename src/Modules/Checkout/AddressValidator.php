@@ -46,9 +46,11 @@ class AddressValidator {
      *
      * @param  array $data                      Raw POST data.
      * @param  bool  $ship_to_different_address Whether a separate shipping address was provided.
+     * @param  bool  $needs_shipping            B175 (0.2.87): whether the cart ships — only then is
+     *                                          the destination checked against the served countries.
      * @return array{ valid: bool, errors: array<string,string> }
      */
-    public function validate( array $data, bool $ship_to_different_address ): array {
+    public function validate( array $data, bool $ship_to_different_address, bool $needs_shipping = true ): array {
         $errors = [];
 
         $billing_required = apply_filters(
@@ -89,10 +91,51 @@ class AddressValidator {
             }
         }
 
+        // B175 (0.2.87): the country must be one the store knows and, for the
+        // address the parcel goes to, one the store ships to. The checkout only
+        // OFFERS served countries (country-field partial); this is the server
+        // half — without it a one-country fixed field would be cosmetic.
+        $this->validate_countries( $data, $ship_to_different_address, $needs_shipping, $errors );
+
         return [
             'valid'  => empty( $errors ),
             'errors' => $errors,
         ];
+    }
+
+    /**
+     * Country existence + served-set check (B175). Adds to $errors by reference.
+     *
+     * @param array<string,string> $errors
+     */
+    private function validate_countries( array $data, bool $ship_to_different_address, bool $needs_shipping, array &$errors ): void {
+        $all = function_exists( 'titancart_get_countries' ) ? titancart_get_countries() : [];
+        if ( empty( $all ) ) {
+            return; // no country table (install edge) — nothing to check against
+        }
+        $served     = ( $needs_shipping && function_exists( 'titancart_checkout_countries' ) ) ? titancart_checkout_countries( true ) : $all;
+        $ship_field = $ship_to_different_address ? 'shipping_country' : 'billing_country';
+
+        foreach ( [ 'billing_country', 'shipping_country' ] as $field ) {
+            if ( $field === 'shipping_country' && ! $ship_to_different_address ) {
+                continue;
+            }
+            $code = strtoupper( trim( (string) ( $data[ $field ] ?? '' ) ) );
+            if ( $code === '' || isset( $errors[ $field ] ) ) {
+                continue; // the required-field pass already spoke
+            }
+            if ( ! isset( $all[ $code ] ) ) {
+                $errors[ $field ] = __( 'Please select a country.', 'titancart-lite' );
+                continue;
+            }
+            if ( $needs_shipping && $field === $ship_field && ! isset( $served[ $code ] ) ) {
+                $errors[ $field ] = sprintf(
+                    /* translators: %s: country name */
+                    __( "We don't ship to %s.", 'titancart-lite' ),
+                    $all[ $code ]
+                );
+            }
+        }
     }
 
     /**
@@ -117,7 +160,7 @@ class AddressValidator {
             'city'       => sanitize_text_field( $data['billing_city']       ?? '' ),
             'state'      => sanitize_text_field( $data['billing_state']      ?? '' ),
             'postcode'   => sanitize_text_field( $data['billing_postcode']   ?? '' ),
-            'country'    => sanitize_text_field( $data['billing_country']    ?? '' ),
+            'country'    => strtoupper( sanitize_text_field( $data['billing_country']    ?? '' ) ), // B175: ISO codes are stored upper-case
         ];
 
         if ( $ship_to_different_address ) {
@@ -133,7 +176,7 @@ class AddressValidator {
                 'city'       => sanitize_text_field( $data['shipping_city']       ?? '' ),
                 'state'      => sanitize_text_field( $data['shipping_state']      ?? '' ),
                 'postcode'   => sanitize_text_field( $data['shipping_postcode']   ?? '' ),
-                'country'    => sanitize_text_field( $data['shipping_country']    ?? '' ),
+                'country'    => strtoupper( sanitize_text_field( $data['shipping_country']    ?? '' ) ),
             ];
         } else {
             // Shipping mirrors billing (minus email/phone — not needed for shipping).

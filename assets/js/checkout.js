@@ -323,7 +323,13 @@
                 if ( ! shipMethodsList ) return;
 
                 if ( methods.length === 0 ) {
-                    shipMethodsList.innerHTML = '<p style="color:#71797E;font-size:13px;margin:0;">No shipping methods available for this address.</p>';
+                    // 0.2.95 (S577): live-rate carriers (Printful) cannot quote a US / Canadian /
+                    // Australian address until the state or province is in, so say what is
+                    // missing instead of "no methods" while the customer is still typing.
+                    const needsState = [ 'US', 'CA', 'AU' ].includes( addr.country.toUpperCase() ) && ! addr.state;
+                    shipMethodsList.innerHTML = needsState
+                        ? '<p style="color:#71797E;font-size:13px;margin:0;">Enter your state or province to see shipping options.</p>'
+                        : '<p style="color:#71797E;font-size:13px;margin:0;">No shipping methods available for this address.</p>';
                     updateShippingCost( 0 );
                     return;
                 }

@@ -217,7 +217,12 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
 </div>
 <?php endif; ?>
 
-<?php if ( ! empty( $guest_wishlist ) && $section === 'wishlist' ) :
+<?php if ( ! empty( $shared_wishlist ) && $section === 'wishlist' ) :
+    // B177 (0.2.87): someone else's SHARED wish list — a core partial the
+    // Marketplace account skin includes too (#819).
+    \TitanCart\Storefront\TemplateLoader::get_template( 'account/partials/wishlist-shared.php', [ 'shared_wishlist' => $shared_wishlist, 'symbol' => $symbol ] );
+?>
+<?php elseif ( ! empty( $guest_wishlist ) && $section === 'wishlist' ) :
     // B158 (0.2.83): a guest's own wish list on /my-account/wishlist/ while
     // Wish List → "Allow guest wish lists" is on (data from tc_account). The
     // grid is the same partial the customer section uses; account.js drives
@@ -225,6 +230,9 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
     $wl_items = $wishlist['items'] ?? [];
 ?>
 <div class="tc-account__guest-wishlist" style="max-width:1200px;margin:0 auto;padding:24px 16px 48px;">
+    <?php if ( ! empty( $shared_missing ) ) : // B177: the key in the URL matched nothing ?>
+    <div class="tc-notice tc-notice--info" style="margin-bottom:12px;"><?php esc_html_e( 'This wish list is private or no longer exists.', 'titancart-lite' ); ?></div>
+    <?php endif; ?>
     <div class="tc-notice tc-notice--info" style="margin-bottom:20px;">
         <?php
         echo wp_kses_post( sprintf(
@@ -245,6 +253,9 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
     </div>
 </div>
 <?php else : ?>
+<?php if ( ! empty( $shared_missing ) ) : // B177: a dead share link followed by a visitor who gets the login cards ?>
+<div class="tc-notice tc-notice--info" style="max-width:1200px;margin:16px auto 0;"><?php esc_html_e( 'This wish list is private or no longer exists.', 'titancart-lite' ); ?></div>
+<?php endif; ?>
 
 <div class="tc-account__auth-wrap">
     <div class="tc-account__auth-grid">
@@ -1010,14 +1021,36 @@ $_ph_rendered = $is_shortcode ? true : \TitanCart\Storefront\PageHeader::render(
     //  SECTION: Wishlist
     // ══════════════════════════════════════════════════════════════════════
     elseif ( $section === 'wishlist' ) :
-        $wl_items = $wishlist['items'] ?? [];
+        $wl_items  = $wishlist['items'] ?? [];
+        $wl_share  = is_array( $wishlist_share ?? null ) ? $wishlist_share : [ 'is_public' => false, 'share_url' => '' ];
+        $wl_public = ! empty( $wl_share['is_public'] );
     ?>
+        <?php if ( ! empty( $shared_missing ) ) : // B177: the key in the URL matched nothing ?>
+        <div class="tc-notice tc-notice--info" style="margin-bottom:12px;"><?php esc_html_e( 'This wish list is private or no longer exists.', 'titancart-lite' ); ?></div>
+        <?php endif; ?>
         <div class="tc-wishlist">
-            <div class="tc-wishlist__head">
+            <div class="tc-wishlist__head" style="flex-wrap:wrap;">
                 <h2>My Wishlist</h2>
                 <?php if ( ! empty( $wl_items ) ) : ?>
                     <span class="tc-wishlist__count"><?php echo count( $wl_items ); ?> <?php echo count( $wl_items ) === 1 ? 'item' : 'items'; ?></span>
                 <?php endif; ?>
+                <?php
+                // B184 (0.2.87): Share / Stop sharing — sharing is opt-in; the list is
+                // public only after "Share this list" (POST /wishlist/share) and
+                // private again after "Stop sharing" (DELETE). Driven by account.js;
+                // the same box sits in the [titancart_wishlist] shortcode template.
+                ?>
+                <div class="tc-wishlist-share" id="tc-wishlist-share" data-public="<?php echo $wl_public ? '1' : '0'; ?>" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto;">
+                    <div class="tc-wishlist-share__on" style="display:<?php echo $wl_public ? 'flex' : 'none'; ?>;flex-wrap:wrap;align-items:center;gap:8px;">
+                        <input type="text" class="tc-input tc-input--sm" id="tc-share-link" readonly value="<?php echo esc_attr( (string) ( $wl_share['share_url'] ?? '' ) ); ?>" style="min-width:260px;font-size:13px;" />
+                        <button type="button" class="tc-btn tc-btn--sm js-copy-share" data-target="tc-share-link"><?php esc_html_e( 'Copy link', 'titancart-lite' ); ?></button>
+                        <button type="button" class="tc-btn tc-btn--sm tc-btn--muted js-wl-stop-share"><?php esc_html_e( 'Stop sharing', 'titancart-lite' ); ?></button>
+                    </div>
+                    <div class="tc-wishlist-share__off" style="display:<?php echo $wl_public ? 'none' : 'flex'; ?>;flex-wrap:wrap;align-items:center;gap:8px;">
+                        <button type="button" class="tc-btn tc-btn--sm js-wl-share"><i class="bi bi-share"></i> <?php esc_html_e( 'Share this list', 'titancart-lite' ); ?></button>
+                    </div>
+                    <span class="tc-wishlist-share__msg" id="tc-wishlist-share-msg" style="font-size:13px;color:#555;flex-basis:100%;display:none;"></span>
+                </div>
             </div>
 
             <?php \TitanCart\Storefront\TemplateLoader::get_template( 'account/partials/wishlist-grid.php', [ 'wl_items' => $wl_items, 'symbol' => $symbol ] ); ?>

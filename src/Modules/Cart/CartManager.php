@@ -434,6 +434,18 @@ class CartManager {
         $min_qty  = max( 1, (int) $product['min_quantity'] ?: $g_min );
         $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
         $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );
+        /**
+         * B179 (0.2.86): the most units one cart LINE may hold, per line. An
+         * extension caps a kind of line the product row cannot describe — a
+         * subscription plan line is one unit (one subscription per line). The
+         * same ceiling bounds the merge into an existing line below and the
+         * cart's quantity edit (update_item_quantity()).
+         *
+         * @param int   $max_qty  Product / store ceiling (PHP_INT_MAX = none).
+         * @param array $product  Product row.
+         * @param array $meta     Line meta (subscription_plan_id, bundle …).
+         */
+        $max_qty  = max( 1, (int) apply_filters( 'titancart_cart_line_max_quantity', $max_qty, $product, $meta ) );
         $quantity = max( $min_qty, $quantity );
         if ( $quantity > $max_qty ) {
             $quantity       = $max_qty;
@@ -957,6 +969,12 @@ class CartManager {
             $min_qty  = max( 1, (int) $product['min_quantity'] ?: $g_min );
             $max_qty  = ( (int) $product['max_quantity'] ?: $g_max ) ?: PHP_INT_MAX;
             $step     = max( 1, (int) $product['quantity_step'] ?: $g_step );
+            // B179 (0.2.86): same per-line ceiling as add_item() — see the filter docblock there.
+            $item_meta = $item['meta'] ?? [];
+            if ( is_string( $item_meta ) ) {
+                $item_meta = json_decode( $item_meta, true ) ?: [];
+            }
+            $max_qty  = max( 1, (int) apply_filters( 'titancart_cart_line_max_quantity', $max_qty, $product, is_array( $item_meta ) ? $item_meta : [] ) );
             if ( $quantity > $max_qty ) {
                 $quantity = $max_qty;
                 $reason   = 'max';

@@ -204,9 +204,16 @@ class CheckoutManager {
             ? apply_filters( 'titancart_checkout_shipping_methods', [], $cart )
             : [];
 
+        // B175 (0.2.87): the Country lists for both address blocks — the store's
+        // served countries (ShippingManager::get_served_countries()) when the cart
+        // ships, the full active list for a digital-only cart. The template's
+        // country-field partial turns exactly one country into a fixed value.
+        $checkout_countries = titancart_checkout_countries( $needs_shipping );
+
         return [
             'cart'                => $cart,
             'saved_address'       => $saved_address,
+            'checkout_countries'  => $checkout_countries,
             'payment_methods'     => $payment_methods,
             // S491: null, or { reason:'subscription', hidden:[names], message } when
             // KI-79 removed methods from the picker — the template shows `message`.
@@ -292,7 +299,9 @@ class CheckoutManager {
      */
     public function validate_address( array $data ): array {
         $ship_different = ! empty( $data['ship_to_different_address'] );
-        return $this->address_validator->validate( $data, $ship_different );
+        // B175 (0.2.87): the served-country check applies only when the cart ships.
+        $needs_shipping = $this->cart_needs_shipping( $this->cart_manager->get_cart() );
+        return $this->address_validator->validate( $data, $ship_different, $needs_shipping );
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -371,8 +380,9 @@ class CheckoutManager {
         }
 
         // ── 2. Validate addresses ─────────────────────────────────────────────
-        $ship_different = ! empty( $data['ship_to_different_address'] );
-        $validation     = $this->address_validator->validate( $data, $ship_different );
+        $ship_different      = ! empty( $data['ship_to_different_address'] );
+        $cart_needs_shipping = $this->cart_needs_shipping( $cart ); // reused at step 4 below
+        $validation          = $this->address_validator->validate( $data, $ship_different, $cart_needs_shipping ); // B175: served-country refusal
 
         if ( ! $validation['valid'] ) {
             return array_merge(
@@ -499,7 +509,6 @@ class CheckoutManager {
         // we IGNORE it server-side when no cart item has requires_shipping=1.
         // Defense in depth — the actual bug Sean caught was a downloadable
         // product still being charged shipping; this is the canonical fix.
-        $cart_needs_shipping = $this->cart_needs_shipping( $cart );
         $shipping_snapshot   = null;
         if ( $cart_needs_shipping ) {
             $shipping_method_id = (int) ( $data['shipping_method_id'] ?? 0 );
@@ -1599,6 +1608,12 @@ class CheckoutManager {
         if ( empty( $country ) ) {
             return null;
         }
+        // B185 (0.2.87): the setting was a free-text field that shipped the NAME
+        // "United States" while the template pre-selects by ISO code, so the
+        // default never applied. It is a code select now; a stored name from an
+        // earlier install is mapped through tc_countries here so existing
+        // stores heal without a migration.
+        $country = $this->resolve_country_code( $country );
 
         return [
             'address_1'    => $this->checkout_setting( 'default_address', '' ),
@@ -1661,7 +1676,7 @@ class CheckoutManager {
         $db  = titancart_db();
         $row = $db->getRow(
             "SELECT pm.gateway,
-                    COALESCE(NULLIF(pmt.name, ''), pm.gateway) AS name
+                    NULLIF(NULLIF(pmt.name, ''), pm.gateway) AS name
                FROM {$db->table('payment_methods')} pm
           LEFT JOIN {$db->table('payment_method_translations')} pmt
                  ON pmt.method_id = pm.id AND pmt.language_code = ?s
@@ -1675,10 +1690,17 @@ class CheckoutManager {
             return null;
         }
 
+        // B181 (S573): no name row / empty / the bare slug → the gateway's display name.
+        $gateway_slug = (string) ( $row['gateway'] ?? '' );
+        $name         = (string) ( $row['name'] ?? '' );
+        if ( $name === '' ) {
+            $name = \TitanCart\Modules\Payments\PaymentMethodRepository::gateway_label( $gateway_slug );
+        }
+
         return [
             'method_id' => $method_id,
-            'gateway'   => (string) ( $row['gateway'] ?? '' ),
-            'name'      => (string) ( $row['name'] ?? '' ),
+            'gateway'   => $gateway_slug,
+            'name'      => $name,
             'currency'  => $currency,
         ];
     }
@@ -1940,6 +1962,23 @@ class CheckoutManager {
     /**
      * Read a single checkout setting from tc_settings.
      */
+    /**
+     * Turn a country NAME or code into its ISO 3166-1 alpha-2 code (B185).
+     * Unknown values come back unchanged (upper-cased when two characters).
+     */
+    private function resolve_country_code( string $value ): string {
+        $value = trim( $value );
+        if ( strlen( $value ) === 2 ) {
+            return strtoupper( $value );
+        }
+        $db   = titancart_db();
+        $code = $db->getField(
+            "SELECT code FROM {$db->table('countries')} WHERE name = ?s LIMIT 1",
+            $value
+        );
+        return $code ? strtoupper( (string) $code ) : $value;
+    }
+
     private function checkout_setting( string $key, string $default = '' ): string {
         $db  = titancart_db();
         $val = $db->getField(

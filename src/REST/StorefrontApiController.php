@@ -891,8 +891,12 @@ class StorefrontApiController {
         // global product set — the bug Sean reported.
         //
         // The clause assumes the products table is aliased as `p` in the outer
-        // query. Each count then uses COUNT(DISTINCT p.id) since a product
-        // tagged to multiple subcategories would otherwise double-count.
+        // query. Each count is a COUNT(DISTINCT …) since a product tagged to
+        // multiple subcategories would otherwise double-count — and since
+        // 0.2.96 (B204) the distinct value is $card_key, not p.id: the members
+        // of a "display as a single product" group share one key, so a merged
+        // product counts once per filter value, the way the grid shows it (one
+        // card). Before, a tee in six sizes added 6 to its colour's count.
         //
         // lft/rgt nested-set bounds work to any depth (vs the 3-level subquery
         // the categories rollup uses below). Subtree includes the root, so
@@ -923,7 +927,8 @@ class StorefrontApiController {
             $scope_args[] = ( $brand_row && $brand_row['status'] === 'active' ) ? (int) $brand_row['id'] : 0;
         }
 
-        $filters = [];
+        $filters  = [];
+        $card_key = \TitanCart\Modules\Products\ProductRepository::card_key_sql( 'p' );
 
         // ──────────────────────────────────────────────────────────────────────
         // 0. CATEGORIES — always present as the first filter.
@@ -933,7 +938,7 @@ class StorefrontApiController {
         // ──────────────────────────────────────────────────────────────────────
         $all_cats = $db->getArray(
             "SELECT c.id, c.parent_id, ct.name,
-                    (SELECT COUNT(DISTINCT pc.product_id)
+                    (SELECT COUNT(DISTINCT {$card_key})
                      FROM {$tPC} pc
                      INNER JOIN {$tP} p ON p.id = pc.product_id AND p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0
                      WHERE pc.category_id IN (
@@ -1085,7 +1090,8 @@ class StorefrontApiController {
                 // parent_id = 0 excludes variation children (S90 bug class).
                 // ...$av_args expands to 0 args when no category is active,
                 // which matches the variadic getField signature for global counts.
-                $base_select = "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}";
+                // 0.2.96 (B204): $card_key — a merged product counts once.
+                $base_select = "SELECT COUNT(DISTINCT {$card_key}) FROM {$tP} p{$scope_join}";
                 $base_where  = " WHERE p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0";
                 // B74 (S536): under Age Verification's "Hide product entirely" the
                 // facet counts leave out what the listing leaves out, so a count
@@ -1114,17 +1120,21 @@ class StorefrontApiController {
                     $base_select . $base_where . " AND p.free_shipping = 1",
                     ...$av_args
                 );
+                // 0.2.97 (B205): a choice no product in this scope has is not
+                // offered — ticking it could only empty the page.
+                $av_options = self::used_options( [
+                    [ 'value' => 'in_stock',      'label' => 'In Stock',      'count' => $in_stock ],
+                    [ 'value' => 'out_of_stock',  'label' => 'Out of Stock',  'count' => $out_stock ],
+                    [ 'value' => 'on_sale',       'label' => 'On Sale',       'count' => $on_sale ],
+                    [ 'value' => 'free_delivery',  'label' => 'Free Delivery', 'count' => $free_ship ],
+                ] );
+                if ( empty( $av_options ) ) continue;
                 $filters[] = [
                     'key'            => 'availability',
                     'name'           => $name ?: 'Availability',
                     'type'           => 'checkbox',
                     'start_expanded' => $expanded,
-                    'options' => [
-                        [ 'value' => 'in_stock',      'label' => 'In Stock',      'count' => $in_stock ],
-                        [ 'value' => 'out_of_stock',  'label' => 'Out of Stock',  'count' => $out_stock ],
-                        [ 'value' => 'on_sale',       'label' => 'On Sale',       'count' => $on_sale ],
-                        [ 'value' => 'free_delivery',  'label' => 'Free Delivery', 'count' => $free_ship ],
-                    ],
+                    'options'        => $av_options,
                 ];
                 continue;
             }
@@ -1139,9 +1149,10 @@ class StorefrontApiController {
                     $fs_args   = array_merge( $fs_args, $fs_hide['args'] );
                 }
                 $free_count = (int) $db->getField(
-                    "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}" . $fs_where,
+                    "SELECT COUNT(DISTINCT {$card_key}) FROM {$tP} p{$scope_join}" . $fs_where,
                     ...$fs_args
                 );
+                if ( $free_count < 1 ) continue; // B205: nothing ships free here
                 $filters[] = [
                     'key'            => 'free_shipping',
                     'name'           => $name,
@@ -1157,10 +1168,11 @@ class StorefrontApiController {
             // ── Built-in: Rating ──
             if ( $filter_by === 'rating' ) {
                 $rated = (int) $db->getField(
-                    "SELECT COUNT(DISTINCT p.id) FROM {$tP} p{$scope_join}
+                    "SELECT COUNT(DISTINCT {$card_key}) FROM {$tP} p{$scope_join}
                      WHERE p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0 AND p.rating_avg >= 4",
                     ...$scope_args
                 );
+                if ( $rated < 1 ) continue; // B205: nothing rated 4+ here
                 $filters[] = [
                     'key'            => 'rating',
                     'name'           => $name,
@@ -1186,7 +1198,7 @@ class StorefrontApiController {
 
                 $variants = $db->getArray(
                     "SELECT v.id, v.color_hex, vt.name,
-                            (SELECT COUNT(DISTINCT pfv.product_id)
+                            (SELECT COUNT(DISTINCT {$card_key})
                              FROM {$tPFV} pfv
                              INNER JOIN {$tP} p ON p.id = pfv.product_id AND p.status = 'active' AND p.deleted_at IS NULL AND p.parent_id = 0
                              {$scope_join}
@@ -1202,22 +1214,30 @@ class StorefrontApiController {
 
                 if ( empty( $variants ) ) continue;
 
+                // 0.2.97 (B205): offer only the values a listed product in this
+                // scope actually has. The query returns every active value of
+                // the attribute; an import that was later replaced, or a value
+                // typed and never used, left choices like "40 oz (0)" that could
+                // only empty the page. A filter left with no value is not drawn.
+                $attr_options = self::used_options( array_map( function( $v ) {
+                    $opt = [
+                        'value' => (int) $v['id'],
+                        'label' => $v['name'] ?: 'Option #' . $v['id'],
+                        'count' => (int) $v['product_count'],
+                    ];
+                    if ( ! empty( $v['color_hex'] ) ) {
+                        $opt['color_hex'] = $v['color_hex'];
+                    }
+                    return $opt;
+                }, $variants ) );
+                if ( empty( $attr_options ) ) continue;
+
                 $filters[] = [
                     'key'            => 'attr_' . $fid,
                     'name'           => $name,
                     'type'           => $display,
                     'start_expanded' => $expanded,
-                    'options' => array_map( function( $v ) {
-                        $opt = [
-                            'value' => (int) $v['id'],
-                            'label' => $v['name'] ?: 'Option #' . $v['id'],
-                            'count' => (int) $v['product_count'],
-                        ];
-                        if ( ! empty( $v['color_hex'] ) ) {
-                            $opt['color_hex'] = $v['color_hex'];
-                        }
-                        return $opt;
-                    }, $variants ),
+                    'options'        => $attr_options,
                 ];
                 continue;
             }
@@ -1237,5 +1257,21 @@ class StorefrontApiController {
         $filters = \apply_filters( 'titancart_store_filters', $filters, $request );
 
         return new WP_REST_Response( $filters );
+    }
+
+    /**
+     * Keep the filter choices at least one listed product has (0.2.97, B205).
+     * Counts are already scoped to the page (category subtree, brand) and count
+     * a merged product once, so "count > 0" is "ticking this lists something".
+     * The Categories filter is not passed through here: it is navigation, and
+     * its count stops three levels down.
+     *
+     * @param  array<int,array{value:mixed,label:string,count:int}> $options
+     * @return array<int,array{value:mixed,label:string,count:int}>
+     */
+    private static function used_options( array $options ): array {
+        return array_values( array_filter( $options, static function ( $o ) {
+            return (int) ( $o['count'] ?? 0 ) > 0;
+        } ) );
     }
 }

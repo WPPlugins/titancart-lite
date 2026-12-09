@@ -170,24 +170,35 @@ class WishlistManager {
             return $existing;
         }
 
-        $db          = titancart_db();
-        $wishlist_id = $db->insert( 'wishlists', [
-            'customer_id' => $owner['customer_id'],
-            'session_key' => $owner['customer_id'] > 0 ? null : $owner['session_key'],
-            'name'        => __( 'My Wishlist', 'titancart-lite' ),
-            'is_public'   => 0,
-            'share_key'   => null,
-        ] );
-        if ( ! $wishlist_id ) {
-            return [];
+        // B172 (0.2.86): the old read-then-insert raced on a customer's first two
+        // writes (two heart clicks, add + login merge) and left two rows, the
+        // second unreachable through find(). One statement: insert only when no
+        // row for this owner exists; then read whichever row won.
+        $db    = titancart_db();
+        $table = $db->table( 'wishlists' );
+        $name  = __( 'My Wishlist', 'titancart-lite' );
+        if ( (int) $owner['customer_id'] > 0 ) {
+            $db->query(
+                "INSERT INTO {$table} (customer_id, session_key, name, is_public, share_key)
+                 SELECT ?i, NULL, ?s, 0, NULL FROM DUAL
+                 WHERE NOT EXISTS (SELECT 1 FROM {$table} WHERE customer_id = ?i AND customer_id > 0)",
+                (int) $owner['customer_id'],
+                $name,
+                (int) $owner['customer_id']
+            );
+        } else {
+            $db->query(
+                "INSERT INTO {$table} (customer_id, session_key, name, is_public, share_key)
+                 SELECT 0, ?s, ?s, 0, NULL FROM DUAL
+                 WHERE NOT EXISTS (SELECT 1 FROM {$table} WHERE customer_id = 0 AND session_key = ?s)",
+                (string) $owner['session_key'],
+                $name,
+                (string) $owner['session_key']
+            );
         }
         self::flush_cache();
 
-        $row = $db->getRow(
-            "SELECT * FROM {$db->table('wishlists')} WHERE id = ?i LIMIT 1",
-            $wishlist_id
-        );
-        return $row ?: [];
+        return $this->find( $customer_id ) ?: [];
     }
 
     /**
@@ -319,12 +330,28 @@ class WishlistManager {
      * @return array{ items: array, total: int, pages: int }
      */
     public function get_items( ?int $customer_id = null, int $page = 1, int $per_page = 20 ): array {
-        $db       = titancart_db();
         $wishlist = $this->find( $customer_id );
         if ( ! $wishlist ) {
             return [ 'items' => [], 'total' => 0, 'pages' => 1 ];
         }
-        $wid      = (int) $wishlist['id'];
+        return $this->get_items_by_list( (int) $wishlist['id'], $page, $per_page );
+    }
+
+    /**
+     * Paginated, hydrated items of ONE wish list by its row id (B177, 0.2.87).
+     *
+     * The shared view reads the KEYED row through this — `get_items()` resolves
+     * the owner's oldest row, which is a different list when Wishlist+ has
+     * created named lists for that customer.
+     *
+     * @return array{ items: array, total: int, pages: int }
+     */
+    public function get_items_by_list( int $wishlist_id, int $page = 1, int $per_page = 20 ): array {
+        $db       = titancart_db();
+        $wid      = $wishlist_id;
+        if ( $wid <= 0 ) {
+            return [ 'items' => [], 'total' => 0, 'pages' => 1 ];
+        }
         $per_page = max( 1, $per_page );
         $page     = max( 1, $page );
         $offset   = ( $page - 1 ) * $per_page;
@@ -412,9 +439,25 @@ class WishlistManager {
      * @return bool
      */
     public function is_in_wishlist( ?int $customer_id, int $product_id ): bool {
+        return isset( $this->ids_map( $customer_id )[ $product_id ] );
+    }
+
+    /**
+     * Every product id on the owner's list, one query, memoised per request.
+     * Feeds `is_in_wishlist()` and the `GET /wishlist/ids` bootstrap the storefront
+     * hearts use (B178, S573 — the paged items call lit only the 20 newest saves).
+     *
+     * @return int[]
+     */
+    public function get_product_ids( ?int $customer_id ): array {
+        return array_keys( $this->ids_map( $customer_id ) );
+    }
+
+    /** @return array<int,true> product_id => true */
+    private function ids_map( ?int $customer_id ): array {
         $wishlist = $this->find( $customer_id );
         if ( ! $wishlist ) {
-            return false;
+            return [];
         }
         $wid = (int) $wishlist['id'];
         if ( ! isset( self::$ids_cache[ $wid ] ) ) {
@@ -425,7 +468,7 @@ class WishlistManager {
             );
             self::$ids_cache[ $wid ] = array_fill_keys( array_map( 'intval', $ids ), true );
         }
-        return isset( self::$ids_cache[ $wid ][ $product_id ] );
+        return self::$ids_cache[ $wid ];
     }
 
     /**
@@ -624,16 +667,49 @@ class WishlistManager {
 
         $key = $wishlist['share_key'] ?? null;
         if ( ! $key ) {
-            $key = wp_generate_password( 12, false );
+            // B177 (0.2.87): minted lower-case — every reader runs the key through
+            // sanitize_key(), which lower-cases it; older mixed-case keys still match
+            // under the table's case-insensitive collation.
+            $key = strtolower( wp_generate_password( 12, false ) );
             titancart_db()->update(
                 'wishlists',
                 [ 'is_public' => 1, 'share_key' => $key ],
                 [ 'id' => (int) $wishlist['id'] ]
             );
             self::flush_cache();
+        } elseif ( (int) ( $wishlist['is_public'] ?? 0 ) !== 1 ) {
+            titancart_db()->update( 'wishlists', [ 'is_public' => 1 ], [ 'id' => (int) $wishlist['id'] ] );
+            self::flush_cache();
         }
 
-        return add_query_arg( 'tc_wishlist', $key, home_url( '/wishlist/' ) );
+        return self::share_url( (string) $key );
+    }
+
+    /**
+     * The public URL for a share key (B177, 0.2.87): the My Account wish list
+     * route, which exists on every store — core never creates a `/wishlist/`
+     * page, so the old `home_url( '/wishlist/' )` link 404'd on core-only stores.
+     */
+    public static function share_url( string $share_key ): string {
+        return add_query_arg( 'tc_wishlist', $share_key, home_url( '/my-account/wishlist/' ) );
+    }
+
+    /**
+     * Sharing state of the owner's list for the Share / Stop sharing box (B184,
+     * 0.2.87). Reads only — viewing a list no longer makes it public.
+     *
+     * @return array{ is_public: bool, share_url: string }
+     */
+    public function get_share_state( ?int $customer_id ): array {
+        $wishlist = $this->find( $customer_id );
+        if ( ! $wishlist || (int) $wishlist['customer_id'] <= 0 ) {
+            return [ 'is_public' => false, 'share_url' => '' ];
+        }
+        $public = (int) ( $wishlist['is_public'] ?? 0 ) === 1 && ! empty( $wishlist['share_key'] );
+        return [
+            'is_public' => $public,
+            'share_url' => $public ? self::share_url( (string) $wishlist['share_key'] ) : '',
+        ];
     }
 
     /**

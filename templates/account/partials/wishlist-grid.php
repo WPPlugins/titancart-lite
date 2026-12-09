@@ -7,11 +7,14 @@
  *
  * @var array  $wl_items  Hydrated rows from WishlistManager::get_items()['items'].
  * @var string $symbol    Primary currency symbol.
+ * @var bool   $readonly  B177 (0.2.87): a SHARED list seen by someone else — no
+ *                        Remove button; Add to Cart stays (that is what the link is for).
  */
 defined( 'ABSPATH' ) || exit;
 
 $wl_items = $wl_items ?? [];
 $symbol   = $symbol   ?? \TitanCart\Services\CurrencyService::primary_symbol();
+$readonly = ! empty( $readonly );
 ?>
             <?php if ( ! empty( $wl_items ) ) : ?>
             <div class="tc-wishlist__grid">
@@ -40,9 +43,11 @@ $symbol   = $symbol   ?? \TitanCart\Services\CurrencyService::primary_symbol();
                         <?php if ( $has_sale ) : ?>
                             <span class="product-card__badge">Sale</span>
                         <?php endif; ?>
+                        <?php if ( ! $readonly ) : ?>
                         <button type="button" class="tc-wl-card__remove" data-product-id="<?php echo (int) $pid; ?>" title="Remove from wishlist">
                             <i class="bi bi-trash"></i>
                         </button>
+                        <?php endif; ?>
                         <?php if ( ! $out ) : ?>
                         <div class="product-card__cart-overlay">
                             <button type="button" class="product-card__cart-btn tc-wl-add-cart" data-product-id="<?php echo (int) $pid; ?>">Add to Cart</button>
@@ -71,7 +76,7 @@ $symbol   = $symbol   ?? \TitanCart\Services\CurrencyService::primary_symbol();
             <?php else : ?>
             <div class="tc-dash__empty">
                 <i class="bi bi-heart"></i>
-                <p>Your wishlist is empty.</p>
+                <p><?php echo $readonly ? esc_html__( 'This wish list is empty.', 'titancart-lite' ) : esc_html__( 'Your wishlist is empty.', 'titancart-lite' ); ?></p>
                 <a href="<?php echo esc_url( titancart_shop_url() ); ?>" class="tc-btn tc-btn--primary">Browse Products</a>
             </div>
             <?php endif; ?>

@@ -26,6 +26,8 @@ $total       = $total       ?? 0;
 $total_pages = $total_pages ?? 1;
 $current_page= $current_page?? 1;
 $share_url   = $share_url   ?? '';
+$is_public   = ! empty( $is_public ); // B184 (0.2.87): sharing is opt-in; the box toggles on the REST replies
+$customer    = $customer    ?? null;
 $rest_url    = esc_url_raw( rest_url( 'titancart/v1/wishlist' ) );
 $cart_url    = esc_url_raw( rest_url( 'titancart/v1/cart/items' ) );
 
@@ -49,18 +51,34 @@ if ( $readonly && ! empty( $owner ) ) {
         <?php endif; ?>
         <h2><?php echo esc_html( $page_title ); ?></h2>
 
-        <?php if ( ! $readonly && $share_url ) : ?>
-            <div class="tc-wishlist-share">
-                <label><?php esc_html_e( 'Share your wishlist:', 'titancart-lite' ); ?></label>
-                <input type="text"
-                       class="tc-input tc-input--sm"
-                       value="<?php echo esc_attr( $share_url ); ?>"
-                       readonly
-                       id="tc-share-link" />
-                <button class="tc-btn tc-btn--sm js-copy-share"
-                        data-target="tc-share-link">
-                    <?php esc_html_e( 'Copy', 'titancart-lite' ); ?>
-                </button>
+        <?php if ( ! $readonly && ! empty( $customer ) ) :
+            // B184 (0.2.87): Share / Stop sharing box — customers only (guest lists
+            // cannot be shared). The same markup lives in the My Account wish list
+            // section (templates/account/dashboard.php, driven by account.js).
+            ?>
+            <div class="tc-wishlist-share" id="tc-wishlist-share" data-public="<?php echo $is_public ? '1' : '0'; ?>" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px;">
+                <div class="tc-wishlist-share__on" style="display:<?php echo $is_public ? 'flex' : 'none'; ?>;flex-wrap:wrap;align-items:center;gap:8px;">
+                    <label for="tc-share-link" style="margin:0;"><?php esc_html_e( 'Share your wishlist:', 'titancart-lite' ); ?></label>
+                    <input type="text"
+                           class="tc-input tc-input--sm"
+                           value="<?php echo esc_attr( $share_url ); ?>"
+                           readonly
+                           id="tc-share-link"
+                           style="min-width:260px;" />
+                    <button type="button" class="tc-btn tc-btn--sm js-copy-share"
+                            data-target="tc-share-link">
+                        <?php esc_html_e( 'Copy', 'titancart-lite' ); ?>
+                    </button>
+                    <button type="button" class="tc-btn tc-btn--sm tc-btn--muted js-wl-stop-share">
+                        <?php esc_html_e( 'Stop sharing', 'titancart-lite' ); ?>
+                    </button>
+                </div>
+                <div class="tc-wishlist-share__off" style="display:<?php echo $is_public ? 'none' : 'flex'; ?>;flex-wrap:wrap;align-items:center;gap:8px;">
+                    <button type="button" class="tc-btn tc-btn--sm js-wl-share">
+                        <?php esc_html_e( 'Share this list', 'titancart-lite' ); ?>
+                    </button>
+                    <span class="tc-wishlist-share__hint" style="font-size:13px;color:#666;"><?php esc_html_e( 'Anyone with the link can see it.', 'titancart-lite' ); ?></span>
+                </div>
             </div>
         <?php endif; ?>
     </div>
@@ -194,6 +212,8 @@ $tc_wl_cfg = wp_json_encode( array(
         'addedCart' => __( 'Added to cart!', 'titancart-lite' ),
         'copied'    => __( 'Link copied to clipboard!', 'titancart-lite' ),
         'copiedAlt' => __( 'Link copied!', 'titancart-lite' ),
+        'shared'    => __( 'Your wishlist is shared — anyone with the link can see it.', 'titancart-lite' ),
+        'unshared'  => __( 'Sharing stopped. The old link no longer works.', 'titancart-lite' ),
     ),
 ) );
 $tc_wl_inline_js = <<<'JS'
@@ -267,6 +287,50 @@ $tc_wl_inline_js = <<<'JS'
                     btn.textContent = CFG.i18n.addToCart;
                     btn.disabled = false;
                     showMsg('error', (r.data && r.data.message) || 'Error');
+                }
+            });
+        }
+
+        // Share this list (B184): mint the link, reveal the box.
+        if (e.target.classList.contains('js-wl-share')) {
+            var shareBtn = e.target;
+            shareBtn.disabled = true;
+            apiFetch(restUrl + '/share', 'POST').then(function(r){
+                shareBtn.disabled = false;
+                if (r.ok && r.data && r.data.share_url) {
+                    var box = document.getElementById('tc-wishlist-share');
+                    var link = document.getElementById('tc-share-link');
+                    if (link) link.value = r.data.share_url;
+                    if (box) {
+                        box.setAttribute('data-public', '1');
+                        box.querySelector('.tc-wishlist-share__on').style.display = 'flex';
+                        box.querySelector('.tc-wishlist-share__off').style.display = 'none';
+                    }
+                    showMsg('success', CFG.i18n.shared);
+                } else {
+                    showMsg('error', (r.data && r.data.message) || 'Error');
+                }
+            });
+        }
+
+        // Stop sharing (B184): the key is destroyed; the old link stops working.
+        if (e.target.classList.contains('js-wl-stop-share')) {
+            var stopBtn = e.target;
+            stopBtn.disabled = true;
+            fetch(restUrl + '/share', { method: 'DELETE', headers: { 'X-WP-Nonce': nonce } }).then(function(r){
+                stopBtn.disabled = false;
+                if (r.ok) {
+                    var box = document.getElementById('tc-wishlist-share');
+                    var link = document.getElementById('tc-share-link');
+                    if (link) link.value = '';
+                    if (box) {
+                        box.setAttribute('data-public', '0');
+                        box.querySelector('.tc-wishlist-share__on').style.display = 'none';
+                        box.querySelector('.tc-wishlist-share__off').style.display = 'flex';
+                    }
+                    showMsg('success', CFG.i18n.unshared);
+                } else {
+                    showMsg('error', 'Error');
                 }
             });
         }

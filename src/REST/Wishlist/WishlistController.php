@@ -71,6 +71,16 @@ class WishlistController extends WP_REST_Controller {
             ],
         ] );
 
+        // GET /wishlist/ids  — every saved product id (B178, S573): the heart
+        // bootstrap reads this instead of page 1 of the hydrated items.
+        register_rest_route( $this->namespace, '/' . $this->rest_base . '/ids', [
+            [
+                'methods'             => WP_REST_Server::READABLE,
+                'callback'            => [ $this, 'get_ids' ],
+                'permission_callback' => [ $this, 'can_read' ],
+            ],
+        ] );
+
         // POST /wishlist/items  — add item
         register_rest_route( $this->namespace, '/' . $this->rest_base . '/items', [
             [
@@ -172,6 +182,14 @@ class WishlistController extends WP_REST_Controller {
         return new WP_REST_Response( [
             'count' => $this->manager->get_count( $owner ),
         ] );
+    }
+
+    public function get_ids( WP_REST_Request $request ): WP_REST_Response {
+        $owner = $this->owner_id();
+        if ( $owner === null ) {
+            return new WP_REST_Response( [ 'ids' => [] ] );
+        }
+        return new WP_REST_Response( [ 'ids' => $this->manager->get_product_ids( $owner ) ] );
     }
 
     public function add_item( WP_REST_Request $request ): WP_REST_Response {

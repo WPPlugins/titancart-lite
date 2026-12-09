@@ -19,6 +19,7 @@ use TitanCart\Storefront\TemplateLoader;
 use TitanCart\Modules\Accounts\AccountManager;
 use TitanCart\REST\Wishlist\WishlistController;
 use TitanCart\REST\Extensions\ExtensionsController;
+use TitanCart\Services\SettingsService;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -58,6 +59,11 @@ class WishlistModule {
 
         // REST routes.
         add_action( 'rest_api_init', [ $instance, 'register_routes' ] );
+
+        // B171 (0.2.86): "Remove purchased items" — on the COMMITTED signal (the
+        // order is paid; titancart_order_placed fires before payment, KI-03/04),
+        // after Bestsellers (10) and Gift Cards (15).
+        add_action( 'titancart_order_committed', [ $instance, 'remove_purchased_items' ], 20, 3 );
 
         // ── Guest lists (B158, 0.2.83) ────────────────────────────────────
         // Merge at login AFTER AccountsModule::on_wp_login (10) created the
@@ -125,7 +131,8 @@ class WishlistModule {
                     "SELECT first_name, last_name FROM {$db->table('customers')} WHERE id = ?i LIMIT 1",
                     (int) $wishlist['customer_id']
                 );
-                $result = self::$manager->get_items( (int) $wishlist['customer_id'], 1, 50 );
+                // B177 (0.2.87): the KEYED row's items, not the owner's oldest list.
+                $result = self::$manager->get_items_by_list( (int) $wishlist['id'], 1, 50 );
                 TemplateLoader::get( 'wishlist/wishlist.php', [
                     'items'    => $result['items'],
                     'total'    => $result['total'],
@@ -134,6 +141,9 @@ class WishlistModule {
                 ] );
                 return (string) ob_get_clean();
             }
+            // B177 (0.2.87): an unknown or withdrawn key used to fall through
+            // silently to the viewer's own list; say so, then show that list.
+            echo '<p class="tc-notice tc-notice--info">' . esc_html__( 'This wish list is private or no longer exists.', 'titancart-lite' ) . '</p>';
         }
 
         if ( ! is_user_logged_in() ) {
@@ -180,7 +190,9 @@ class WishlistModule {
 
         $page   = max( 1, absint( wp_unslash( $_GET['paged'] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- idempotent GET view-state (pagination), see reviewer notes §6.
         $result = self::$manager->get_items( (int) $customer['id'], $page, 20 );
-        $share_url = self::$manager->enable_sharing( (int) $customer['id'] );
+        // B184 (0.2.87): viewing no longer publishes the list — sharing is the
+        // Share button's opt-in (POST /wishlist/share); the box reads the state.
+        $share  = self::$manager->get_share_state( (int) $customer['id'] );
 
         TemplateLoader::get( 'wishlist/wishlist.php', [
             'items'        => $result['items'],
@@ -188,7 +200,8 @@ class WishlistModule {
             'total_pages'  => $result['pages'],
             'current_page' => $page,
             'customer'     => $customer,
-            'share_url'    => $share_url,
+            'share_url'    => $share['share_url'],
+            'is_public'    => $share['is_public'],
             'readonly'     => false,
         ] );
 
@@ -297,31 +310,45 @@ class WishlistModule {
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // HOOK: titancart_order_placed — remove purchased items from wishlist
+    // HOOK: titancart_order_committed — remove purchased items from wishlist
     // ══════════════════════════════════════════════════════════════════════════
 
     /**
-     * After a successful order, remove purchased product IDs from the
-     * customer's wishlist so they don't linger as "already bought" items.
+     * Once an order is paid, remove its products from the customer's wish list
+     * so they don't linger as "already bought" items. Behind Wish List →
+     * "Remove purchased items" (default off — B171, 0.2.86; the method existed
+     * since the module shipped but nothing ever called it).
      *
-     * @param int   $order_id   The new order ID.
-     * @param array $order_data Order metadata (customer_id, addresses, etc.).
-     * @param array $totals     Cart totals including line_items.
+     * Reads the order's line items from tc_order_items: the committed signal's
+     * deferred path (Stripe requires_action, PayPal) passes an empty $totals.
+     *
+     * @param int   $order_id   The paid order ID.
+     * @param array $order_data Order metadata (customer_id …) — may be partial.
+     * @param array $totals     Cart totals — EMPTY on the deferred path; unused.
      */
     public function remove_purchased_items( int $order_id, array $order_data, array $totals ): void {
+        if ( ! SettingsService::bool( 'wishlist', 'remove_purchased_items', false ) ) {
+            return;
+        }
+        $db          = titancart_db();
         $customer_id = (int) ( $order_data['customer_id'] ?? 0 );
+        if ( ! $customer_id ) {
+            $customer_id = (int) $db->getField(
+                "SELECT customer_id FROM {$db->table('orders')} WHERE id = ?i LIMIT 1",
+                $order_id
+            );
+        }
         if ( ! $customer_id ) {
             return; // Guest — no persistent wishlist to clean.
         }
 
-        $line_items = $totals['line_items'] ?? [];
-        if ( empty( $line_items ) ) {
-            return;
-        }
-
-        foreach ( $line_items as $line ) {
-            $pid = (int) ( $line['product_id'] ?? 0 );
-            if ( $pid ) {
+        $product_ids = $db->getColumn(
+            "SELECT DISTINCT product_id FROM {$db->table('order_items')} WHERE order_id = ?i AND product_id > 0",
+            $order_id
+        );
+        foreach ( $product_ids as $pid ) {
+            $pid = (int) $pid;
+            if ( $pid && self::$manager->is_in_wishlist( $customer_id, $pid ) ) {
                 self::$manager->remove_item( $customer_id, $pid );
             }
         }

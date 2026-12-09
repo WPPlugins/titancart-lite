@@ -4,7 +4,7 @@ Tags: ecommerce, shop, store, cart, products
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.2.85
+Stable tag: 0.2.97
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -143,6 +143,50 @@ In your own database, in tables prefixed `wp_tc_`. Nothing is stored off-site. U
 6. Store settings.
 
 == Changelog ==
+
+= 0.2.97 =
+* Fixed: Product Filters — the storefront filter panel listed every value of an attribute, including values no product has (a size left behind by a replaced import, a color typed and never used), each with a count of 0. A value is now offered only when a listed product on that page has it, and a filter with no value left is not shown. The same applies to the Availability choices, Free Shipping and Rating. Counts follow the page: on a category or brand page only that page's products count.
+
+= 0.2.96 =
+* Fixed: Product Filters — a merged product (a variation group shown as a single product) disappeared from the shop when a filter matched one of its other sizes or colors. Filtering by Size XL found the XL item, the listing then kept only the group's first item, and the product had no card at all. The card is now the first item of the group that matches the filters, so its price, image and link are that item's.
+* Fixed: the same rule for stock, price range, category and search — a merged product stays listed while any of its items is in stock ("Show out-of-stock products" off, or the In Stock filter), is in the price range or the category, or matches a search by its own Product Code.
+* Fixed: Product Filters — counts beside a filter value counted a merged product once per size. They now count it once, the way the shop shows it.
+* Fixed: Printful page — every checkbox setting showed its hint twice. The checkbox now reads Enabled or Disabled and the hint appears once.
+
+= 0.2.95 =
+* Added: Printful page — "New imports ship free" and "Included shipping covers" settings, a line showing how many countries checkout offers with a Refresh button, and the last shipping-rate problem when one was swallowed. They need the TitanCart Printful extension 1.2.7 and stay hidden on an older one.
+* Fixed: Printful page — after a re-import or Re-render all, the Mockup styles card could show the ticks and options from a product type's earlier appearance, and a failed load had no retry. A type now starts from its remembered choice each time it appears, and the error has a Try again link.
+* Changed: Printful page — the Connection hint names Printful's four token scopes as its Developer Portal lists them. The Re-render all prompt and the Mockup styles card now say that "Skip these" keeps the images a product type already has.
+* Changed: checkout — a US, Canadian or Australian address with no state or province yet reads "Enter your state or province to see shipping options." instead of "No shipping methods available for this address."
+
+= 0.2.94 =
+* Changed: files that must stay private now live in one private folder — outside the web root where the host allows it, else a folder you name with the TITANCART_PRIVATE_DIR constant in wp-config.php, else a secret-named folder under uploads with both Apache deny syntaxes. Site Backup (Pro) moves its backups there on first run: until now they sat in wp-content/uploads/titancart/backups/ with date-stamped names behind an .htaccess that nginx ignores. The Site Backup page says where the files are and warns, after a real request for a probe file, when the server serves the folder by URL.
+
+= 0.2.93 =
+* Added: Printful page — "Generate Printful mockups" renders the extra angles for imported products through Printful's Mockup Generator, per colour, in the background. A "Mockup styles" step shows what each mockup group and view looks like (render a sample first) and lets you pick which to render per product type, remembered for later imports; a "Mockup review" panel lets you tick, drag and apply the results — the Printful preview is a tile like the others, so the whole gallery order is yours — and a render matching the preview stands in for it. Re-syncs keep your gallery order and never bring back a preview you removed. Needs the TitanCart Printful extension 1.2.3.
+
+= 0.2.89 =
+* Added: Printful page — a "Default import category" setting (it was saved by the extension but never shown), and a "New products need a category" panel that lists products an import or the daily auto-sync created with no category, so you can put them in one or more categories in one step instead of opening each product. Needs the TitanCart Printful extension 1.1.3.
+
+= 0.2.88 =
+* Fixed: a product with "Track inventory" set to No is unlimited, and now stays In Stock on the storefront whatever its quantity. Saving such a product in the editor (or Bulk Edit) with In stock at 0 used to mark it Sold Out on the product page while the Products list still said Unlimited and the cart still allowed it. Products already affected are restored on update. Print-on-demand imports (Printful) are the common case.
+
+= 0.2.87 =
+* Changed: the checkout Country list now offers only the countries your shipping zones cover. A zone with no destinations, an active Free Shipping method or a live carrier (USPS, UPS, FedEx) means every country, as before. When the store ships to exactly one country the field is fixed and reads "Ships to … only". A destination outside the covered countries is refused at checkout with "We don't ship to …". Carts that need no shipping keep the full list.
+* Fixed: Settings → General Settings → Default Customer Location → "Default country" is now a country drop-down; the old text default ("United States") never matched the checkout's country codes, so the default location was not pre-selected.
+* Changed: wish list sharing is now opt-in. "Share this list" creates the link and "Stop sharing" withdraws it, on My Account → Wishlist and on the [titancart_wishlist] page; viewing a list no longer makes it public. Lists shared before this update stay shared until their owner stops sharing.
+* Fixed: the wish list share link opens on My Account (/my-account/wishlist/?tc_wishlist=…) on every store; the old link pointed at a /wishlist/ page that only existed when the merchant had created one. A link to a list that is private or gone now says so instead of showing the visitor their own list.
+* Fixed: a shared wish list showed the owner's first list instead of the list the link was made for.
+
+= 0.2.86 =
+* Fixed: e-mail content an extension adds to an order mail (licence keys from Software Licensing, for example) was placed in a separate box below the mail's footer whenever the template had no {extension_blocks} placeholder. It now sits inside the mail directly under the download links (or the payment instructions), and the "Resend downloads email" action in Sales includes it too. The placeholder is listed in the template editor's variables and seeded into new installs' Order Confirmation and downloads templates.
+* Fixed: checkout messages and the payment method list could show a payment method by its internal name ("check", "authorize_net") when the method had been saved without a display name. The gateway's own name ("Pay by Check", "Credit / Debit Card (Authorize.net)") is used instead, in the checkout, on orders and in the admin form.
+* Fixed: wish list hearts on product cards lit up only for the 20 most recently saved products; every saved product now shows as saved.
+* Fixed: a customer could end up with two wish lists, the second one invisible; duplicates are merged on update and can no longer be created.
+* Fixed: Email Campaigns — the campaign editor kept showing "Draft" after a send, and re-opening a sent newsletter showed "Draft" too. The editor now shows Sent / Sending / Paused, read-only, and Save no longer writes an old status over a sent newsletter.
+* Fixed: Email Campaigns — a subscriber set back from Bounced to Active was still skipped by every send. Setting Active clears the bounce record; setting Bounced records it, so the send log says why an address was skipped.
+* Added: Wish List → "Remove purchased items" (off by default): once an order is paid, its products leave the customer's wish list.
+* Added: a filter for extensions to cap the quantity of a cart line (titancart_cart_line_max_quantity); Subscriptions 1.0.11 uses it so a subscription line is always one unit.
 
 = 0.2.85 =
 * Fixed: a card payment confirmed on the page (Stripe) could leave the order at "Pending Payment" with its transaction still pending whenever Stripe's webhook did not reach the store (endpoint not created, signing secret changed, delivery blocked), although the money was taken. The shopper's own return to the store now completes the transaction and moves the order to Processing, and an order already in that state is completed the next time its finalize call runs; the webhook remains the backup for a tab closed mid-payment.
